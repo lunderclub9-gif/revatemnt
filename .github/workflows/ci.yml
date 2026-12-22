@@ -104,3 +104,25 @@ jobs:
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+  windows-install-build:
+    name: Windows x64 Clean Install & Build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26.13.1'
+      - name: Install dependencies with pinned npm
+        shell: pwsh
+        run: npx.cmd --yes npm@10.9.9 ci
+      - name: Verify Windows native build dependencies
+        shell: pwsh
+        run: |
+          node -e "const fs = require('node:fs'); for (const p of ['@rolldown/binding-win32-x64-msvc','@tailwindcss/oxide-win32-x64-msvc','lightningcss-win32-x64-msvc','@rollup/rollup-win32-x64-msvc']) { console.log(p + ': ' + require.resolve(p)); } const ts = JSON.parse(fs.readFileSync('node_modules/@typescript/typescript-win32-x64/package.json', 'utf8')); if (ts.version !== '7.1.2') throw new Error('Unexpected native TypeScript version: ' + ts.version); console.log('@typescript/typescript-win32-x64: ' + ts.version);"
+      - name: TypeScript check
+        shell: pwsh
+        run: npm.cmd run lint
+      - name: Production build
+        shell: pwsh
+        run: npm.cmd run build
