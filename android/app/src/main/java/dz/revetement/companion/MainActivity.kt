@@ -19,7 +19,7 @@ class MainActivity : ComponentActivity() {
 
         val store = SessionStore(applicationContext)
         val api = ApiClient(store)
-        val outbox = OfflineOutbox()
+        val outbox = OfflineOutbox(java.io.File(applicationContext.filesDir, "outbox_queue.json"))
 
         val reminderWork = PeriodicWorkRequestBuilder<ReminderWorker>(30, TimeUnit.MINUTES).build()
         WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(

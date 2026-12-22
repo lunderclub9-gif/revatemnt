@@ -26,7 +26,7 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "icon": ["../public/pwa-512x512.png"],
+    "icon": ["icons/icon.ico", "../public/pwa-512x512.png"],
     "shortDescription": "ERP REVÊTEMENT — Traitement de surfaces et revêtements industriels",
     "longDescription": "Client bureau léger Windows 11 connecté au serveur central REVÊTEMENT ERP (SQLite / Supabase).",
     "windows": {

@@ -1024,37 +1024,38 @@ coreRouter.get('/tasks', requirePermission('planning', 'view'), (_req, res) => {
 });
 
 coreRouter.post('/tasks', requirePermission('planning', 'create'), (req, res) => {
-  const schema = z.object({
-    title: z.string().min(2).max(160),
-    description: z.string().max(600).optional(),
-    projectId: z.string().nullable().optional(),
-    assigneeId: z.string().min(1),
-    priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).default('MEDIUM'),
-    dueDate: z.string().min(8),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Tâche invalide.' });
-    return;
-  }
-  const db = getDb();
-  const id = `tsk-${crypto.randomUUID().slice(0, 8)}`;
-  const now = new Date().toISOString();
-  db.prepare(
-    `INSERT INTO tasks (id, title, description, project_id, assignee_id, priority, status, due_date, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 'TODO', ?, ?)`
-  ).run(id, parsed.data.title.trim(), parsed.data.description?.trim() || '', parsed.data.projectId || null, parsed.data.assigneeId, parsed.data.priority, parsed.data.dueDate, now);
+  runIdempotent(req, res, () => {
+    const schema = z.object({
+      title: z.string().min(2).max(160),
+      description: z.string().max(600).optional(),
+      projectId: z.string().nullable().optional(),
+      assigneeId: z.string().min(1),
+      priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).default('MEDIUM'),
+      dueDate: z.string().min(8),
+    });
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return { status: 400, body: { error: parsed.error.issues[0]?.message || 'Tâche invalide.' } };
+    }
+    const db = getDb();
+    const id = `tsk-${crypto.randomUUID().slice(0, 8)}`;
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO tasks (id, title, description, project_id, assignee_id, priority, status, due_date, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'TODO', ?, ?)`
+    ).run(id, parsed.data.title.trim(), parsed.data.description?.trim() || '', parsed.data.projectId || null, parsed.data.assigneeId, parsed.data.priority, parsed.data.dueDate, now);
 
-  createNotification({
-    dedupeKey: `TASK_ASSIGNED:${id}:${parsed.data.assigneeId}`,
-    title: `Tâche assignée : ${parsed.data.title.trim()}`,
-    summary: `Échéance prévue le ${parsed.data.dueDate}.`,
-    priority: parsed.data.priority,
-    linkedModule: 'planning',
-    linkedId: id,
+    createNotification({
+      dedupeKey: `TASK_ASSIGNED:${id}:${parsed.data.assigneeId}`,
+      title: `Tâche assignée : ${parsed.data.title.trim()}`,
+      summary: `Échéance prévue le ${parsed.data.dueDate}.`,
+      priority: parsed.data.priority,
+      linkedModule: 'planning',
+      linkedId: id,
+    });
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_CREATED', 'task', id, `Création de la tâche « ${parsed.data.title.trim()} ».`);
+    return { status: 201, body: { id, syncState: 'SYNCED' } };
   });
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_CREATED', 'task', id, `Création de la tâche « ${parsed.data.title.trim()} ».`);
-  res.status(201).json({ id });
 });
 
 coreRouter.patch('/tasks/:id', requirePermission('planning', 'edit'), (req, res) => {

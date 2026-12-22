@@ -21,6 +21,7 @@ jobs:
           cache: 'npm'
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
+      - run: npm test
       - run: npm run build
       - name: Build Tauri NSIS installer
         uses: tauri-apps/tauri-action@v0
@@ -28,6 +29,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           args: --bundles nsis
+      - name: Verify and checksum Windows installer
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if (-not $exe) { throw "Aucun installeur NSIS (.exe) genere." }
+          Get-FileHash -Path $exe.FullName -Algorithm SHA256
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
@@ -43,13 +50,19 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
       - uses: android-actions/setup-android@v3
+      - name: Run Android unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon
       - name: Decode signing keystore from secret
         if: ${{ env.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/release.keystore
-      - name: Build APK
+      - name: Build & verify APK
         working-directory: android
         env:
           KEYSTORE_PATH: release.keystore
@@ -62,7 +75,7 @@ jobs:
             cp app/build/outputs/apk/release/*.apk revetement-companion-release.apk
             $ANDROID_HOME/build-tools/$(ls $ANDROID_HOME/build-tools | sort -V | tail -n 1)/apksigner verify --verbose revetement-companion-release.apk
           else
-            echo "No release keystore secret provided; building unsigned debug APK for verification only."
+            echo "No release keystore secret provided; building unsigned debug APK for CI verification only."
             gradle assembleDebug --no-daemon
             cp app/build/outputs/apk/debug/*.apk revetement-companion-debug.apk
           fi

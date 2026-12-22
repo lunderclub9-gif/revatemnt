@@ -189,7 +189,11 @@ private fun CompanionHomeScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 if (noteText.isNotBlank()) {
-                    val payload = JSONObject().put("title", "Note mobile").put("content", noteText.trim()).toString()
+                    val payload = JSONObject()
+                        .put("title", "Note mobile")
+                        .put("body", noteText.trim())
+                        .put("visibility", "SHARED")
+                        .toString()
                     outbox.enqueue("/api/notes", payload)
                     noteText = ""
                     scope.launch {
@@ -197,6 +201,7 @@ private fun CompanionHomeScreen(
                             api.postWithIdempotency(item.path, item.payloadJson, item.idempotencyKey)
                         }
                         feedback = "$synced note(s) synchronisée(s), ${outbox.pendingCount} en file."
+                        if (synced > 0) refresh()
                     }
                 }
             }) { Text("Enregistrer note") }

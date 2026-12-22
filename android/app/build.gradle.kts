@@ -28,7 +28,7 @@ android {
             !keyAlias.isNullOrBlank() && !keyPassword.isNullOrBlank()
         ) {
             create("release") {
-                storeFile = file(keystorePath)
+                storeFile = rootProject.file(keystorePath)
                 storePassword = keystorePassword
                 this.keyAlias = keyAlias
                 this.keyPassword = keyPassword

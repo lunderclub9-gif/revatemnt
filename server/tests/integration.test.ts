@@ -16,6 +16,7 @@ const dbMod = await import('../db');
 const authMod = await import('../auth');
 const secMod = await import('../security');
 const { authRouter } = await import('../routes/auth');
+const { coreRouter } = await import('../routes/core');
 const { documentsRouter } = await import('../routes/documents');
 const { operationsRouter } = await import('../routes/operations');
 const { adminRouter } = await import('../routes/admin');
@@ -34,13 +35,15 @@ async function apiJson(
   method: string,
   route: string,
   body?: unknown,
-  token?: string
+  token?: string,
+  extraHeaders?: Record<string, string>
 ): Promise<{ status: number; data: Record<string, unknown>; headers: Headers }> {
   const res = await fetch(`${baseUrl}${route}`, {
     method,
     headers: {
       'Content-Type': 'application/json',
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(extraHeaders || {}),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -62,6 +65,7 @@ before(async () => {
   app.use(express.json({ limit: '15mb' }));
   app.use(authMod.attachAuth);
   app.use('/api/auth', authRouter);
+  app.use('/api', coreRouter);
   app.use('/api', operationsRouter);
   app.use('/api', documentsRouter);
   app.use('/api', adminRouter);
@@ -403,5 +407,129 @@ describe('API auth, document lifecycle, safe deletions, and admin guards', () =>
     // Now there are >= 2 backups (backup1 + pre_restore_*), deleting backup1 succeeds
     const del = dbMod.deleteBackup(backup1.fileName);
     assert.equal(del.deleted, true);
+  });
+
+  it('synchronizes Desktop ↔ Android clients with Idempotency-Key deduplication, RBAC isolation, and restart persistence', async () => {
+    // 1. Separate Android companion session
+    const mobileLogin = await apiJson('POST', '/api/auth/login', {
+      email: 'owner@test.dz',
+      password: 'UpdatedPassword!2',
+      platform: 'ANDROID_COMPANION',
+      deviceName: 'Pixel Test',
+    });
+    assert.equal(mobileLogin.status, 200);
+    const mobileToken = String(mobileLogin.data.token);
+
+    // 2. Desktop creates a task with Idempotency-Key; retry must NOT create a duplicate
+    const taskKey = `desk-task-${Date.now()}`;
+    const taskPayload = {
+      title: 'Inspecter couche époxy zone B',
+      assigneeId: ownerUserId,
+      priority: 'HIGH',
+      dueDate: '2027-01-20',
+    };
+    const t1 = await apiJson('POST', '/api/tasks', taskPayload, authToken, { 'Idempotency-Key': taskKey });
+    const t2 = await apiJson('POST', '/api/tasks', taskPayload, authToken, { 'Idempotency-Key': taskKey });
+    assert.equal(t1.status, 201);
+    assert.equal(t2.status, 201);
+    assert.equal(t1.data.id, t2.data.id);
+    const taskId = String(t1.data.id);
+
+    // 3. Android reads tasks & sees exact Desktop task, then updates status
+    const mobileTasksRes = await fetch(`${baseUrl}/api/tasks`, {
+      headers: { Authorization: `Bearer ${mobileToken}` },
+    });
+    assert.equal(mobileTasksRes.status, 200);
+    const mobileTasks = (await mobileTasksRes.json()) as Array<{ id: string; status: string }>;
+    assert.ok(mobileTasks.some((t) => t.id === taskId));
+
+    const patchRes = await apiJson('PATCH', `/api/tasks/${taskId}`, { status: 'IN_PROGRESS' }, mobileToken);
+    assert.equal(patchRes.status, 200);
+
+    // 4. Android posts a note matching real Android payload ({ title, body, visibility }) and replays Idempotency-Key
+    const noteKey = `android-note-${Date.now()}`;
+    const notePayload = { title: 'Note chantier Android', body: 'Humidité conforme 3.8%', visibility: 'SHARED' };
+    const n1 = await apiJson('POST', '/api/notes', notePayload, mobileToken, { 'Idempotency-Key': noteKey });
+    const n2 = await apiJson('POST', '/api/notes', notePayload, mobileToken, { 'Idempotency-Key': noteKey });
+    assert.equal(n1.status, 201);
+    assert.equal(n2.status, 201);
+    assert.equal(n1.data.id, n2.data.id);
+    const noteId = String(n1.data.id);
+
+    // 5. Simulate server restart (close & reopen SQLite from persistent dir)
+    dbMod.closeAndResetDbForRestore();
+    dbMod.getDb();
+
+    // Desktop sees Android note and updated task after restart
+    const deskNotesRes = await fetch(`${baseUrl}/api/notes`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const deskNotes = (await deskNotesRes.json()) as Array<{ id: string; body: string }>;
+    assert.ok(deskNotes.some((n) => n.id === noteId && n.body === 'Humidité conforme 3.8%'));
+    assert.equal(deskNotes.filter((n) => n.id === noteId).length, 1);
+
+    const deskTasksRes = await fetch(`${baseUrl}/api/tasks`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    });
+    const deskTasks = (await deskTasksRes.json()) as Array<{ id: string; status: string }>;
+    const updatedTask = deskTasks.find((t) => t.id === taskId);
+    assert.equal(updatedTask?.status, 'IN_PROGRESS');
+
+    // Notifications endpoint must return a JSON array (matching fixed Android ApiClient)
+    const notifRes = await fetch(`${baseUrl}/api/notifications`, {
+      headers: { Authorization: `Bearer ${mobileToken}` },
+    });
+    assert.equal(notifRes.status, 200);
+    const notifList = await notifRes.json();
+    assert.ok(Array.isArray(notifList));
+
+    // 6. Verify RBAC consistency: EMPLOYEE cannot read finance, admin users, or RESTRICTED_HR docs
+    const hrDoc = await apiJson(
+      'POST',
+      '/api/documents',
+      {
+        title: 'Contrat confidentiel RH',
+        category: 'HR_RESTRICTED',
+        fileName: 'hr-secret.pdf',
+        contentBase64: MINIMAL_PDF.toString('base64'),
+        accessLevel: 'RESTRICTED_HR',
+      },
+      authToken
+    );
+    assert.equal(hrDoc.status, 201);
+    const hrDocId = String(hrDoc.data.id);
+
+    const empEmail = 'employe.rbac@test.dz';
+    const createdEmp = await apiJson(
+      'POST',
+      '/api/admin/users',
+      {
+        fullName: 'Agent Terrain',
+        email: empEmail,
+        role: 'EMPLOYEE',
+        title: 'Applicateur',
+        password: 'EmpPassword!1',
+      },
+      authToken
+    );
+    assert.equal(createdEmp.status, 201);
+
+    const empLogin = await apiJson('POST', '/api/auth/login', {
+      email: empEmail,
+      password: 'EmpPassword!1',
+      platform: 'ANDROID_COMPANION',
+    });
+    assert.equal(empLogin.status, 200);
+    const empToken = String(empLogin.data.token);
+
+    assert.equal((await apiJson('GET', '/api/finance/summary', undefined, empToken)).status, 403);
+    assert.equal((await apiJson('GET', '/api/admin/overview', undefined, empToken)).status, 403);
+    assert.equal((await apiJson('GET', `/api/documents/${hrDocId}/download`, undefined, empToken)).status, 403);
+
+    // Clean up test records
+    assert.equal((await apiJson('DELETE', `/api/notes/${noteId}`, undefined, authToken)).status, 200);
+    assert.equal((await apiJson('DELETE', `/api/tasks/${taskId}`, undefined, authToken)).status, 200);
+    await apiJson('PATCH', `/api/documents/${hrDocId}/trash`, { isTrashed: true }, authToken);
+    assert.equal((await apiJson('DELETE', `/api/documents/${hrDocId}`, undefined, authToken)).status, 200);
   });
 });

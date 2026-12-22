@@ -25,6 +25,7 @@ import {
 } from '../supabase';
 
 const dryRun = process.argv.includes('--dry-run');
+const verifyOnly = process.argv.includes('--verify-only');
 
 function deterministicUuid(namespace: string, legacyId: string): string {
   const hash = crypto.createHash('sha256').update(`${namespace}:${legacyId}`).digest('hex');
@@ -91,9 +92,15 @@ async function main() {
     throw new Error(`Impossible de joindre Supabase : ${health.error}`);
   }
 
-  // Mandatory safety backup before migration
-  const safety = await createDatabaseBackup('pre_supabase_migration');
-  console.log(`Sauvegarde de sécurité créée : ${safety.fileName} (${safety.uploadedFileCount} fichiers joints).`);
+  if (verifyOnly) {
+    console.log('Mode --verify-only : contrôle des compteurs distants uniquement.');
+  } else {
+    // Mandatory safety backup before migration
+    const safety = await createDatabaseBackup('pre_supabase_migration');
+    console.log(`Sauvegarde de sécurité créée : ${safety.fileName} (${safety.uploadedFileCount} fichiers joints).`);
+  }
+
+  if (!verifyOnly) {
 
   // 1. Company
   await supabaseUpsert('companies', [
@@ -324,23 +331,93 @@ async function main() {
   }));
   await supabaseUpsert('notifications', notifs, 'company_id,dedupe_key');
 
-  // 10. Post-migration integrity verification
-  const remoteCounts = {
-    activities: await supabaseCount('activities'),
-    partners: await supabaseCount('partners'),
-    bank_accounts: await supabaseCount('bank_accounts'),
-    stock_products: await supabaseCount('stock_products'),
-    employees: await supabaseCount('employees'),
-    assets: await supabaseCount('assets'),
-    documents: await supabaseCount('documents'),
-    notifications: await supabaseCount('notifications'),
-  };
+  // 10. Calendar events (no auth.users FK required)
+  const events = db.prepare('SELECT * FROM calendar_events').all().map((ev) => ({
+    id: deterministicUuid('calendar_event', String(ev.id)),
+    company_id: companyId,
+    title: String(ev.title),
+    description: String(ev.description || ''),
+    start_at: String(ev.start_at),
+    end_at: String(ev.end_at || ev.start_at),
+    location: String(ev.location || ''),
+    project_id: null,
+    participants: String(ev.participants || ''),
+    reminder_minutes: Number(ev.reminder_minutes ?? 30),
+    created_by: String(ev.created_by || 'ERP'),
+    legacy_id: String(ev.id),
+  }));
+  await supabaseUpsert('calendar_events', events);
+
+  // 11. Document version history (linked to migrated documents)
+  const docVersions = db.prepare('SELECT * FROM document_versions').all();
+  const versionsPayload = [];
+  for (const v of docVersions) {
+    const verUuid = deterministicUuid('document_version', String(v.id));
+    const docUuid = deterministicUuid('document', String(v.document_id));
+    const parentDoc = docRows.find((d) => String(d.id) === String(v.document_id));
+    const accessLevel = parentDoc ? String(parentDoc.access_level) : 'COMPANY';
+    let verStoragePath: string | null = null;
+    if (v.stored_path) {
+      const localPath = path.resolve(UPLOAD_DIR, path.basename(String(v.stored_path)));
+      if (localPath.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(localPath)) {
+        const buffer = fs.readFileSync(localPath);
+        const objectPath = `${companyId}/${accessLevel}/${docUuid}/versions/${path.basename(String(v.stored_path))}`;
+        await supabaseUploadObject(objectPath, buffer, String(v.mime_type));
+        verStoragePath = objectPath;
+        uploadedStorageCount += 1;
+      }
+    }
+    versionsPayload.push({
+      id: verUuid,
+      company_id: companyId,
+      document_id: docUuid,
+      version: Number(v.version),
+      file_name: String(v.file_name),
+      storage_path: verStoragePath,
+      mime_type: String(v.mime_type),
+      size_bytes: Number(v.size_bytes),
+      uploaded_by: String(v.uploaded_by),
+      change_note: String(v.change_note || ''),
+      legacy_id: String(v.id),
+    });
+  }
+  await supabaseUpsert('document_versions', versionsPayload);
+
+  console.log(`Fichiers binaires téléversés vers Storage privé : ${uploadedStorageCount}`);
+  } // end !verifyOnly
+
+  // 12. Post-migration integrity verification (local vs remote counts)
+  const checkTables: Array<keyof typeof counts> = [
+    'activities',
+    'partners',
+    'bank_accounts',
+    'stock_products',
+    'employees',
+    'leave_requests',
+    'assets',
+    'maintenance_records',
+    'calendar_events',
+    'documents',
+    'notifications',
+    'notification_rules',
+  ];
+  const verification: Record<string, { sqlite: number; supabase: number; status: string }> = {};
+  let mismatches = 0;
+  for (const tbl of checkTables) {
+    const remote = await supabaseCount(tbl);
+    const local = counts[tbl];
+    const ok = remote >= local;
+    if (!ok) mismatches += 1;
+    verification[tbl] = { sqlite: local, supabase: remote, status: ok ? 'OK' : 'MISMATCH' };
+  }
 
   console.log('=== VÉRIFICATION POST-MIGRATION ===');
-  console.table(remoteCounts);
-  console.log(`Fichiers binaires téléversés vers Storage privé : ${uploadedStorageCount}`);
+  console.table(verification);
+  if (mismatches > 0) {
+    throw new Error(`${mismatches} table(s) présentent moins de lignes dans Supabase que dans SQLite.`);
+  }
   console.log(
-    'NOTE : Les profils utilisateurs (auth.users -> public.profiles), chantiers, factures et contrats liés aux UUID auth.users doivent être migrés après création des comptes Supabase Auth.'
+    'NOTE : Les profils utilisateurs (auth.users -> public.profiles), chantiers, factures, tâches, notes, approbations et contrats liés aux UUID auth.users doivent être migrés après création des comptes Supabase Auth.'
   );
 }
 
