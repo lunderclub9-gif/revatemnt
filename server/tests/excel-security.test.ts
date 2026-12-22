@@ -110,6 +110,7 @@ function buildStoredZip(entries: Array<{ name: string; content: string }>): Buff
 let server: http.Server;
 let baseUrl = '';
 let authToken = '';
+let ownerId = '';
 
 before(async () => {
   dbMod.getDb();
@@ -139,8 +140,9 @@ before(async () => {
     }),
   });
   assert.equal(setupRes.status, 200);
-  const setupData = (await setupRes.json()) as { token: string };
+  const setupData = (await setupRes.json()) as { token: string; user: { id: string } };
   authToken = setupData.token;
+  ownerId = setupData.user.id;
 });
 
 after(async () => {
@@ -236,7 +238,7 @@ describe('ExcelJS scoped override security & compatibility', () => {
     assert.equal((streamedRows[2] as unknown[])[2], 'Sablage & peinture charpente');
   });
 
-  it('exports the real ERP multi-sheet XLSX report endpoint cleanly and reloads all 8 worksheets', async () => {
+  it('exports the real ERP multi-sheet XLSX report cleanly on an empty database with all 8 worksheets and headers', async () => {
     const res = await fetch(`${baseUrl}/api/reports/export/xlsx`, {
       headers: { Authorization: `Bearer ${authToken}` },
     });
@@ -261,7 +263,74 @@ describe('ExcelJS scoped override security & compatibility', () => {
       'Parc & Maintenance',
       'RH',
     ]);
-    assert.ok(wb.getWorksheet('Chantiers')!.rowCount >= 1);
+
+    const chantiers = wb.getWorksheet('Chantiers')!;
+    assert.equal(chantiers.rowCount, 1, 'Empty database must export header row only for Chantiers');
+    const headers = (chantiers.getRow(1).values as unknown[]).slice(1);
+    assert.deepEqual(headers, [
+      'Référence',
+      'Nom du chantier',
+      'Statut',
+      'Surface (m²)',
+      'Échéance',
+      'Budget (DA)',
+      'Coût réel (DA)',
+      'CA (DA)',
+      'Marge (DA)',
+    ]);
+  });
+
+  it('exports populated project rows accurately when real records exist in the isolated test database', async () => {
+    const db = dbMod.getDb();
+    const now = new Date().toISOString();
+    const partnerId = 'tst-prt-xlsx';
+    const activityId = 'tst-act-xlsx';
+    const projectId = 'tst-prj-xlsx';
+    const linkId = 'tst-pa-xlsx';
+    const year = new Date().getUTCFullYear();
+    const ref = `CH-${year}-001`;
+
+    db.prepare(
+      `INSERT INTO partners (id, kind, code, name, sector, created_at)
+       VALUES (?, 'CUSTOMER', 'CLI-XLSX-1', 'Client Fixture XLSX', 'Industrie', ?)`
+    ).run(partnerId, now);
+    db.prepare(
+      `INSERT INTO activities (id, activity_key, display_name, created_at, updated_at)
+       VALUES (?, 'resine-xlsx-test', 'Résine Test', ?, ?)`
+    ).run(activityId, now, now);
+    db.prepare(
+      `INSERT INTO projects (id, reference, name, customer_id, site_address, substrate, surface_m2, manager_id, status, progress_percent, budget_minor, actual_cost_minor, revenue_minor, start_date, due_date, updated_at)
+       VALUES (?, ?, 'Chantier Fixture Export', ?, 'Zone Test', 'Béton', 250, ?, 'PLANNED', 0, 50000000, 10000000, 75000000, ?, ?, ?)`
+    ).run(projectId, ref, partnerId, ownerId, `${year}-01-10`, `${year}-03-10`, now);
+    db.prepare(
+      `INSERT INTO project_activities (id, project_id, activity_id, sequence_order, allocation_percent, surface_m2, estimated_cost_minor, actual_cost_minor, status)
+       VALUES (?, ?, ?, 1, 100, 250, 50000000, 10000000, 'PENDING')`
+    ).run(linkId, projectId, activityId);
+
+    try {
+      const res = await fetch(`${baseUrl}/api/reports/export/xlsx`, {
+        headers: { Authorization: `Bearer ${authToken}` },
+      });
+      assert.equal(res.status, 200);
+      assert.match(
+        res.headers.get('content-type') || '',
+        /application\/vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet/
+      );
+      const body = Buffer.from(await res.arrayBuffer());
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(body as unknown as ArrayBuffer);
+
+      const chantiers = wb.getWorksheet('Chantiers')!;
+      assert.equal(chantiers.rowCount, 2);
+      assert.equal(chantiers.getCell('A2').value, ref);
+      assert.equal(chantiers.getCell('B2').value, 'Chantier Fixture Export');
+      assert.equal(chantiers.getCell('D2').value, 250);
+    } finally {
+      db.prepare('DELETE FROM project_activities WHERE id = ?').run(linkId);
+      db.prepare('DELETE FROM projects WHERE id = ?').run(projectId);
+      db.prepare('DELETE FROM activities WHERE id = ?').run(activityId);
+      db.prepare('DELETE FROM partners WHERE id = ?').run(partnerId);
+    }
   });
 
   it('blocks Zip Slip and sibling-prefix path traversal when extracting crafted archives', async () => {
