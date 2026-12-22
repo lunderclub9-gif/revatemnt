@@ -118,6 +118,10 @@ export function AdminModule({
   const [savingCompany, setSavingCompany] = useState(false);
   const [restoreTarget, setRestoreTarget] = useState<BackupEntry | null>(null);
   const [restoring, setRestoring] = useState(false);
+  const [deleteUserTarget, setDeleteUserTarget] = useState<UserProfile | null>(null);
+  const [deleteBackupTarget, setDeleteBackupTarget] = useState<BackupEntry | null>(null);
+  const [deleteAdminError, setDeleteAdminError] = useState('');
+  const [deletingAdmin, setDeletingAdmin] = useState(false);
 
   const canManage = hasPermission(role, 'admin', 'manage');
   const canViewAdmin = hasPermission(role, 'admin', 'view');
@@ -275,16 +279,53 @@ export function AdminModule({
     }
   }
 
+  async function handleDeleteUser() {
+    if (!deleteUserTarget) return;
+    setDeletingAdmin(true);
+    setDeleteAdminError('');
+    try {
+      await apiRequest(`/api/admin/users/${deleteUserTarget.id}`, { method: 'DELETE' });
+      setDeleteUserTarget(null);
+      setMessage(`Compte « ${deleteUserTarget.fullName} » supprimé.`);
+      await load();
+    } catch (err) {
+      setDeleteAdminError(err instanceof Error ? err.message : 'Suppression impossible.');
+    } finally {
+      setDeletingAdmin(false);
+    }
+  }
+
+  async function handleDeleteBackup() {
+    if (!deleteBackupTarget) return;
+    setDeletingAdmin(true);
+    setDeleteAdminError('');
+    try {
+      await apiRequest(`/api/admin/backups/${encodeURIComponent(deleteBackupTarget.fileName)}`, { method: 'DELETE' });
+      setDeleteBackupTarget(null);
+      setMessage(`Sauvegarde « ${deleteBackupTarget.fileName} » supprimée.`);
+      await load();
+    } catch (err) {
+      setDeleteAdminError(err instanceof Error ? err.message : 'Suppression impossible.');
+    } finally {
+      setDeletingAdmin(false);
+    }
+  }
+
   async function handleVerifyBackup(fileName: string) {
     setError(null);
-    const res = await apiRequest<{ valid: boolean; tableCount: number; projectCount: number }>(
-      `/api/admin/backups/${encodeURIComponent(fileName)}/verify`,
-      { method: 'POST' }
-    );
+    const res = await apiRequest<{
+      valid: boolean;
+      tableCount: number;
+      projectCount: number;
+      uploadedFilesChecked?: number;
+      missingOrCorruptFiles?: string[];
+    }>(`/api/admin/backups/${encodeURIComponent(fileName)}/verify`, { method: 'POST' });
+    const filesInfo =
+      typeof res.uploadedFilesChecked === 'number' ? `, ${res.uploadedFilesChecked} document(s) vérifié(s)` : '';
     setMessage(
       res.valid
-        ? `Intégrité confirmée (${res.tableCount} tables, ${res.projectCount} chantiers).`
-        : 'Alerte : vérification d’intégrité échouée.'
+        ? `Intégrité confirmée (${res.tableCount} tables, ${res.projectCount} chantiers${filesInfo}).`
+        : `Alerte : vérification d’intégrité échouée${res.missingOrCorruptFiles?.length ? ` (${res.missingOrCorruptFiles.length} fichier(s) manquant(s) ou altéré(s))` : ''}.`
     );
   }
 
@@ -322,12 +363,14 @@ export function AdminModule({
     setRestoring(true);
     setError(null);
     try {
-      const res = await apiRequest<{ restoredFrom: string; tableCount: number }>(
+      const res = await apiRequest<{ restoredFrom: string; tableCount: number; restoredFiles?: number; safetyBackup?: string }>(
         `/api/admin/backups/${encodeURIComponent(restoreTarget.fileName)}/restore`,
         { method: 'POST' }
       );
       setRestoreTarget(null);
-      setMessage(`Base restaurée depuis ${res.restoredFrom} (${res.tableCount} tables vérifiées).`);
+      setMessage(
+        `Base restaurée depuis ${res.restoredFrom} (${res.tableCount} tables, ${res.restoredFiles ?? 0} document(s) restauré(s)). Instantané de sécurité : ${res.safetyBackup || 'créé'}.`
+      );
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Échec de la restauration.');
@@ -612,9 +655,23 @@ export function AdminModule({
                 <div className="flex items-center gap-3">
                   <StatusText label={u.isActive ? 'Actif' : 'Suspendu'} tone={u.isActive ? 'success' : 'danger'} />
                   {canManage && u.role !== 'OWNER' && (
-                    <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u.id)}>
-                      {u.isActive ? 'Suspendre' : 'Réactiver'}
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u.id)}>
+                        {u.isActive ? 'Suspendre' : 'Réactiver'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                        title="Supprimer le compte"
+                        onClick={() => {
+                          setDeleteAdminError('');
+                          setDeleteUserTarget(u);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
                   )}
                 </div>
               </div>
@@ -670,6 +727,18 @@ export function AdminModule({
                         <Button size="sm" variant="danger" onClick={() => setRestoreTarget(b)}>
                           <RotateCcw className="h-3.5 w-3.5" />
                           <span>Restaurer</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                          title="Supprimer la sauvegarde"
+                          onClick={() => {
+                            setDeleteAdminError('');
+                            setDeleteBackupTarget(b);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </>
                     )}
@@ -814,6 +883,28 @@ export function AdminModule({
           </div>
         </div>
       </Modal>
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteUserTarget)}
+        title="Supprimer le compte"
+        itemLabel={deleteUserTarget ? `${deleteUserTarget.fullName} (${deleteUserTarget.email})` : ''}
+        warning="Les comptes liés à des chantiers ou tâches ne peuvent pas être supprimés — utilisez « Suspendre » pour préserver l’historique."
+        error={deleteAdminError}
+        loading={deletingAdmin}
+        onCancel={() => setDeleteUserTarget(null)}
+        onConfirm={handleDeleteUser}
+      />
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteBackupTarget)}
+        title="Supprimer la sauvegarde"
+        itemLabel={deleteBackupTarget?.fileName || ''}
+        warning="La sauvegarde SQLite, son manifeste SHA-256 et les documents copiés associés seront supprimés. La dernière sauvegarde restante est protégée."
+        error={deleteAdminError}
+        loading={deletingAdmin}
+        onCancel={() => setDeleteBackupTarget(null)}
+        onConfirm={handleDeleteBackup}
+      />
     </div>
   );
 }

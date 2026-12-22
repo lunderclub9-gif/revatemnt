@@ -629,6 +629,27 @@ operationsRouter.delete('/stock/products/:id', requirePermission('stock', 'delet
   res.json({ deleted: true, id });
 });
 
+operationsRouter.delete('/stock/purchase-orders/:id', requirePermission('stock', 'delete'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const existing = db.prepare('SELECT id, number, status FROM purchase_orders WHERE id = ?').get(id) as
+    | { id: string; number: string; status: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Bon de commande introuvable.' });
+    return;
+  }
+  if (existing.status === 'RECEIVED') {
+    res.status(409).json({
+      error: `Impossible de supprimer ${existing.number} : la réception a déjà été intégrée au stock.`,
+    });
+    return;
+  }
+  db.prepare('DELETE FROM purchase_orders WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_DELETED', 'stock', id, `Suppression du bon de commande ${existing.number}.`);
+  res.json({ deleted: true, id });
+});
+
 // --- HUMAN RESOURCES ---
 operationsRouter.get('/hr', requirePermission('hr', 'view'), (_req, res) => {
   const db = getDb();
@@ -1276,6 +1297,27 @@ operationsRouter.patch('/notifications/:id', requirePermission('notifications', 
   if (isRead !== null) db.prepare('UPDATE notifications SET is_read = ? WHERE id = ?').run(isRead, String(req.params.id));
   if (isArchived !== null) db.prepare('UPDATE notifications SET is_archived = ? WHERE id = ?').run(isArchived, String(req.params.id));
   res.json({ ok: true });
+});
+
+operationsRouter.delete('/notifications/:id', requirePermission('notifications', 'edit'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const existing = db.prepare('SELECT id, title, is_archived FROM notifications WHERE id = ?').get(id) as
+    | { id: string; title: string; is_archived: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Notification introuvable.' });
+    return;
+  }
+  if (Number(existing.is_archived) !== 1) {
+    res.status(409).json({
+      error: 'Archivez d’abord cette notification avant de la supprimer définitivement.',
+    });
+    return;
+  }
+  db.prepare('DELETE FROM notifications WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'NOTIFICATION_DELETED', 'notifications', id, `Suppression de la notification « ${existing.title} ».`);
+  res.json({ deleted: true, id });
 });
 
 // --- USER PREFERENCES (Cross-device dashboard customization) ---

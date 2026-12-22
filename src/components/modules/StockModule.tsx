@@ -67,6 +67,7 @@ export function StockModule({ role }: { role: RoleKey }) {
   const [calcCoats, setCalcCoats] = useState('2');
 
   const [deleteTarget, setDeleteTarget] = useState<StockProduct | null>(null);
+  const [deletePoTarget, setDeletePoTarget] = useState<PurchaseOrder | null>(null);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
 
@@ -233,6 +234,22 @@ export function StockModule({ role }: { role: RoleKey }) {
     try {
       await apiRequest(`/api/stock/products/${deleteTarget.id}`, { method: 'DELETE' });
       setDeleteTarget(null);
+      await load();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Suppression impossible.');
+    } finally {
+      setDeleting(false);
+    }
+  }
+
+  async function handleDeletePo() {
+    if (!deletePoTarget) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await apiRequest(`/api/stock/purchase-orders/${deletePoTarget.id}`, { method: 'DELETE' });
+      setDeletePoTarget(null);
+      setNotice(`Bon de commande ${deletePoTarget.number} supprimé.`);
       await load();
     } catch (err) {
       setDeleteError(err instanceof Error ? err.message : 'Suppression impossible.');
@@ -499,14 +516,30 @@ export function StockModule({ role }: { role: RoleKey }) {
                   <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{po.itemsSummary}</td>
                   <td className="px-4 py-3 text-right text-xs"><CurrencyText minorUnits={po.totalTtcMinor} /></td>
                   <td className="px-5 py-3 text-right">
-                    {po.status !== 'RECEIVED' && hasPermission(role, 'stock', 'edit') ? (
-                      <Button size="sm" variant="secondary" onClick={() => handleReceivePO(po.id)}>
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>Réceptionner</span>
-                      </Button>
-                    ) : (
-                      <StatusText label={po.status === 'RECEIVED' ? 'Réceptionné' : po.status} tone="success" />
-                    )}
+                    <div className="inline-flex items-center gap-1.5">
+                      {po.status !== 'RECEIVED' && hasPermission(role, 'stock', 'edit') ? (
+                        <Button size="sm" variant="secondary" onClick={() => handleReceivePO(po.id)}>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>Réceptionner</span>
+                        </Button>
+                      ) : (
+                        <StatusText label={po.status === 'RECEIVED' ? 'Réceptionné' : po.status} tone="success" />
+                      )}
+                      {po.status !== 'RECEIVED' && hasPermission(role, 'stock', 'delete') && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                          aria-label={`Supprimer ${po.number}`}
+                          onClick={() => {
+                            setDeleteError('');
+                            setDeletePoTarget(po);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -680,6 +713,17 @@ export function StockModule({ role }: { role: RoleKey }) {
         loading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handleDeleteProduct}
+      />
+
+      <ConfirmDeleteModal
+        open={Boolean(deletePoTarget)}
+        title={`Supprimer : ${deletePoTarget?.number || ''}`}
+        itemLabel={deletePoTarget ? `${deletePoTarget.number} — ${deletePoTarget.supplierName}` : ''}
+        warning="Seuls les bons de commande non réceptionnés peuvent être supprimés."
+        error={deleteError}
+        loading={deleting}
+        onCancel={() => setDeletePoTarget(null)}
+        onConfirm={handleDeletePo}
       />
     </div>
   );

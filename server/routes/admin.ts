@@ -4,8 +4,9 @@ import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
 import ExcelJS from 'exceljs';
-import { BACKUP_DIR, createDatabaseBackup, getDb, logAudit, restoreFromBackup, verifyBackupIntegrity } from '../db';
+import { BACKUP_DIR, createDatabaseBackup, deleteBackup, getDb, logAudit, restoreFromBackup, verifyBackupIntegrity } from '../db';
 import { hashPassword, mapUserRow, requireAuth, requirePermission } from '../auth';
+import { sanitizeFileName } from '../security';
 import { allocateProjectMetricsByActivity } from '../../src/domain/finance';
 import type { ProjectActivityLink } from '../../src/types/domain';
 
@@ -596,11 +597,49 @@ adminRouter.patch('/admin/users/:id/toggle', requirePermission('admin', 'manage'
   res.json({ ok: true, isActive: Boolean(nextActive) });
 });
 
-// --- BACKUPS & RESTORE (Real SQLite online backup + integrity verification) ---
+adminRouter.delete('/admin/users/:id', requirePermission('admin', 'manage'), (req, res) => {
+  const id = String(req.params.id);
+  if (id === req.auth!.user.id) {
+    res.status(400).json({ error: 'Vous ne pouvez pas supprimer votre propre compte.' });
+    return;
+  }
+  const db = getDb();
+  const user = db.prepare('SELECT id, role, full_name FROM users WHERE id = ?').get(id) as
+    | { id: string; role: string; full_name: string }
+    | undefined;
+  if (!user) {
+    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    return;
+  }
+  if (user.role === 'OWNER') {
+    res.status(403).json({ error: 'Le compte Propriétaire ne peut pas être supprimé.' });
+    return;
+  }
+  const projCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE manager_id = ?').get(id) as { cnt: number }).cnt);
+  const taskCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM tasks WHERE assignee_id = ?').get(id) as { cnt: number }).cnt);
+  if (projCount > 0 || taskCount > 0) {
+    res.status(409).json({
+      error: `Impossible de supprimer « ${user.full_name} » : affecté à des chantiers ou tâches. Suspendez plutôt ce compte pour préserver l’historique.`,
+    });
+    return;
+  }
+  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_DELETED', 'user', id, `Suppression du compte ${user.full_name}.`);
+  res.json({ deleted: true, id });
+});
+
+// --- BACKUPS & RESTORE (Real SQLite online backup + uploaded files + integrity verification) ---
 adminRouter.post('/admin/backups', requirePermission('admin', 'manage'), async (req, res) => {
   try {
     const entry = await createDatabaseBackup('erp');
-    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_CREATED', 'backup', entry.fileName, `Sauvegarde créée (${entry.sizeBytes} octets).`);
+    logAudit(
+      req.auth!.user.fullName,
+      req.auth!.user.role,
+      'BACKUP_CREATED',
+      'backup',
+      entry.fileName,
+      `Sauvegarde créée (${entry.sizeBytes} octets, ${entry.uploadedFileCount} fichier(s) joint(s)).`
+    );
     res.status(201).json(entry);
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.' });
@@ -623,19 +662,38 @@ adminRouter.get('/admin/backups/:fileName/download', requirePermission('admin', 
     res.status(404).json({ error: 'Sauvegarde introuvable.' });
     return;
   }
+  res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Content-Type', 'application/octet-stream');
-  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFileName(safeName)}"`);
   fs.createReadStream(fullPath).pipe(res);
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_DOWNLOADED', 'backup', safeName, `Téléchargement de la sauvegarde ${safeName}.`);
 });
 
-adminRouter.post('/admin/backups/:fileName/restore', requirePermission('admin', 'manage'), (req, res) => {
+adminRouter.post('/admin/backups/:fileName/restore', requirePermission('admin', 'manage'), async (req, res) => {
   try {
-    const result = restoreFromBackup(String(req.params.fileName));
-    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_RESTORED', 'backup', result.restoredFrom, `Restauration vérifiée (${result.tableCount} tables).`);
+    const result = await restoreFromBackup(String(req.params.fileName));
+    logAudit(
+      req.auth!.user.fullName,
+      req.auth!.user.role,
+      'BACKUP_RESTORED',
+      'backup',
+      result.restoredFrom,
+      `Restauration vérifiée (${result.tableCount} tables, ${result.restoredFiles} fichier(s), instantané de sécurité : ${result.safetyBackup}).`
+    );
     res.json(result);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur de restauration.' });
+  }
+});
+
+adminRouter.delete('/admin/backups/:fileName', requirePermission('admin', 'manage'), (req, res) => {
+  try {
+    const result = deleteBackup(String(req.params.fileName));
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_DELETED', 'backup', result.fileName, `Suppression de la sauvegarde ${result.fileName}.`);
+    res.json(result);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Suppression impossible.';
+    res.status(msg.includes('dernière') ? 409 : 404).json({ error: msg });
   }
 });
 
@@ -646,6 +704,7 @@ const DOC_FILES = [
   { id: 'backup', title: 'Procédure sauvegarde & restauration', file: 'docs/BACKUP_RESTORE.md' },
   { id: 'user_fr', title: 'Guide utilisateur (FR)', file: 'docs/USER_GUIDE_FR.md' },
   { id: 'admin_fr', title: 'Guide administrateur (FR)', file: 'docs/ADMIN_GUIDE_FR.md' },
+  { id: 'windows_fr', title: 'Déploiement serveur Windows 11 (FR)', file: 'docs/DEPLOYMENT_WINDOWS_FR.md' },
 ];
 
 adminRouter.get('/admin/docs', requirePermission('admin', 'view'), (_req, res) => {

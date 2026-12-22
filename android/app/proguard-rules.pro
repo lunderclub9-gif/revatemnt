@@ -1,0 +1,3 @@
+-keep class dz.revetement.companion.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**

@@ -7,11 +7,12 @@ import {
   ArrowUpRight,
   SlidersHorizontal,
   Save,
+  Trash2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { hasPermission } from '../../domain/rbac';
 import type { ModuleResource, NotificationItem, NotificationRule, PriorityLevel, RoleKey } from '../../types/domain';
-import { Button, EmptyState, LoadingRows, Panel, SectionHeader, StatusText } from '../ui/Primitives';
+import { Button, ConfirmDeleteModal, EmptyState, LoadingRows, Panel, SectionHeader, StatusText } from '../ui/Primitives';
 
 const PRIORITY_META: Record<PriorityLevel, { label: string; tone: 'neutral' | 'accent' | 'warning' | 'danger' }> = {
   LOW: { label: 'Faible', tone: 'neutral' },
@@ -35,6 +36,9 @@ export function NotificationsModule({
   const [checking, setChecking] = useState(false);
   const [savingRule, setSavingRule] = useState<string | null>(null);
   const [feedback, setFeedback] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<NotificationItem | null>(null);
+  const [deleteError, setDeleteError] = useState('');
+  const [deleting, setDeleting] = useState(false);
 
   const canManageRules = hasPermission(role, 'admin', 'manage');
 
@@ -94,6 +98,22 @@ export function NotificationsModule({
   const toggleArchive = async (n: NotificationItem) => {
     await apiRequest(`/api/notifications/${n.id}`, { method: 'PATCH', body: JSON.stringify({ isArchived: !n.isArchived }) });
     await load();
+  };
+
+  const handleDeleteNotification = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await apiRequest(`/api/notifications/${deleteTarget.id}`, { method: 'DELETE' });
+      setDeleteTarget(null);
+      setFeedback('Notification supprimée.');
+      await load();
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Suppression impossible.');
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const updateLocalRule = (ruleKey: string, patch: Partial<NotificationRule>) => {
@@ -241,9 +261,23 @@ export function NotificationsModule({
                       <Button size="sm" variant="ghost" onClick={() => void toggleRead(n)}>
                         {n.isRead ? 'Non lue' : 'Marquer lue'}
                       </Button>
-                      <Button size="sm" variant="ghost" onClick={() => void toggleArchive(n)}>
+                      <Button size="sm" variant="ghost" onClick={() => void toggleArchive(n)} title={n.isArchived ? 'Restaurer' : 'Archiver'}>
                         <Archive className="h-3.5 w-3.5" />
                       </Button>
+                      {n.isArchived && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                          title="Supprimer définitivement"
+                          onClick={() => {
+                            setDeleteError('');
+                            setDeleteTarget(n);
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
                     </div>
                   </Panel>
                 );
@@ -331,6 +365,17 @@ export function NotificationsModule({
           ))}
         </div>
       )}
+
+      <ConfirmDeleteModal
+        open={Boolean(deleteTarget)}
+        title="Supprimer la notification"
+        itemLabel={deleteTarget?.title || ''}
+        warning="Cette notification archivée sera définitivement retirée du centre d’alertes."
+        error={deleteError}
+        loading={deleting}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={handleDeleteNotification}
+      />
     </div>
   );
 }

@@ -34,68 +34,221 @@ export function closeAndResetDbForRestore(): void {
   }
 }
 
-export async function createDatabaseBackup(label = 'manual'): Promise<{ fileName: string; sizeBytes: number; sha256: string; createdAt: string }> {
+export interface BackupManifestFile {
+  name: string;
+  sizeBytes: number;
+  sha256: string;
+}
+
+export interface BackupManifest {
+  fileName: string;
+  dbSha256: string;
+  dbSizeBytes: number;
+  createdAt: string;
+  uploadsDirName: string | null;
+  uploadedFiles: BackupManifestFile[];
+}
+
+function getBackupPaths(fileName: string) {
+  const safeName = path.basename(fileName);
+  const dbPath = path.resolve(BACKUP_DIR, safeName);
+  const manifestPath = path.resolve(BACKUP_DIR, `${safeName}.manifest.json`);
+  const filesDirName = `${safeName}.files`;
+  const filesDirPath = path.resolve(BACKUP_DIR, filesDirName);
+  return { safeName, dbPath, manifestPath, filesDirName, filesDirPath };
+}
+
+function sha256File(filePath: string): { sha256: string; sizeBytes: number } {
+  const buf = fs.readFileSync(filePath);
+  return {
+    sha256: crypto.createHash('sha256').update(buf).digest('hex'),
+    sizeBytes: buf.length,
+  };
+}
+
+export async function createDatabaseBackup(
+  label = 'manual'
+): Promise<{ fileName: string; sizeBytes: number; sha256: string; createdAt: string; uploadedFileCount: number }> {
   const db = getDb();
   const safeLabel = label.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) || 'backup';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const fileName = `revetement_${safeLabel}_${stamp}.sqlite`;
-  const targetPath = path.resolve(BACKUP_DIR, fileName);
+  const { dbPath: targetPath, manifestPath, filesDirName, filesDirPath } = getBackupPaths(fileName);
   if (!targetPath.startsWith(BACKUP_DIR + path.sep)) {
     throw new Error('Chemin de sauvegarde invalide');
   }
+
   await sqliteBackup(db, targetPath);
-  const buf = fs.readFileSync(targetPath);
-  const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  const { sha256: dbSha256, sizeBytes: dbSizeBytes } = sha256File(targetPath);
+
+  // Mirror uploaded documents alongside the SQLite backup with SHA-256 manifest
+  const uploadedFiles: BackupManifestFile[] = [];
+  if (fs.existsSync(UPLOAD_DIR)) {
+    const entries = fs.readdirSync(UPLOAD_DIR, { withFileTypes: true }).filter((e) => e.isFile());
+    if (entries.length > 0) {
+      fs.mkdirSync(filesDirPath, { recursive: true });
+      for (const entry of entries) {
+        const src = path.resolve(UPLOAD_DIR, entry.name);
+        const dst = path.resolve(filesDirPath, entry.name);
+        if (!src.startsWith(UPLOAD_DIR + path.sep) || !dst.startsWith(filesDirPath + path.sep)) continue;
+        fs.copyFileSync(src, dst);
+        const meta = sha256File(dst);
+        uploadedFiles.push({ name: entry.name, sizeBytes: meta.sizeBytes, sha256: meta.sha256 });
+      }
+    }
+  }
+
   const createdAt = new Date().toISOString();
+  const manifest: BackupManifest = {
+    fileName,
+    dbSha256,
+    dbSizeBytes,
+    createdAt,
+    uploadsDirName: uploadedFiles.length > 0 ? filesDirName : null,
+    uploadedFiles,
+  };
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+
+  const totalSizeBytes = dbSizeBytes + uploadedFiles.reduce((s, f) => s + f.sizeBytes, 0);
   db.prepare(
     'INSERT INTO backup_records (file_name, size_bytes, sha256, created_at) VALUES (?, ?, ?, ?)'
-  ).run(fileName, buf.length, sha256, createdAt);
-  return { fileName, sizeBytes: buf.length, sha256, createdAt };
+  ).run(fileName, totalSizeBytes, dbSha256, createdAt);
+  return { fileName, sizeBytes: totalSizeBytes, sha256: dbSha256, createdAt, uploadedFileCount: uploadedFiles.length };
 }
 
-export function verifyBackupIntegrity(fileName: string): { valid: boolean; tableCount: number; projectCount: number; sha256: string } {
-  const safeName = path.basename(fileName);
-  const targetPath = path.resolve(BACKUP_DIR, safeName);
+export function verifyBackupIntegrity(fileName: string): {
+  valid: boolean;
+  tableCount: number;
+  projectCount: number;
+  sha256: string;
+  uploadedFilesChecked: number;
+  missingOrCorruptFiles: string[];
+} {
+  const { dbPath: targetPath, manifestPath, filesDirPath } = getBackupPaths(fileName);
   if (!targetPath.startsWith(BACKUP_DIR + path.sep) || !fs.existsSync(targetPath)) {
     throw new Error('Sauvegarde introuvable');
   }
-  const buf = fs.readFileSync(targetPath);
-  const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+  const { sha256 } = sha256File(targetPath);
+
+  let manifestValid = true;
+  let uploadedFilesChecked = 0;
+  const missingOrCorruptFiles: string[] = [];
+
+  if (fs.existsSync(manifestPath)) {
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as BackupManifest;
+      if (manifest.dbSha256 && manifest.dbSha256 !== sha256) {
+        manifestValid = false;
+      }
+      for (const f of manifest.uploadedFiles || []) {
+        uploadedFilesChecked += 1;
+        const safeFile = path.resolve(filesDirPath, path.basename(f.name));
+        if (!safeFile.startsWith(filesDirPath + path.sep) || !fs.existsSync(safeFile)) {
+          missingOrCorruptFiles.push(f.name);
+          continue;
+        }
+        const meta = sha256File(safeFile);
+        if (meta.sha256 !== f.sha256) {
+          missingOrCorruptFiles.push(f.name);
+        }
+      }
+    } catch {
+      manifestValid = false;
+    }
+  }
+
   const testDb = new DatabaseSync(targetPath, { readOnly: true });
   try {
     const check = testDb.prepare('PRAGMA integrity_check;').get() as { integrity_check: string } | undefined;
     const tableRow = testDb.prepare("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table'").get() as { cnt: number };
     const projRow = testDb.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number };
     return {
-      valid: check?.integrity_check === 'ok',
+      valid: check?.integrity_check === 'ok' && manifestValid && missingOrCorruptFiles.length === 0,
       tableCount: Number(tableRow?.cnt ?? 0),
       projectCount: Number(projRow?.cnt ?? 0),
       sha256,
+      uploadedFilesChecked,
+      missingOrCorruptFiles,
     };
   } finally {
     testDb.close();
   }
 }
 
-export function restoreFromBackup(fileName: string): { restoredFrom: string; tableCount: number } {
-  const safeName = path.basename(fileName);
-  const targetPath = path.resolve(BACKUP_DIR, safeName);
+export async function restoreFromBackup(
+  fileName: string
+): Promise<{ restoredFrom: string; tableCount: number; restoredFiles: number; safetyBackup: string }> {
+  const { safeName, dbPath: targetPath, manifestPath, filesDirPath } = getBackupPaths(fileName);
   if (!targetPath.startsWith(BACKUP_DIR + path.sep) || !fs.existsSync(targetPath)) {
     throw new Error('Sauvegarde introuvable');
   }
   const check = verifyBackupIntegrity(safeName);
   if (!check.valid) {
-    throw new Error('Contrôle d’intégrité de la sauvegarde échoué');
+    const extra = check.missingOrCorruptFiles.length > 0 ? ` (${check.missingOrCorruptFiles.length} fichier(s) manquant(s) ou altéré(s))` : '';
+    throw new Error(`Contrôle d’intégrité de la sauvegarde échoué${extra}`);
   }
+
+  // Always take a safety snapshot BEFORE overwriting live data
+  const safety = await createDatabaseBackup('pre_restore');
+
   closeAndResetDbForRestore();
   fs.copyFileSync(targetPath, DB_PATH);
   for (const suffix of ['-wal', '-shm']) {
     const sidecar = DB_PATH + suffix;
     if (fs.existsSync(sidecar)) fs.unlinkSync(sidecar);
   }
+
+  // Restore mirrored uploaded documents if present in manifest
+  let restoredFiles = 0;
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as BackupManifest;
+    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+    for (const f of manifest.uploadedFiles || []) {
+      const src = path.resolve(filesDirPath, path.basename(f.name));
+      const dst = path.resolve(UPLOAD_DIR, path.basename(f.name));
+      if (src.startsWith(filesDirPath + path.sep) && dst.startsWith(UPLOAD_DIR + path.sep) && fs.existsSync(src)) {
+        fs.copyFileSync(src, dst);
+        restoredFiles += 1;
+      }
+    }
+  }
+
   const reopened = getDb();
+  // Ensure the pre_restore safety snapshot (and the restored archive itself) are registered in the reopened DB
+  reopened.prepare(
+    'INSERT OR IGNORE INTO backup_records (file_name, size_bytes, sha256, created_at) VALUES (?, ?, ?, ?)'
+  ).run(safety.fileName, safety.sizeBytes, safety.sha256, safety.createdAt);
+  reopened.prepare(
+    'INSERT OR IGNORE INTO backup_records (file_name, size_bytes, sha256, created_at) VALUES (?, ?, ?, ?)'
+  ).run(safeName, fs.statSync(targetPath).size, check.sha256, new Date().toISOString());
   const tableRow = reopened.prepare("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table'").get() as { cnt: number };
-  return { restoredFrom: safeName, tableCount: Number(tableRow?.cnt ?? 0) };
+  return {
+    restoredFrom: safeName,
+    tableCount: Number(tableRow?.cnt ?? 0),
+    restoredFiles,
+    safetyBackup: safety.fileName,
+  };
+}
+
+export function deleteBackup(fileName: string): { deleted: boolean; fileName: string } {
+  const { safeName, dbPath, manifestPath, filesDirPath } = getBackupPaths(fileName);
+  if (!dbPath.startsWith(BACKUP_DIR + path.sep) || !fs.existsSync(dbPath)) {
+    throw new Error('Sauvegarde introuvable');
+  }
+  const db = getDb();
+  const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM backup_records').get() as { cnt: number }).cnt);
+  if (count <= 1) {
+    throw new Error('Impossible de supprimer la dernière sauvegarde disponible.');
+  }
+  try { fs.unlinkSync(dbPath); } catch { /* ignore */ }
+  if (fs.existsSync(manifestPath)) {
+    try { fs.unlinkSync(manifestPath); } catch { /* ignore */ }
+  }
+  if (fs.existsSync(filesDirPath)) {
+    try { fs.rmSync(filesDirPath, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+  db.prepare('DELETE FROM backup_records WHERE file_name = ?').run(safeName);
+  return { deleted: true, fileName: safeName };
 }
 
 function initSchema(db: DatabaseSync): void {

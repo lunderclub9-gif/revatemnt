@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>REVÊTEMENT — Connexion au serveur ERP</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #080e19;
+        --panel: #0f172a;
+        --border: rgba(148, 163, 184, 0.22);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #0ea5e9;
+        --accent-hover: #38bdf8;
+        --danger: #f87171;
+        --ok: #34d399;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        background: radial-gradient(circle at top, #13213c 0%, var(--bg) 55%);
+        color: var(--text);
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        padding: 24px;
+      }
+      .card {
+        width: 100%;
+        max-width: 460px;
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        padding: 28px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+      }
+      h1 {
+        margin: 0 0 6px;
+        font-size: 20px;
+        letter-spacing: 0.04em;
+      }
+      p.sub {
+        margin: 0 0 22px;
+        font-size: 13px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        color: #cbd5e1;
+        margin-bottom: 6px;
+      }
+      input[type="url"] {
+        width: 100%;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--border);
+        background: #020617;
+        color: var(--text);
+        font-size: 14px;
+        outline: none;
+      }
+      input[type="url"]:focus {
+        border-color: var(--accent);
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 12px;
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .actions {
+        display: flex;
+        gap: 10px;
+        margin-top: 18px;
+      }
+      button {
+        flex: 1;
+        padding: 10px 14px;
+        border-radius: 8px;
+        border: 1px solid transparent;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      button.primary {
+        background: var(--accent);
+        color: #04121f;
+      }
+      button.primary:hover { background: var(--accent-hover); }
+      button.secondary {
+        background: transparent;
+        border-color: var(--border);
+        color: var(--text);
+      }
+      button:disabled { opacity: 0.6; cursor: wait; }
+      #status {
+        margin-top: 14px;
+        font-size: 12.5px;
+        line-height: 1.45;
+        min-height: 18px;
+      }
+      .ok { color: var(--ok); }
+      .err { color: var(--danger); }
+      .hint {
+        margin-top: 18px;
+        padding-top: 14px;
+        border-top: 1px solid var(--border);
+        font-size: 11.5px;
+        color: var(--muted);
+        line-height: 1.5;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>REVÊTEMENT ERP</h1>
+      <p class="sub">
+        Connectez ce poste bureau au serveur central de votre entreprise (réseau local ou HTTPS distant).
+      </p>
+
+      <label for="serverUrl">Adresse du serveur</label>
+      <input id="serverUrl" type="url" placeholder="https://erp.votre-domaine.dz ou http://192.168.1.50:3000" required />
+
+      <label class="row">
+        <input id="autoConnect" type="checkbox" checked />
+        <span>Se reconnecter automatiquement au prochain lancement</span>
+      </label>
+
+      <div class="actions">
+        <button id="testBtn" type="button" class="secondary">Tester</button>
+        <button id="connectBtn" type="button" class="primary">Ouvrir l’ERP</button>
+      </div>
+
+      <div id="status" role="status" aria-live="polite"></div>
+
+      <p class="hint">
+        Client bureau léger (WebView2 / Tauri v2) — aucune donnée sensible ni clé serveur n’est embarquée localement.
+      </p>
+    </main>
+
+    <script>
+      const KEY_URL = 'revetement_server_url';
+      const KEY_AUTO = 'revetement_auto_connect';
+      const urlInput = document.getElementById('serverUrl');
+      const autoBox = document.getElementById('autoConnect');
+      const testBtn = document.getElementById('testBtn');
+      const connectBtn = document.getElementById('connectBtn');
+      const statusEl = document.getElementById('status');
+
+      function normalizeUrl(raw) {
+        const trimmed = (raw || '').trim().replace(/\/+$/, '');
+        if (!trimmed) return null;
+        try {
+          const parsed = new URL(trimmed);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+          return parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname);
+        } catch {
+          return null;
+        }
+      }
+
+      function setStatus(text, kind) {
+        statusEl.textContent = text;
+        statusEl.className = kind || '';
+      }
+
+      async function probeServer(baseUrl) {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const res = await fetch(baseUrl + '/api/health', { signal: controller.signal, cache: 'no-store' });
+          if (!res.ok) return { ok: false, error: 'Réponse HTTP ' + res.status };
+          const data = await res.json();
+          if (data && data.service === 'revetement-erp' && data.status === 'ok') {
+            return { ok: true, mode: data.mode || 'production' };
+          }
+          return { ok: false, error: 'Ce serveur ne correspond pas à REVÊTEMENT ERP.' };
+        } catch {
+          return { ok: false, error: 'Serveur injoignable. Vérifiez le réseau ou le pare-feu Windows.' };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+
+      async function handleConnect() {
+        const normalized = normalizeUrl(urlInput.value);
+        if (!normalized) {
+          setStatus('Veuillez saisir une adresse valide commençant par http:// ou https://.', 'err');
+          return;
+        }
+        connectBtn.disabled = true;
+        testBtn.disabled = true;
+        setStatus('Connexion au serveur en cours…', '');
+        const check = await probeServer(normalized);
+        if (!check.ok) {
+          setStatus(check.error, 'err');
+          connectBtn.disabled = false;
+          testBtn.disabled = false;
+          return;
+        }
+        localStorage.setItem(KEY_URL, normalized);
+        localStorage.setItem(KEY_AUTO, autoBox.checked ? '1' : '0');
+        setStatus('Serveur joignable (' + check.mode + '). Ouverture…', 'ok');
+        window.location.href = normalized;
+      }
+
+      testBtn.addEventListener('click', async () => {
+        const normalized = normalizeUrl(urlInput.value);
+        if (!normalized) {
+          setStatus('Adresse invalide (utilisez http:// ou https://).', 'err');
+          return;
+        }
+        testBtn.disabled = true;
+        setStatus('Vérification en cours…', '');
+        const check = await probeServer(normalized);
+        setStatus(check.ok ? 'Connexion réussie (' + check.mode + ').' : check.error, check.ok ? 'ok' : 'err');
+        testBtn.disabled = false;
+      });
+
+      connectBtn.addEventListener('click', handleConnect);
+      urlInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleConnect(); });
+
+      const savedUrl = localStorage.getItem(KEY_URL);
+      const savedAuto = localStorage.getItem(KEY_AUTO) !== '0';
+      urlInput.value = savedUrl || 'http://127.0.0.1:3000';
+      autoBox.checked = savedAuto;
+
+      // Auto-reconnect gracefully if configured
+      if (savedUrl && savedAuto && !window.location.search.includes('configure=1')) {
+        handleConnect();
+      }
+    </script>
+  </body>
+</html>

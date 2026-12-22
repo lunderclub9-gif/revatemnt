@@ -1,0 +1,75 @@
+param(
+  [int]$Port = 3000,
+  [string]$DataDir = "C:\RevetementData",
+  [string]$AllowedOrigins = ""
+)
+
+$ErrorActionPreference = "Stop"
+
+# 1. Verify Node.js 22+
+$nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+if (-not $nodeCmd) {
+  throw "Node.js 22 LTS est requis. Installez-le depuis https://nodejs.org puis relancez ce script."
+}
+$nodeVersion = (& node -v).Trim()
+Write-Host "Node.js detecte : $nodeVersion"
+if (-not ($nodeVersion -match '^v(2[2-9]|[3-9]\d)\.')) {
+  Write-Warning "Node.js 22+ est recommande (node:sqlite integre). Version actuelle : $nodeVersion"
+}
+
+# 2. Prepare persistent storage folders
+$AppRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
+$BackupsDir = Join-Path $DataDir "backups"
+$UploadsDir = Join-Path $DataDir "uploads"
+$LogsDir = Join-Path $DataDir "logs"
+New-Item -ItemType Directory -Force -Path $DataDir, $BackupsDir, $UploadsDir, $LogsDir | Out-Null
+
+# 3. Install dependencies and compile production bundle
+Set-Location $AppRoot
+npm ci
+if ($LASTEXITCODE -ne 0) { throw "Echec npm ci" }
+npm run build
+if ($LASTEXITCODE -ne 0) { throw "Echec npm run build" }
+
+# 4. Generate production .env if absent (never echo secrets)
+$EnvPath = Join-Path $AppRoot ".env"
+if (-not (Test-Path $EnvPath)) {
+  $bytes = New-Object byte[] 32
+  [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  $sessionSecret = [Convert]::ToHexString($bytes).ToLowerInvariant()
+
+  @(
+    "NODE_ENV=production"
+    "REVETEMENT_PORT=$Port"
+    "REVETEMENT_DATA_DIR=$DataDir"
+    "REVETEMENT_SESSION_SECRET=$sessionSecret"
+    "REVETEMENT_ALLOWED_ORIGINS=$AllowedOrigins"
+    "SUPABASE_URL="
+    "SUPABASE_ANON_KEY="
+    "SUPABASE_SERVICE_ROLE_KEY="
+    "SUPABASE_STORAGE_BUCKET=revetement-documents"
+  ) | Set-Content -Path $EnvPath -Encoding UTF8
+  Write-Host "Fichier .env genere dans $EnvPath (secret de session cree sans affichage)."
+} else {
+  Write-Host "Fichier .env existant conserve."
+}
+
+# 5. Add Windows Firewall rule for LAN access
+$RuleName = "REVETEMENT ERP Server (TCP $Port)"
+if (-not (Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue)) {
+  New-NetFirewallRule -DisplayName $RuleName -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private | Out-Null
+  Write-Host "Regle pare-feu creee pour le reseau prive (port $Port)."
+}
+
+# 6. Register Windows Scheduled Task for automatic startup & restart on failure
+$StartScript = Join-Path $PSScriptRoot "start-server.ps1"
+$TaskName = "RevetementERPServer"
+$Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$StartScript`"" -WorkingDirectory $AppRoot
+$Trigger = New-ScheduledTaskTrigger -AtStartup
+$Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 0)
+$Principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+
+Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Settings $Settings -Principal $Principal -Force | Out-Null
+Start-ScheduledTask -TaskName $TaskName
+
+Write-Host "Installation terminee. Verification : http://127.0.0.1:$Port/api/health"

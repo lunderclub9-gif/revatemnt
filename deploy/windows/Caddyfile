@@ -1,0 +1,22 @@
+# Reverse proxy HTTPS leger (Caddy) pour REVETEMENT ERP
+# Remplacer erp.votre-domaine.dz par votre domaine reel (ou utiliser :8443 + tls internal en LAN).
+
+erp.votre-domaine.dz {
+	encode gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy 127.0.0.1:3000 {
+		health_uri /api/health
+		health_interval 30s
+	}
+
+	request_body {
+		max_size 16MB
+	}
+}

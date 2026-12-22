@@ -11,8 +11,21 @@ import {
   setSessionCookie,
   verifyPassword,
 } from '../auth';
+import { createRateLimiter, timingSafeStringEqual } from '../security';
 
 export const authRouter = Router();
+
+const authStrictLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  maxRequests: 25,
+  message: 'Trop de tentatives de connexion. Veuillez patienter avant de réessayer.',
+});
+
+const recoverLimiter = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  maxRequests: 10,
+  message: 'Trop de demandes de récupération. Veuillez patienter.',
+});
 
 authRouter.get('/status', (req, res) => {
   res.json({
@@ -24,7 +37,7 @@ authRouter.get('/status', (req, res) => {
 });
 
 // One-time Owner activation/claim route — locks itself permanently once claimed or when REVETEMENT_OWNER_PASSCODE is set.
-authRouter.post('/setup', (req, res) => {
+authRouter.post('/setup', authStrictLimiter, (req, res) => {
   if (isSetupCompleted()) {
     res.status(409).json({ error: 'Le compte Propriétaire est déjà activé. Veuillez vous connecter.' });
     return;
@@ -87,7 +100,7 @@ authRouter.post('/setup', (req, res) => {
   res.json({ token: rawToken, sessionId, expiresAt, user: mapUserRow(userRow) });
 });
 
-authRouter.post('/login', (req, res) => {
+authRouter.post('/login', authStrictLimiter, (req, res) => {
   const schema = z.object({
     email: z.string().email('Adresse e-mail invalide.'),
     password: z.string().min(1, 'Mot de passe requis.'),
@@ -114,12 +127,13 @@ authRouter.post('/login', (req, res) => {
   let valid = false;
   const envOwnerPasscode = process.env.REVETEMENT_OWNER_PASSCODE;
   if (String(row.role) === 'OWNER' && envOwnerPasscode && envOwnerPasscode.trim().length >= 8) {
-    valid = parsed.data.password === envOwnerPasscode.trim();
+    valid = timingSafeStringEqual(parsed.data.password, envOwnerPasscode.trim());
   } else if (row.password_salt && row.password_hash) {
     valid = verifyPassword(parsed.data.password, String(row.password_salt), String(row.password_hash));
   }
 
   if (!valid) {
+    logAudit('Anonyme', 'PUBLIC', 'LOGIN_FAILED', 'auth', email, `Échec de connexion pour ${email}.`);
     res.status(401).json({ error: genericErr });
     return;
   }
@@ -136,7 +150,54 @@ authRouter.post('/login', (req, res) => {
   res.json({ token: rawToken, sessionId, expiresAt, user });
 });
 
-authRouter.post('/recover', (req, res) => {
+authRouter.post('/change-password', requireAuth, (req, res) => {
+  const schema = z.object({
+    currentPassword: z.string().min(1, 'Mot de passe actuel requis.'),
+    newPassword: z.string().min(8, 'Le nouveau mot de passe doit contenir au moins 8 caractères.').max(128),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Données invalides.' });
+    return;
+  }
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM users WHERE id = ?').get(req.auth!.user.id) as Record<string, unknown> | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Compte introuvable.' });
+    return;
+  }
+
+  const envOwnerPasscode = process.env.REVETEMENT_OWNER_PASSCODE;
+  if (String(row.role) === 'OWNER' && envOwnerPasscode && envOwnerPasscode.trim().length >= 8) {
+    res.status(409).json({
+      error: 'Le mot de passe Propriétaire est piloté par la variable serveur REVETEMENT_OWNER_PASSCODE.',
+    });
+    return;
+  }
+
+  const ok = verifyPassword(
+    parsed.data.currentPassword,
+    String(row.password_salt || ''),
+    String(row.password_hash || '')
+  );
+  if (!ok) {
+    res.status(401).json({ error: 'Le mot de passe actuel est incorrect.' });
+    return;
+  }
+
+  const { salt, hash } = hashPassword(parsed.data.newPassword);
+  db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, req.auth!.user.id);
+  // Revoke other active sessions so stolen tokens cannot persist
+  db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND id != ? AND revoked_at IS NULL').run(
+    new Date().toISOString(),
+    req.auth!.user.id,
+    req.auth!.sessionId
+  );
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PASSWORD_CHANGED', 'user', req.auth!.user.id, 'Mot de passe modifié et autres sessions révoquées.');
+  res.json({ ok: true });
+});
+
+authRouter.post('/recover', recoverLimiter, (req, res) => {
   // Never reveal whether an account exists (Spec 6.3)
   const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   if (!email) {

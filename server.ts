@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
 import { attachAuth } from './server/auth';
-import { getDb } from './server/db';
+import { closeAndResetDbForRestore, getDb } from './server/db';
 import { authRouter } from './server/routes/auth';
 import { coreRouter } from './server/routes/core';
 import { operationsRouter } from './server/routes/operations';
@@ -12,6 +12,7 @@ import { documentsRouter } from './server/routes/documents';
 import { contractsRouter } from './server/routes/contracts';
 import { adminRouter } from './server/routes/admin';
 import { startMonitoringScheduler } from './server/monitor';
+import { createCorsMiddleware, createRateLimiter } from './server/security';
 
 const PORT = Number(process.env.REVETEMENT_PORT || process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
@@ -23,18 +24,39 @@ startMonitoringScheduler();
 const app = express();
 app.set('trust proxy', true);
 app.disable('x-powered-by');
+app.use(createCorsMiddleware());
 app.use(express.json({ limit: '15mb' }));
 
-// Basic security headers safe for iframe preview
-app.use((_req, res, next) => {
+// Security headers safe for iframe preview, Tauri desktop, and HTTPS deployments
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http');
+  if (proto.includes('https')) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 });
 
+// Global API rate limiter (lightweight in-memory, safe for 4 GB RAM PCs)
+const apiLimiter = createRateLimiter({
+  windowMs: 60_000,
+  maxRequests: 300,
+  message: 'Limite de requêtes atteinte. Veuillez patienter quelques secondes.',
+});
+app.use('/api', apiLimiter);
+
 // Public health probe (no secrets exposed)
 app.get('/api/health', (_req, res) => {
-  res.json({ status: 'ok', service: 'revetement-erp', timestamp: new Date().toISOString() });
+  const dbMode = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY ? 'supabase-configured' : 'sqlite-local';
+  res.json({
+    status: 'ok',
+    service: 'revetement-erp',
+    mode: isProduction ? 'production' : 'development',
+    databaseMode: dbMode,
+    timestamp: new Date().toISOString(),
+  });
 });
 
 app.use(attachAuth);
@@ -80,9 +102,6 @@ async function start(): Promise<void> {
       appType: 'spa',
     });
 
-    // Vite 8 still injects transport.connect(...) into /@vite/client even when hmr/ws are false,
-    // which causes "WebSocket closed without opened." errors in middleware mode behind proxies.
-    // Keep all exported client helpers (updateStyle, removeStyle, createHotContext, ErrorOverlay) intact.
     app.get('/@vite/client', async (_req, res, next) => {
       try {
         const result = await vite.transformRequest('/@vite/client');
@@ -103,16 +122,35 @@ async function start(): Promise<void> {
   } else {
     const distDir = path.resolve('./dist');
     if (fs.existsSync(distDir)) {
-      app.use(express.static(distDir));
-      app.get('*', (_req, res) => {
+      app.use(express.static(distDir, { maxAge: '1h', index: false }));
+      app.get(/^\/(?!api\/).*/, (_req, res) => {
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`REVÊTEMENT ERP serveur prêt sur http://localhost:${PORT}`);
+  // Centralized error handler — never leak stack traces
+  app.use((err: Error, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[REVÊTEMENT] Erreur serveur:', err.message);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Erreur interne du serveur.' });
+    }
   });
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`REVÊTEMENT ERP serveur prêt sur http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`);
+  });
+
+  const shutdown = (signal: string) => {
+    console.log(`Arrêt propre (${signal})…`);
+    server.close(() => {
+      closeAndResetDbForRestore();
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 5000).unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
 }
 
 start().catch((err) => {

@@ -5,10 +5,11 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
-    "start": "node server.ts",
+    "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/server.mjs",
+    "start": "node dist/server.mjs",
     "preview": "vite preview",
-    "test": "tsx --test src/domain/finance.test.ts src/domain/workflow.test.ts src/domain/rbac.test.ts src/domain/sync.test.ts",
+    "test": "tsx --test src/domain/finance.test.ts src/domain/workflow.test.ts src/domain/rbac.test.ts src/domain/sync.test.ts src/domain/reminders.test.ts server/tests/integration.test.ts",
+    "migrate:supabase": "tsx server/scripts/migrate-sqlite-to-supabase.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },
