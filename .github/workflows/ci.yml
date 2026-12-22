@@ -68,15 +68,16 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2; do
-            if gradle testDebugUnitTest --no-daemon --max-workers=2 --info | tee test-output.log; then
+            if gradle testDebugUnitTest --no-daemon --max-workers=2 --stacktrace | tee test-output.log; then
               exit 0
             fi
             if [ "$attempt" -eq 1 ]; then
-              echo "Gradle unit test attempt 1 failed (e.g., transient HTTP 429); retrying in 20s..."
+              echo "Gradle unit test attempt 1 failed; retrying in 20s..."
               sleep 20
             fi
           done
-          cat test-output.log
+          echo "=== Last 120 lines of Gradle output ==="
+          tail -n 120 test-output.log
           exit 1
       - name: Publish Android unit test results
         if: always()
