@@ -797,7 +797,7 @@ function seedUpgradeDefaults(db: DatabaseSync): void {
   insRule.run('DOCUMENT_EXPIRY', 'Renouvellement de documents', 'Alerte sur les certificats, attestations et fiches avec date d’expiration.', 30, 'MEDIUM', 168);
   insRule.run('STOCK_LOW', 'Rupture & stock minimum', 'Signale immédiatement tout article dont la quantité disponible atteint le seuil.', 0, 'HIGH', 24);
   insRule.run('INVOICE_DUE', 'Échéances & factures impayées', 'Rappelle les factures arrivant à échéance ou en retard de paiement.', 7, 'URGENT', 24);
-  insRule.run('TASK_OVERDUE', 'Tâches en retard ou imminentes', 'Suit les échéances opérationnelles des tâches non terminées.', 2, 'MEDIUM', 168);
+  insRule.run('TASK_OVERDUE', 'Tâches en retard ou imminentes', 'Suit les échéances opérationnelles des tâches non terminées.', 2, 'MEDIUM', 24);
 }
 
 function seedIfEmpty(db: DatabaseSync): void {
