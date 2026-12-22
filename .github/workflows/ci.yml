@@ -21,3 +21,25 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npm run migrate:supabase -- --dry-run
+      - name: Validate Tauri config JSON
+        run: node -e "JSON.parse(require('fs').readFileSync('src-tauri/tauri.conf.json','utf8')); console.log('tauri.conf.json valid');"
+
+  android-verify:
+    name: Android Unit Tests & Debug Build (CI Only)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+      - uses: android-actions/setup-android@v3
+      - name: Run Android unit tests
+        working-directory: android
+        run: gradle testDebugUnitTest --no-daemon
+      - name: Build debug APK (CI verification only, never released)
+        working-directory: android
+        run: gradle assembleDebug --no-daemon
