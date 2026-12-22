@@ -25,11 +25,16 @@ $LogsDir = Join-Path $DataDir "logs"
 New-Item -ItemType Directory -Force -Path $DataDir, $BackupsDir, $UploadsDir, $LogsDir | Out-Null
 
 # 3. Install dependencies and compile production bundle
+# Use npm.cmd explicitly: Windows PowerShell may block npm.ps1 when script execution is restricted.
 Set-Location $AppRoot
-npm ci
-if ($LASTEXITCODE -ne 0) { throw "Echec npm ci" }
-npm run build
-if ($LASTEXITCODE -ne 0) { throw "Echec npm run build" }
+$npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
+if (-not $npmCmd) {
+  throw "npm.cmd est introuvable. Reinstallez Node.js (incluant npm) puis relancez ce script."
+}
+& $npmCmd.Source ci
+if ($LASTEXITCODE -ne 0) { throw "Echec npm ci (npm.cmd)" }
+& $npmCmd.Source run build
+if ($LASTEXITCODE -ne 0) { throw "Echec npm run build (npm.cmd)" }
 
 # 4. Generate production .env if absent (never echo secrets)
 $EnvPath = Join-Path $AppRoot ".env"
