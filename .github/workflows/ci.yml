@@ -65,7 +65,19 @@ jobs:
           test -x "$SDK_ROOT/build-tools/35.0.0/apksigner"
       - name: Run Android unit tests
         working-directory: android
-        run: gradle testDebugUnitTest --no-daemon --info | tee test-output.log || { cat test-output.log; exit 1; }
+        run: |
+          set -euo pipefail
+          for attempt in 1 2; do
+            if gradle testDebugUnitTest --no-daemon --max-workers=2 --info | tee test-output.log; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 1 ]; then
+              echo "Gradle unit test attempt 1 failed (e.g., transient HTTP 429); retrying in 20s..."
+              sleep 20
+            fi
+          done
+          cat test-output.log
+          exit 1
       - name: Publish Android unit test results
         if: always()
         uses: actions/upload-artifact@v4
@@ -78,7 +90,7 @@ jobs:
         working-directory: android
         run: |
           set -euo pipefail
-          gradle assembleDebug --no-daemon
+          gradle assembleDebug --no-daemon --max-workers=2
           APK="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK"
           ls -lh "$APK"

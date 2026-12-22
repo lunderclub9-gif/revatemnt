@@ -85,7 +85,7 @@ jobs:
           test -x "$SDK_ROOT/build-tools/35.0.0/apksigner"
       - name: Run Android unit tests
         working-directory: android
-        run: gradle testDebugUnitTest --no-daemon
+        run: gradle testDebugUnitTest --no-daemon --max-workers=2
       - name: Validate required Android signing secrets
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -124,7 +124,7 @@ jobs:
             echo "::error::android/release.keystore is missing or empty."
             exit 1
           fi
-          gradle assembleRelease --no-daemon
+          gradle assembleRelease --no-daemon --max-workers=2
           APK_SRC=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*unsigned*' | head -n 1)
           if [ -z "${APK_SRC:-}" ]; then
             echo "::error::Signed release APK was not generated."
