@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { getDb, logAudit } from '../db';
@@ -43,8 +44,8 @@ authRouter.post('/setup', authStrictLimiter, (req, res) => {
     return;
   }
   const schema = z.object({
-    fullName: z.string().min(2).max(100).optional(),
-    email: z.string().email().optional(),
+    fullName: z.string().trim().min(2).max(100),
+    email: z.string().email().max(254),
     password: z.string().min(8, 'Le mot de passe doit contenir au moins 8 caractères.').max(128),
     deviceName: z.string().max(80).optional(),
     platform: z.enum(['WINDOWS_ERP', 'ANDROID_COMPANION', 'WEB']).optional(),
@@ -57,14 +58,15 @@ authRouter.post('/setup', authStrictLimiter, (req, res) => {
 
   const db = getDb();
   const { salt, hash } = hashPassword(parsed.data.password);
-  const fullName = parsed.data.fullName?.trim() || 'Karim Benali';
-  const email = parsed.data.email?.trim().toLowerCase() || 'direction@revetement-industrie.dz';
+  const fullName = parsed.data.fullName.trim();
+  const email = parsed.data.email.trim().toLowerCase();
   const initials = fullName
     .split(/\s+/)
     .map((p) => p[0])
     .join('')
     .toUpperCase()
-    .slice(0, 2);
+    .slice(0, 2) || 'PR';
+  const ownerId = `usr-${crypto.randomUUID()}`;
 
   // Atomic check inside transaction
   db.exec('BEGIN IMMEDIATE;');
@@ -78,9 +80,9 @@ authRouter.post('/setup', authStrictLimiter, (req, res) => {
       return;
     }
     db.prepare(
-      `UPDATE users SET full_name = ?, email = ?, avatar_initials = ?, password_salt = ?, password_hash = ?
-       WHERE id = 'u-owner'`
-    ).run(fullName, email, initials || 'KB', salt, hash);
+      `INSERT INTO users (id, email, full_name, role, title, phone, avatar_initials, password_salt, password_hash, is_active, created_at)
+       VALUES (?, ?, ?, 'OWNER', 'Propriétaire', '', ?, ?, ?, 1, ?)`
+    ).run(ownerId, email, fullName, initials, salt, hash, new Date().toISOString());
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
@@ -88,15 +90,15 @@ authRouter.post('/setup', authStrictLimiter, (req, res) => {
     return;
   }
 
-  const userRow = db.prepare("SELECT * FROM users WHERE id = 'u-owner'").get() as Record<string, unknown>;
+  const userRow = db.prepare('SELECT * FROM users WHERE id = ?').get(ownerId) as Record<string, unknown>;
   const { rawToken, sessionId, expiresAt } = createSession(
-    'u-owner',
+    ownerId,
     parsed.data.deviceName || 'Poste Windows ERP',
     parsed.data.platform || 'WINDOWS_ERP',
     req.ip || 'local'
   );
   setSessionCookie(req, res, rawToken);
-  logAudit(fullName, 'OWNER', 'OWNER_CLAIMED', 'user', 'u-owner', 'Activation initiale du compte Propriétaire.');
+  logAudit(fullName, 'OWNER', 'OWNER_CLAIMED', 'user', ownerId, 'Activation initiale du compte Propriétaire.');
   res.json({ token: rawToken, sessionId, expiresAt, user: mapUserRow(userRow) });
 });
 
