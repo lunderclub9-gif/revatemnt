@@ -1,0 +1,1334 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import { z } from 'zod';
+import { createNotification, getDb, logAudit } from '../db';
+import { requireAuth, requirePermission } from '../auth';
+import { runMonitoringChecks } from '../monitor';
+import { computeInvoiceTotals, computeLineAmounts, resolvePaymentStatus } from '../../src/domain/finance';
+
+export const operationsRouter = Router();
+operationsRouter.use(requireAuth);
+
+// --- FINANCE (Strict server-side integer HT/TVA/TTC math) ---
+operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (_req, res) => {
+  const db = getDb();
+  const invRows = db
+    .prepare(
+      `SELECT i.*, c.name AS customer_name, p.name AS project_name
+       FROM invoices i
+       JOIN partners c ON c.id = i.customer_id
+       LEFT JOIN projects p ON p.id = i.project_id
+       ORDER BY i.issue_date DESC`
+    )
+    .all();
+
+  const lineStmt = db.prepare('SELECT * FROM invoice_lines WHERE invoice_id = ?');
+  const invoices = invRows.map((i) => ({
+    id: String(i.id),
+    type: String(i.type),
+    number: String(i.number),
+    customerId: String(i.customer_id),
+    customerName: String(i.customer_name),
+    projectId: i.project_id ? String(i.project_id) : null,
+    projectName: i.project_name ? String(i.project_name) : null,
+    status: String(i.status),
+    issueDate: String(i.issue_date),
+    dueDate: String(i.due_date),
+    currency: String(i.currency),
+    totalHtMinor: Number(i.total_ht_minor),
+    totalTvaMinor: Number(i.total_tva_minor),
+    totalTtcMinor: Number(i.total_ttc_minor),
+    paidMinor: Number(i.paid_minor),
+    notes: String(i.notes || ''),
+    updatedAt: String(i.updated_at),
+    lines: lineStmt.all(String(i.id)).map((l) => ({
+      id: String(l.id),
+      description: String(l.description),
+      quantity: Number(l.quantity),
+      unit: String(l.unit),
+      unitPriceMinor: Number(l.unit_price_minor),
+      tvaRateBps: Number(l.tva_rate_bps),
+      lineHtMinor: Number(l.line_ht_minor),
+      lineTvaMinor: Number(l.line_tva_minor),
+      lineTtcMinor: Number(l.line_ttc_minor),
+    })),
+  }));
+
+  const payments = db
+    .prepare(
+      `SELECT py.*, i.number AS invoice_number FROM payments py JOIN invoices i ON i.id = py.invoice_id ORDER BY py.payment_date DESC`
+    )
+    .all()
+    .map((p) => ({
+      id: String(p.id),
+      invoiceId: String(p.invoice_id),
+      invoiceNumber: String(p.invoice_number),
+      amountMinor: Number(p.amount_minor),
+      paymentDate: String(p.payment_date),
+      method: String(p.method),
+      accountId: String(p.account_id),
+      reference: String(p.reference || ''),
+      notes: String(p.notes || ''),
+      createdBy: String(p.created_by),
+      createdAt: String(p.created_at),
+    }));
+
+  const expenses = db
+    .prepare(
+      `SELECT e.*, p.name AS project_name FROM expenses e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.expense_date DESC`
+    )
+    .all()
+    .map((e) => ({
+      id: String(e.id),
+      reference: String(e.reference),
+      category: String(e.category),
+      description: String(e.description),
+      projectId: e.project_id ? String(e.project_id) : null,
+      projectName: e.project_name ? String(e.project_name) : null,
+      supplierId: e.supplier_id ? String(e.supplier_id) : null,
+      amountHtMinor: Number(e.amount_ht_minor),
+      tvaRateBps: Number(e.tva_rate_bps),
+      amountTvaMinor: Number(e.amount_tva_minor),
+      amountTtcMinor: Number(e.amount_ttc_minor),
+      expenseDate: String(e.expense_date),
+      status: String(e.status),
+      createdBy: String(e.created_by),
+    }));
+
+  const accounts = db.prepare('SELECT * FROM bank_accounts ORDER BY kind ASC, name ASC').all().map((a) => ({
+    id: String(a.id),
+    name: String(a.name),
+    kind: String(a.kind),
+    iban: String(a.iban),
+    currency: String(a.currency),
+    balanceMinor: Number(a.balance_minor),
+  }));
+
+  res.json({ invoices, payments, expenses, accounts });
+});
+
+operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'), (req, res) => {
+  const schema = z.object({
+    type: z.enum(['QUOTE', 'INVOICE']),
+    customerId: z.string().min(1),
+    projectId: z.string().nullable().optional(),
+    issueDate: z.string().min(8),
+    dueDate: z.string().min(8),
+    notes: z.string().max(500).optional(),
+    lines: z
+      .array(
+        z.object({
+          description: z.string().min(2).max(200),
+          quantity: z.number().positive(),
+          unit: z.string().max(20).default('m²'),
+          unitPriceMinor: z.number().int().min(0),
+          tvaRateBps: z.number().int().min(0).max(10000).default(1900),
+        })
+      )
+      .min(1, 'Ajoutez au moins une ligne.'),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Facture/Devis invalide.' });
+    return;
+  }
+
+  // Server computes exact HT / TVA / TTC — never trusts client totals
+  const computed = computeInvoiceTotals(parsed.data.lines);
+  const db = getDb();
+  const id = `inv-${crypto.randomUUID().slice(0, 8)}`;
+  const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE type = ?').get(parsed.data.type) as { cnt: number }).cnt) + 42;
+  const prefix = parsed.data.type === 'QUOTE' ? 'DEV' : 'FAC';
+  const number = `${prefix}-2026-${String(count).padStart(3, '0')}`;
+  const now = new Date().toISOString();
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare(
+      `INSERT INTO invoices (id, type, number, customer_id, project_id, status, issue_date, due_date, currency, total_ht_minor, total_tva_minor, total_ttc_minor, paid_minor, notes, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?, 'DZD', ?, ?, ?, 0, ?, ?)`
+    ).run(id, parsed.data.type, number, parsed.data.customerId, parsed.data.projectId || null, parsed.data.issueDate, parsed.data.dueDate, computed.totalHtMinor, computed.totalTvaMinor, computed.totalTtcMinor, parsed.data.notes?.trim() || '', now);
+
+    const insLine = db.prepare(
+      `INSERT INTO invoice_lines (id, invoice_id, description, quantity, unit, unit_price_minor, tva_rate_bps, line_ht_minor, line_tva_minor, line_ttc_minor)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    for (const line of computed.lines) {
+      insLine.run(`il-${crypto.randomUUID().slice(0, 8)}`, id, line.description, line.quantity, line.unit, line.unitPriceMinor, line.tvaRateBps, line.lineHtMinor, line.lineTvaMinor, line.lineTtcMinor);
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création pièce.' });
+    return;
+  }
+
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'INVOICE_CREATED', 'finance', id, `Création ${number} — TTC ${(computed.totalTtcMinor / 100).toFixed(2)} DA.`);
+  if (parsed.data.type === 'INVOICE') runMonitoringChecks();
+  res.status(201).json({ id, number, ...computed });
+});
+
+operationsRouter.post('/finance/payments', requirePermission('finance', 'create'), (req, res) => {
+  const schema = z.object({
+    invoiceId: z.string().min(1),
+    amountMinor: z.number().int().positive('Le montant doit être positif.'),
+    paymentDate: z.string().min(8),
+    method: z.enum(['BANK_TRANSFER', 'CHECK', 'CASH', 'CARD']),
+    accountId: z.string().min(1),
+    reference: z.string().max(80).optional(),
+    notes: z.string().max(300).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paiement invalide.' });
+    return;
+  }
+
+  const db = getDb();
+  const id = `pay-${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  const todayIso = now.slice(0, 10);
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(parsed.data.invoiceId) as Record<string, unknown> | undefined;
+    if (!inv) {
+      db.exec('ROLLBACK;');
+      res.status(404).json({ error: 'Facture introuvable.' });
+      return;
+    }
+    const remaining = Number(inv.total_ttc_minor) - Number(inv.paid_minor);
+    if (parsed.data.amountMinor > remaining) {
+      db.exec('ROLLBACK;');
+      res.status(400).json({ error: 'Le montant dépasse le solde restant dû.' });
+      return;
+    }
+    const newPaid = Number(inv.paid_minor) + parsed.data.amountMinor;
+    const newStatus = resolvePaymentStatus(Number(inv.total_ttc_minor), newPaid, String(inv.due_date), todayIso);
+
+    db.prepare(
+      `INSERT INTO payments (id, invoice_id, amount_minor, payment_date, method, account_id, reference, notes, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, parsed.data.invoiceId, parsed.data.amountMinor, parsed.data.paymentDate, parsed.data.method, parsed.data.accountId, parsed.data.reference?.trim() || '', parsed.data.notes?.trim() || '', req.auth!.user.fullName, now);
+
+    db.prepare('UPDATE invoices SET paid_minor = ?, status = ?, updated_at = ? WHERE id = ?').run(newPaid, newStatus, now, parsed.data.invoiceId);
+    db.prepare('UPDATE bank_accounts SET balance_minor = balance_minor + ? WHERE id = ?').run(parsed.data.amountMinor, parsed.data.accountId);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur paiement.' });
+    return;
+  }
+
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PAYMENT_RECORDED', 'finance', id, `Encaissement de ${(parsed.data.amountMinor / 100).toFixed(2)} DA enregistré.`);
+  res.status(201).json({ id });
+});
+
+operationsRouter.post('/finance/expenses', requirePermission('finance', 'create'), (req, res) => {
+  const schema = z.object({
+    category: z.string().min(2).max(80),
+    description: z.string().min(2).max(200),
+    projectId: z.string().nullable().optional(),
+    amountHtMinor: z.number().int().positive(),
+    tvaRateBps: z.number().int().min(0).max(10000).default(1900),
+    expenseDate: z.string().min(8),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Dépense invalide.' });
+    return;
+  }
+  const calc = computeLineAmounts(1, parsed.data.amountHtMinor, parsed.data.tvaRateBps);
+  const db = getDb();
+  const id = `exp-${crypto.randomUUID().slice(0, 8)}`;
+  const ref = `DEP-2026-${String(Math.floor(Math.random() * 800) + 200)}`;
+  db.prepare(
+    `INSERT INTO expenses (id, reference, category, description, project_id, amount_ht_minor, tva_rate_bps, amount_tva_minor, amount_ttc_minor, expense_date, status, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`
+  ).run(id, ref, parsed.data.category, parsed.data.description, parsed.data.projectId || null, calc.lineHtMinor, parsed.data.tvaRateBps, calc.lineTvaMinor, calc.lineTtcMinor, parsed.data.expenseDate, req.auth!.user.fullName);
+
+  // Automatically create an approval request (Spec cross-module workflow)
+  const aprId = `apr-${crypto.randomUUID().slice(0, 8)}`;
+  db.prepare(
+    `INSERT INTO approvals (id, reference, kind, title, context, amount_minor, requested_by, status, linked_type, linked_id, created_at)
+     VALUES (?, ?, 'EXPENSE', ?, ?, ?, ?, 'PENDING', 'EXPENSE', ?, ?)`
+  ).run(aprId, `VAL-${ref}`, `Dépense : ${parsed.data.description}`, parsed.data.category, calc.lineTtcMinor, req.auth!.user.fullName, id, new Date().toISOString());
+
+  res.status(201).json({ id, reference: ref, amountTtcMinor: calc.lineTtcMinor });
+});
+
+operationsRouter.delete('/finance/invoices/:id', requirePermission('finance', 'delete'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const existing = db.prepare('SELECT id, number, type, status, paid_minor FROM invoices WHERE id = ?').get(id) as
+    | { id: string; number: string; type: string; status: string; paid_minor: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Devis ou facture introuvable.' });
+    return;
+  }
+  if (Number(existing.paid_minor) > 0 || existing.status === 'PAID') {
+    res.status(409).json({
+      error: `Impossible de supprimer ${existing.number} : des paiements ont déjà été encaissés.`,
+    });
+    return;
+  }
+  db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'INVOICE_DELETED', 'finance', id, `Suppression ${existing.type === 'QUOTE' ? 'du devis' : 'de la facture'} ${existing.number}.`);
+  res.json({ deleted: true, id });
+});
+
+operationsRouter.delete('/finance/expenses/:id', requirePermission('finance', 'delete'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const existing = db.prepare('SELECT id, reference, description FROM expenses WHERE id = ?').get(id) as
+    | { id: string; reference: string; description: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Dépense introuvable.' });
+    return;
+  }
+  db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EXPENSE_DELETED', 'finance', id, `Suppression de la dépense ${existing.reference} — ${existing.description}.`);
+  res.json({ deleted: true, id });
+});
+
+// --- STOCK & PROCUREMENT ---
+operationsRouter.get('/stock', requirePermission('stock', 'view'), (_req, res) => {
+  const db = getDb();
+  const products = db
+    .prepare('SELECT sp.*, p.name AS supplier_name FROM stock_products sp LEFT JOIN partners p ON p.id = sp.supplier_id ORDER BY sp.name ASC')
+    .all()
+    .map((r) => ({
+      id: String(r.id),
+      sku: String(r.sku),
+      name: String(r.name),
+      category: String(r.category),
+      unit: String(r.unit),
+      warehouse: String(r.warehouse),
+      availableQty: Number(r.available_qty),
+      reservedQty: Number(r.reserved_qty),
+      minQty: Number(r.min_qty),
+      unitCostMinor: Number(r.unit_cost_minor),
+      consumptionPerM2: Number(r.consumption_per_m2),
+      coatsDefault: Number(r.coats_default),
+      supplierId: r.supplier_id ? String(r.supplier_id) : null,
+      supplierName: r.supplier_name ? String(r.supplier_name) : null,
+    }));
+
+  const movements = db
+    .prepare(
+      `SELECT m.*, sp.name AS product_name, p.name AS project_name
+       FROM stock_movements m
+       JOIN stock_products sp ON sp.id = m.product_id
+       LEFT JOIN projects p ON p.id = m.project_id
+       ORDER BY m.created_at DESC LIMIT 30`
+    )
+    .all()
+    .map((m) => ({
+      id: String(m.id),
+      productId: String(m.product_id),
+      productName: String(m.product_name),
+      kind: String(m.kind),
+      quantity: Number(m.quantity),
+      projectId: m.project_id ? String(m.project_id) : null,
+      projectName: m.project_name ? String(m.project_name) : null,
+      reason: String(m.reason),
+      createdBy: String(m.created_by),
+      createdAt: String(m.created_at),
+    }));
+
+  const purchaseOrders = db
+    .prepare(
+      `SELECT po.*, pa.name AS supplier_name, pr.name AS project_name
+       FROM purchase_orders po
+       JOIN partners pa ON pa.id = po.supplier_id
+       LEFT JOIN projects pr ON pr.id = po.project_id
+       ORDER BY po.order_date DESC`
+    )
+    .all()
+    .map((po) => ({
+      id: String(po.id),
+      number: String(po.number),
+      supplierId: String(po.supplier_id),
+      supplierName: String(po.supplier_name),
+      projectId: po.project_id ? String(po.project_id) : null,
+      projectName: po.project_name ? String(po.project_name) : null,
+      status: String(po.status),
+      totalHtMinor: Number(po.total_ht_minor),
+      totalTvaMinor: Number(po.total_tva_minor),
+      totalTtcMinor: Number(po.total_ttc_minor),
+      orderDate: String(po.order_date),
+      expectedDate: String(po.expected_date),
+      itemsSummary: String(po.items_summary),
+    }));
+
+  res.json({ products, movements, purchaseOrders });
+});
+
+operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), (req, res) => {
+  const schema = z.object({
+    productId: z.string().min(1),
+    kind: z.enum(['IN', 'OUT', 'RESERVE', 'ADJUST']),
+    quantity: z.number().positive(),
+    projectId: z.string().nullable().optional(),
+    reason: z.string().min(2).max(200),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Mouvement invalide.' });
+    return;
+  }
+
+  const db = getDb();
+  const id = `mv-${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const prod = db.prepare('SELECT * FROM stock_products WHERE id = ?').get(parsed.data.productId) as Record<string, unknown> | undefined;
+    if (!prod) {
+      db.exec('ROLLBACK;');
+      res.status(404).json({ error: 'Article introuvable.' });
+      return;
+    }
+    let avail = Number(prod.available_qty);
+    let reserved = Number(prod.reserved_qty);
+    if (parsed.data.kind === 'IN') avail += parsed.data.quantity;
+    if (parsed.data.kind === 'OUT') {
+      if (avail < parsed.data.quantity) {
+        db.exec('ROLLBACK;');
+        res.status(409).json({ error: 'Stock disponible insuffisant pour cette sortie.' });
+        return;
+      }
+      avail -= parsed.data.quantity;
+    }
+    if (parsed.data.kind === 'RESERVE') {
+      if (avail < parsed.data.quantity) {
+        db.exec('ROLLBACK;');
+        res.status(409).json({ error: 'Quantité disponible insuffisante pour réservation.' });
+        return;
+      }
+      avail -= parsed.data.quantity;
+      reserved += parsed.data.quantity;
+    }
+    if (parsed.data.kind === 'ADJUST') avail = parsed.data.quantity;
+
+    db.prepare('UPDATE stock_products SET available_qty = ?, reserved_qty = ? WHERE id = ?').run(avail, reserved, parsed.data.productId);
+    db.prepare(
+      `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, parsed.data.productId, parsed.data.kind, parsed.data.quantity, parsed.data.projectId || null, parsed.data.reason.trim(), req.auth!.user.fullName, now);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur mouvement stock.' });
+    return;
+  }
+
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'STOCK_MOVEMENT', 'stock', id, `Mouvement ${parsed.data.kind} (${parsed.data.quantity}).`);
+  runMonitoringChecks();
+  res.status(201).json({ id });
+});
+
+operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('stock', 'edit'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!po) {
+    res.status(404).json({ error: 'Bon de commande introuvable.' });
+    return;
+  }
+  if (String(po.status) === 'RECEIVED') {
+    res.status(409).json({ error: 'Ce bon de commande est déjà réceptionné.' });
+    return;
+  }
+  const items = JSON.parse(String(po.items_json || '[]')) as Array<{ productId: string; quantity: number }>;
+  const now = new Date().toISOString();
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.prepare("UPDATE purchase_orders SET status = 'RECEIVED' WHERE id = ?").run(id);
+    for (const item of items) {
+      db.prepare('UPDATE stock_products SET available_qty = available_qty + ? WHERE id = ?').run(item.quantity, item.productId);
+      db.prepare(
+        `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, created_by, created_at)
+         VALUES (?, ?, 'IN', ?, ?, ?, ?, ?)`
+      ).run(`mv-${crypto.randomUUID().slice(0, 8)}`, item.productId, item.quantity, po.project_id ? String(po.project_id) : null, `Réception ${String(po.number)}`, req.auth!.user.fullName, now);
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur réception.' });
+    return;
+  }
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_RECEIVED', 'stock', id, `Réception du bon de commande ${String(po.number)}.`);
+  res.json({ ok: true });
+});
+
+operationsRouter.post('/stock/products', requirePermission('stock', 'create'), (req, res) => {
+  const schema = z.object({
+    sku: z.string().trim().max(32).optional(),
+    name: z.string().trim().min(2).max(160),
+    category: z.string().trim().min(2).max(80),
+    unit: z.string().trim().min(1).max(20).default('kg'),
+    warehouse: z.string().trim().min(1).max(80).default('Entrepôt principal'),
+    availableQty: z.number().min(0).default(0),
+    minQty: z.number().min(0).default(5),
+    unitCostMinor: z.number().int().min(0).default(0),
+    consumptionPerM2: z.number().min(0).default(0),
+    coatsDefault: z.number().int().min(1).max(10).default(1),
+    supplierId: z.string().nullable().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Informations article invalides.' });
+    return;
+  }
+  const db = getDb();
+  const d = parsed.data;
+  let sku = (d.sku || '').toUpperCase().replace(/\s+/g, '-');
+  if (!sku) {
+    const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM stock_products').get() as { cnt: number }).cnt);
+    let seq = count + 1;
+    do {
+      sku = `PRD-${String(seq).padStart(3, '0')}`;
+      seq += 1;
+    } while (db.prepare('SELECT 1 FROM stock_products WHERE sku = ?').get(sku));
+  } else if (db.prepare('SELECT 1 FROM stock_products WHERE sku = ?').get(sku)) {
+    res.status(409).json({ error: `Le code article « ${sku} » existe déjà.` });
+    return;
+  }
+  const id = `prd-${crypto.randomUUID().slice(0, 8)}`;
+  db.prepare(
+    `INSERT INTO stock_products (id, sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor, consumption_per_m2, coats_default, supplier_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
+  ).run(id, sku, d.name, d.category, d.unit, d.warehouse, d.availableQty, d.minQty, d.unitCostMinor, d.consumptionPerM2, d.coatsDefault, d.supplierId || null);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PRODUCT_CREATED', 'stock', id, `Ajout de l’article ${d.name} (${sku}).`);
+  res.status(201).json({ id, sku });
+});
+
+operationsRouter.patch('/stock/products/:id', requirePermission('stock', 'edit'), (req, res) => {
+  const id = String(req.params.id);
+  const schema = z.object({
+    name: z.string().trim().min(2).max(160).optional(),
+    category: z.string().trim().min(2).max(80).optional(),
+    unit: z.string().trim().min(1).max(20).optional(),
+    warehouse: z.string().trim().min(1).max(80).optional(),
+    minQty: z.number().min(0).optional(),
+    unitCostMinor: z.number().int().min(0).optional(),
+    consumptionPerM2: z.number().min(0).optional(),
+    coatsDefault: z.number().int().min(1).max(10).optional(),
+    supplierId: z.string().nullable().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Mise à jour article invalide.' });
+    return;
+  }
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM stock_products WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Article introuvable.' });
+    return;
+  }
+  const d = parsed.data;
+  const nextName = d.name ?? String(existing.name);
+  db.prepare(
+    `UPDATE stock_products
+     SET name = ?, category = ?, unit = ?, warehouse = ?, min_qty = ?, unit_cost_minor = ?, consumption_per_m2 = ?, coats_default = ?, supplier_id = ?
+     WHERE id = ?`
+  ).run(
+    nextName,
+    d.category ?? String(existing.category),
+    d.unit ?? String(existing.unit),
+    d.warehouse ?? String(existing.warehouse),
+    d.minQty ?? Number(existing.min_qty),
+    d.unitCostMinor ?? Number(existing.unit_cost_minor),
+    d.consumptionPerM2 ?? Number(existing.consumption_per_m2),
+    d.coatsDefault ?? Number(existing.coats_default),
+    d.supplierId === undefined ? (existing.supplier_id ? String(existing.supplier_id) : null) : d.supplierId,
+    id
+  );
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PRODUCT_UPDATED', 'stock', id, `Mise à jour de l’article ${nextName} (${String(existing.sku)}).`);
+  runMonitoringChecks();
+  res.json({ ok: true, id });
+});
+
+operationsRouter.post('/stock/purchase-orders', requirePermission('stock', 'create'), (req, res) => {
+  const schema = z.object({
+    supplierId: z.string().min(1),
+    projectId: z.string().nullable().optional(),
+    productId: z.string().min(1),
+    quantity: z.number().positive(),
+    unitCostMinor: z.number().int().min(0),
+    tvaRateBps: z.number().int().min(0).max(10000).default(1900),
+    expectedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Bon de commande invalide.' });
+    return;
+  }
+  const db = getDb();
+  const supplier = db.prepare('SELECT id, name FROM partners WHERE id = ?').get(parsed.data.supplierId) as { id: string; name: string } | undefined;
+  if (!supplier) {
+    res.status(404).json({ error: 'Fournisseur introuvable.' });
+    return;
+  }
+  const product = db.prepare('SELECT id, name, unit FROM stock_products WHERE id = ?').get(parsed.data.productId) as
+    | { id: string; name: string; unit: string }
+    | undefined;
+  if (!product) {
+    res.status(404).json({ error: 'Article introuvable.' });
+    return;
+  }
+  const calc = computeLineAmounts(parsed.data.quantity, parsed.data.unitCostMinor, parsed.data.tvaRateBps);
+  const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM purchase_orders').get() as { cnt: number }).cnt);
+  let seq = count + 1;
+  let number = '';
+  do {
+    number = `BC-2026-${String(seq).padStart(3, '0')}`;
+    seq += 1;
+  } while (db.prepare('SELECT 1 FROM purchase_orders WHERE number = ?').get(number));
+  const id = `po-${crypto.randomUUID().slice(0, 8)}`;
+  const orderDate = new Date().toISOString().slice(0, 10);
+  const itemsSummary = `${parsed.data.quantity} ${product.unit} × ${product.name}`;
+  const itemsJson = JSON.stringify([{ productId: product.id, quantity: parsed.data.quantity }]);
+  db.prepare(
+    `INSERT INTO purchase_orders (id, number, supplier_id, project_id, status, total_ht_minor, total_tva_minor, total_ttc_minor, order_date, expected_date, items_summary, items_json)
+     VALUES (?, ?, ?, ?, 'ORDERED', ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    number,
+    supplier.id,
+    parsed.data.projectId || null,
+    calc.lineHtMinor,
+    calc.lineTvaMinor,
+    calc.lineTtcMinor,
+    orderDate,
+    parsed.data.expectedDate,
+    itemsSummary,
+    itemsJson
+  );
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_CREATED', 'stock', id, `Création du bon de commande ${number} (${supplier.name}).`);
+  res.status(201).json({ id, number, totalTtcMinor: calc.lineTtcMinor });
+});
+
+operationsRouter.delete('/stock/products/:id', requirePermission('stock', 'delete'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const existing = db.prepare('SELECT id, sku, name FROM stock_products WHERE id = ?').get(id) as
+    | { id: string; sku: string; name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Article introuvable.' });
+    return;
+  }
+  db.prepare('DELETE FROM stock_products WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PRODUCT_DELETED', 'stock', id, `Suppression de l’article ${existing.name} (${existing.sku}).`);
+  res.json({ deleted: true, id });
+});
+
+// --- HUMAN RESOURCES ---
+operationsRouter.get('/hr', requirePermission('hr', 'view'), (_req, res) => {
+  const db = getDb();
+  const employees = db.prepare('SELECT * FROM employees ORDER BY employee_code ASC').all().map((e) => ({
+    id: String(e.id),
+    employeeCode: String(e.employee_code),
+    fullName: String(e.full_name),
+    roleTitle: String(e.role_title),
+    department: String(e.department),
+    contractType: String(e.contract_type),
+    phone: String(e.phone),
+    email: String(e.email),
+    hireDate: String(e.hire_date),
+    contractEndDate: e.contract_end_date ? String(e.contract_end_date) : null,
+    status: String(e.status),
+    skills: String(e.skills),
+    assignedProject: e.assigned_project ? String(e.assigned_project) : null,
+    attendanceRate: Number(e.attendance_rate),
+  }));
+  const leaves = db
+    .prepare('SELECT l.*, e.full_name AS employee_name FROM leave_requests l JOIN employees e ON e.id = l.employee_id ORDER BY l.start_date DESC')
+    .all()
+    .map((l) => ({
+      id: String(l.id),
+      employeeId: String(l.employee_id),
+      employeeName: String(l.employee_name),
+      leaveType: String(l.leave_type),
+      startDate: String(l.start_date),
+      endDate: String(l.end_date),
+      status: String(l.status),
+      reason: String(l.reason),
+    }));
+  res.json({ employees, leaves });
+});
+
+operationsRouter.post('/hr/employees', requirePermission('hr', 'create'), (req, res) => {
+  const schema = z.object({
+    fullName: z.string().min(2).max(100),
+    roleTitle: z.string().min(2).max(80),
+    department: z.string().min(2).max(60),
+    contractType: z.enum(['CDI', 'CDD', 'MISSION']),
+    contractEndDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    hireDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    phone: z.string().max(40).optional(),
+    email: z.string().email().optional().or(z.literal('')),
+    skills: z.string().max(240).optional(),
+    assignedProject: z.string().max(120).nullable().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Collaborateur invalide.' });
+    return;
+  }
+  const db = getDb();
+  const id = `emp-${crypto.randomUUID().slice(0, 8)}`;
+  const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM employees').get() as { cnt: number }).cnt);
+  let seq = count + 1;
+  let code = '';
+  do {
+    code = `EMP-${String(seq).padStart(3, '0')}`;
+    seq += 1;
+  } while (db.prepare('SELECT 1 FROM employees WHERE employee_code = ?').get(code));
+
+  db.prepare(
+    `INSERT INTO employees (id, employee_code, full_name, role_title, department, contract_type, phone, email, hire_date, contract_end_date, status, skills, assigned_project, attendance_rate)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 100)`
+  ).run(
+    id,
+    code,
+    parsed.data.fullName.trim(),
+    parsed.data.roleTitle.trim(),
+    parsed.data.department.trim(),
+    parsed.data.contractType,
+    parsed.data.phone || '',
+    parsed.data.email || '',
+    parsed.data.hireDate || new Date().toISOString().slice(0, 10),
+    parsed.data.contractEndDate || null,
+    parsed.data.skills || '',
+    parsed.data.assignedProject || null
+  );
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_CREATED', 'hr', id, `Ajout du collaborateur ${parsed.data.fullName.trim()}.`);
+  runMonitoringChecks();
+  res.status(201).json({ id, code });
+});
+
+operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (req, res) => {
+  const id = String(req.params.id);
+  const schema = z.object({
+    fullName: z.string().min(2).max(100).optional(),
+    roleTitle: z.string().min(2).max(80).optional(),
+    department: z.string().min(2).max(60).optional(),
+    contractType: z.enum(['CDI', 'CDD', 'MISSION']).optional(),
+    contractEndDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    status: z.enum(['ACTIVE', 'ON_LEAVE', 'INACTIVE']).optional(),
+    phone: z.string().max(40).optional(),
+    email: z.string().email().optional().or(z.literal('')),
+    skills: z.string().max(240).optional(),
+    assignedProject: z.string().max(120).nullable().optional(),
+    attendanceRate: z.number().min(0).max(100).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Mise à jour collaborateur invalide.' });
+    return;
+  }
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM employees WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Collaborateur introuvable.' });
+    return;
+  }
+  const d = parsed.data;
+  const nextName = d.fullName?.trim() ?? String(existing.full_name);
+  db.prepare(
+    `UPDATE employees
+     SET full_name = ?, role_title = ?, department = ?, contract_type = ?, contract_end_date = ?, status = ?, phone = ?, email = ?, skills = ?, assigned_project = ?, attendance_rate = ?
+     WHERE id = ?`
+  ).run(
+    nextName,
+    d.roleTitle?.trim() ?? String(existing.role_title),
+    d.department?.trim() ?? String(existing.department),
+    d.contractType ?? String(existing.contract_type),
+    d.contractEndDate === undefined ? (existing.contract_end_date ? String(existing.contract_end_date) : null) : d.contractEndDate,
+    d.status ?? String(existing.status),
+    d.phone ?? String(existing.phone),
+    d.email ?? String(existing.email),
+    d.skills ?? String(existing.skills),
+    d.assignedProject === undefined ? (existing.assigned_project ? String(existing.assigned_project) : null) : d.assignedProject,
+    d.attendanceRate ?? Number(existing.attendance_rate),
+    id
+  );
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_UPDATED', 'hr', id, `Mise à jour de ${nextName} (${String(existing.employee_code)}).`);
+  runMonitoringChecks();
+  res.json({ ok: true, id });
+});
+
+operationsRouter.post('/hr/leaves', requirePermission('hr', 'create'), (req, res) => {
+  const schema = z.object({
+    employeeId: z.string().min(1),
+    leaveType: z.string().min(2).max(60),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    reason: z.string().max(300).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Demande de congé invalide.' });
+    return;
+  }
+  if (parsed.data.endDate < parsed.data.startDate) {
+    res.status(400).json({ error: 'La date de fin doit être postérieure à la date de début.' });
+    return;
+  }
+  const db = getDb();
+  const emp = db.prepare('SELECT id, full_name FROM employees WHERE id = ?').get(parsed.data.employeeId) as { id: string; full_name: string } | undefined;
+  if (!emp) {
+    res.status(404).json({ error: 'Collaborateur introuvable.' });
+    return;
+  }
+  const id = `lv-${crypto.randomUUID().slice(0, 8)}`;
+  db.prepare(
+    `INSERT INTO leave_requests (id, employee_id, leave_type, start_date, end_date, status, reason)
+     VALUES (?, ?, ?, ?, ?, 'PENDING', ?)`
+  ).run(id, parsed.data.employeeId, parsed.data.leaveType.trim(), parsed.data.startDate, parsed.data.endDate, parsed.data.reason?.trim() || '');
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_CREATED', 'hr', id, `Demande d’absence pour ${emp.full_name} (${parsed.data.startDate} → ${parsed.data.endDate}).`);
+  res.status(201).json({ id });
+});
+
+operationsRouter.patch('/hr/leaves/:id', requirePermission('hr', 'edit'), (req, res) => {
+  const id = String(req.params.id);
+  const schema = z.object({
+    status: z.enum(['PENDING', 'APPROVED', 'REJECTED']),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Statut de congé invalide.' });
+    return;
+  }
+  const db = getDb();
+  const existing = db.prepare('SELECT l.*, e.full_name FROM leave_requests l JOIN employees e ON e.id = l.employee_id WHERE l.id = ?').get(id) as
+    | { id: string; employee_id: string; full_name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Demande d’absence introuvable.' });
+    return;
+  }
+  db.prepare('UPDATE leave_requests SET status = ? WHERE id = ?').run(parsed.data.status, id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_UPDATED', 'hr', id, `Congé de ${existing.full_name} marqué « ${parsed.data.status} ».`);
+  res.json({ ok: true, id, status: parsed.data.status });
+});
+
+operationsRouter.delete('/hr/leaves/:id', requirePermission('hr', 'delete'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const existing = db.prepare('SELECT id FROM leave_requests WHERE id = ?').get(id);
+  if (!existing) {
+    res.status(404).json({ error: 'Demande d’absence introuvable.' });
+    return;
+  }
+  db.prepare('DELETE FROM leave_requests WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_DELETED', 'hr', id, `Suppression d’une demande d’absence.`);
+  res.json({ deleted: true, id });
+});
+
+operationsRouter.delete('/hr/employees/:id', requirePermission('hr', 'delete'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const existing = db.prepare('SELECT id, employee_code, full_name FROM employees WHERE id = ?').get(id) as
+    | { id: string; employee_code: string; full_name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Collaborateur introuvable.' });
+    return;
+  }
+  db.prepare('DELETE FROM employees WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_DELETED', 'hr', id, `Suppression du collaborateur ${existing.full_name} (${existing.employee_code}).`);
+  res.json({ deleted: true, id });
+});
+
+// --- VEHICLES & EQUIPMENT ---
+operationsRouter.get('/assets', requirePermission('assets', 'view'), (_req, res) => {
+  const db = getDb();
+  const assets = db.prepare('SELECT * FROM assets ORDER BY kind ASC, code ASC').all().map((a) => ({
+    id: String(a.id),
+    code: String(a.code),
+    name: String(a.name),
+    kind: String(a.kind),
+    category: String(a.category),
+    registrationNumber: String(a.registration_number || ''),
+    conditionState: String(a.condition_state),
+    assignedTo: String(a.assigned_to),
+    usageHoursOrKm: Number(a.usage_hours_or_km),
+    usageUnit: String(a.usage_unit),
+    nextMaintenanceDate: String(a.next_maintenance_date),
+    technicalInspectionDate: a.technical_inspection_date ? String(a.technical_inspection_date) : null,
+    insuranceExpiry: a.insurance_expiry ? String(a.insurance_expiry) : null,
+    totalCostMinor: Number(a.total_cost_minor),
+    notes: String(a.notes),
+  }));
+  const maintenance = db
+    .prepare('SELECT m.*, a.name AS asset_name FROM maintenance_records m JOIN assets a ON a.id = m.asset_id ORDER BY m.service_date DESC')
+    .all()
+    .map((m) => ({
+      id: String(m.id),
+      assetId: String(m.asset_id),
+      assetName: String(m.asset_name),
+      serviceDate: String(m.service_date),
+      kind: String(m.kind),
+      description: String(m.description),
+      costMinor: Number(m.cost_minor),
+      provider: String(m.provider),
+    }));
+  res.json({ assets, maintenance });
+});
+
+operationsRouter.post('/assets', requirePermission('assets', 'create'), (req, res) => {
+  const schema = z.object({
+    code: z.string().trim().max(32).optional(),
+    name: z.string().trim().min(2).max(160),
+    kind: z.enum(['VEHICLE', 'EQUIPMENT']),
+    category: z.string().trim().min(2).max(100),
+    registrationNumber: z.string().trim().max(60).optional(),
+    conditionState: z.enum(['EXCELLENT', 'GOOD', 'MAINTENANCE', 'OUT_OF_SERVICE']).default('GOOD'),
+    assignedTo: z.string().trim().max(120).optional(),
+    usageHoursOrKm: z.number().min(0).default(0),
+    usageUnit: z.string().trim().min(1).max(16).optional(),
+    nextMaintenanceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    technicalInspectionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    insuranceExpiry: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    totalCostMinor: z.number().int().min(0).default(0),
+    notes: z.string().trim().max(500).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Informations du véhicule ou de l’équipement invalides.' });
+    return;
+  }
+
+  const db = getDb();
+  const data = parsed.data;
+  const prefix = data.kind === 'VEHICLE' ? 'VEH' : 'EQP';
+  let code = (data.code || '').toUpperCase().replace(/\s+/g, '-');
+  if (!code) {
+    const existingCount = Number(
+      (db.prepare('SELECT COUNT(*) AS cnt FROM assets WHERE kind = ?').get(data.kind) as { cnt: number }).cnt
+    );
+    let seq = existingCount + 1;
+    do {
+      code = `${prefix}-${String(seq).padStart(3, '0')}`;
+      seq += 1;
+    } while (db.prepare('SELECT 1 FROM assets WHERE code = ?').get(code));
+  } else if (db.prepare('SELECT 1 FROM assets WHERE code = ?').get(code)) {
+    res.status(409).json({ error: `Le code « ${code} » est déjà utilisé.` });
+    return;
+  }
+
+  const id = `ast-${crypto.randomUUID().slice(0, 8)}`;
+  const usageUnit = data.usageUnit || (data.kind === 'VEHICLE' ? 'km' : 'h');
+  const insuranceExpiry = data.insuranceExpiry || null;
+  const technicalInspectionDate = data.technicalInspectionDate || null;
+
+  db.prepare(
+    `INSERT INTO assets (id, code, name, kind, category, registration_number, condition_state, assigned_to, usage_hours_or_km, usage_unit, next_maintenance_date, technical_inspection_date, insurance_expiry, total_cost_minor, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    code,
+    data.name,
+    data.kind,
+    data.category,
+    data.registrationNumber || '',
+    data.conditionState,
+    data.assignedTo || '',
+    data.usageHoursOrKm,
+    usageUnit,
+    data.nextMaintenanceDate,
+    technicalInspectionDate,
+    insuranceExpiry,
+    data.totalCostMinor,
+    data.notes || ''
+  );
+
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'ASSET_CREATED',
+    'assets',
+    id,
+    `Ajout ${data.kind === 'VEHICLE' ? 'du véhicule' : 'de l’équipement'} ${data.name} (${code}).`
+  );
+  runMonitoringChecks();
+  res.status(201).json({ id, code });
+});
+
+operationsRouter.patch('/assets/:id', requirePermission('assets', 'edit'), (req, res) => {
+  const schema = z.object({
+    name: z.string().trim().min(2).max(160).optional(),
+    category: z.string().trim().min(2).max(100).optional(),
+    registrationNumber: z.string().trim().max(60).optional(),
+    conditionState: z.enum(['EXCELLENT', 'GOOD', 'MAINTENANCE', 'OUT_OF_SERVICE']).optional(),
+    assignedTo: z.string().trim().max(120).optional(),
+    usageHoursOrKm: z.number().min(0).optional(),
+    nextMaintenanceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+    technicalInspectionDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    insuranceExpiry: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    notes: z.string().trim().max(500).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Mise à jour du véhicule ou de l’équipement invalide.' });
+    return;
+  }
+
+  const db = getDb();
+  const assetId = String(req.params.id);
+  const existing = db.prepare('SELECT * FROM assets WHERE id = ?').get(assetId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Véhicule ou équipement introuvable.' });
+    return;
+  }
+
+  const d = parsed.data;
+  db.prepare(
+    `UPDATE assets
+     SET name = ?, category = ?, registration_number = ?, condition_state = ?, assigned_to = ?, usage_hours_or_km = ?, next_maintenance_date = ?, technical_inspection_date = ?, insurance_expiry = ?, notes = ?
+     WHERE id = ?`
+  ).run(
+    d.name ?? String(existing.name),
+    d.category ?? String(existing.category),
+    d.registrationNumber ?? String(existing.registration_number || ''),
+    d.conditionState ?? String(existing.condition_state),
+    d.assignedTo ?? String(existing.assigned_to),
+    d.usageHoursOrKm ?? Number(existing.usage_hours_or_km),
+    d.nextMaintenanceDate ?? String(existing.next_maintenance_date),
+    d.technicalInspectionDate === undefined ? (existing.technical_inspection_date ? String(existing.technical_inspection_date) : null) : d.technicalInspectionDate,
+    d.insuranceExpiry === undefined ? (existing.insurance_expiry ? String(existing.insurance_expiry) : null) : d.insuranceExpiry,
+    d.notes ?? String(existing.notes),
+    assetId
+  );
+
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'ASSET_UPDATED',
+    'assets',
+    assetId,
+    `Mise à jour de ${d.name ?? String(existing.name)} (${String(existing.code)}).`
+  );
+  runMonitoringChecks();
+  res.json({ id: assetId });
+});
+
+operationsRouter.delete('/assets/:id', requirePermission('assets', 'delete'), (req, res) => {
+  const db = getDb();
+  const assetId = String(req.params.id);
+  const existing = db.prepare('SELECT id, code, name, kind FROM assets WHERE id = ?').get(assetId) as
+    | { id: string; code: string; name: string; kind: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Véhicule ou équipement introuvable.' });
+    return;
+  }
+
+  db.prepare('DELETE FROM maintenance_records WHERE asset_id = ?').run(assetId);
+  db.prepare('DELETE FROM assets WHERE id = ?').run(assetId);
+
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'ASSET_DELETED',
+    'assets',
+    assetId,
+    `Suppression ${existing.kind === 'VEHICLE' ? 'du véhicule' : 'de l’équipement'} ${existing.name} (${existing.code}).`
+  );
+  res.json({ deleted: true, id: assetId });
+});
+
+operationsRouter.post('/assets/:id/maintenance', requirePermission('assets', 'edit'), (req, res) => {
+  const schema = z.object({
+    serviceDate: z.string().min(8),
+    kind: z.enum(['PREVENTIVE', 'REPAIR', 'INSPECTION']),
+    description: z.string().min(3).max(240),
+    costMinor: z.number().int().min(0),
+    provider: z.string().max(100).optional(),
+    nextMaintenanceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Intervention invalide.' });
+    return;
+  }
+  const db = getDb();
+  const assetId = String(req.params.id);
+  const existing = db.prepare('SELECT id FROM assets WHERE id = ?').get(assetId);
+  if (!existing) {
+    res.status(404).json({ error: 'Véhicule ou équipement introuvable.' });
+    return;
+  }
+  const id = `mnt-${crypto.randomUUID().slice(0, 8)}`;
+  db.prepare(
+    `INSERT INTO maintenance_records (id, asset_id, service_date, kind, description, cost_minor, provider)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, assetId, parsed.data.serviceDate, parsed.data.kind, parsed.data.description, parsed.data.costMinor, parsed.data.provider || 'Atelier interne');
+  if (parsed.data.nextMaintenanceDate) {
+    db.prepare('UPDATE assets SET total_cost_minor = total_cost_minor + ?, next_maintenance_date = ? WHERE id = ?').run(
+      parsed.data.costMinor,
+      parsed.data.nextMaintenanceDate,
+      assetId
+    );
+  } else {
+    db.prepare('UPDATE assets SET total_cost_minor = total_cost_minor + ? WHERE id = ?').run(parsed.data.costMinor, assetId);
+  }
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MAINTENANCE_ADDED', 'assets', id, `Intervention ${parsed.data.kind} — ${parsed.data.description}.`);
+  runMonitoringChecks();
+  res.status(201).json({ id });
+});
+
+operationsRouter.delete('/assets/:id/maintenance/:mntId', requirePermission('assets', 'delete'), (req, res) => {
+  const assetId = String(req.params.id);
+  const mntId = String(req.params.mntId);
+  const db = getDb();
+  const existing = db.prepare('SELECT id, cost_minor, description FROM maintenance_records WHERE id = ? AND asset_id = ?').get(mntId, assetId) as
+    | { id: string; cost_minor: number; description: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Intervention introuvable.' });
+    return;
+  }
+  db.prepare('DELETE FROM maintenance_records WHERE id = ?').run(mntId);
+  db.prepare('UPDATE assets SET total_cost_minor = MAX(0, total_cost_minor - ?) WHERE id = ?').run(Number(existing.cost_minor), assetId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MAINTENANCE_DELETED', 'assets', mntId, `Suppression intervention « ${existing.description} ».`);
+  res.json({ deleted: true, id: mntId });
+});
+
+// --- APPROVALS (Requires authoritative server confirmation — never offline!) ---
+operationsRouter.get('/approvals', requirePermission('approvals', 'view'), (_req, res) => {
+  const db = getDb();
+  const rows = db.prepare('SELECT * FROM approvals ORDER BY CASE status WHEN \'PENDING\' THEN 0 ELSE 1 END, created_at DESC').all();
+  res.json(
+    rows.map((a) => ({
+      id: String(a.id),
+      reference: String(a.reference),
+      kind: String(a.kind),
+      title: String(a.title),
+      context: String(a.context),
+      amountMinor: Number(a.amount_minor),
+      requestedBy: String(a.requested_by),
+      status: String(a.status),
+      decisionBy: a.decision_by ? String(a.decision_by) : null,
+      decisionReason: a.decision_reason ? String(a.decision_reason) : null,
+      decisionAt: a.decision_at ? String(a.decision_at) : null,
+      linkedType: String(a.linked_type),
+      linkedId: a.linked_id ? String(a.linked_id) : null,
+      createdAt: String(a.created_at),
+    }))
+  );
+});
+
+operationsRouter.post('/approvals/:id/decide', requirePermission('approvals', 'approve'), (req, res) => {
+  const schema = z.object({
+    decision: z.enum(['APPROVED', 'REJECTED', 'MORE_INFO']),
+    reason: z.string().max(400).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Décision invalide.' });
+    return;
+  }
+  if (parsed.data.decision === 'REJECTED' && (!parsed.data.reason || parsed.data.reason.trim().length < 3)) {
+    res.status(400).json({ error: 'Un motif est obligatoire en cas de rejet.' });
+    return;
+  }
+  const id = String(req.params.id);
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Demande introuvable.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  db.prepare(
+    'UPDATE approvals SET status = ?, decision_by = ?, decision_reason = ?, decision_at = ? WHERE id = ?'
+  ).run(parsed.data.decision, req.auth!.user.fullName, parsed.data.reason?.trim() || '', now, id);
+
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    `APPROVAL_${parsed.data.decision}`,
+    'approval',
+    id,
+    `Décision « ${parsed.data.decision} » sur ${String(row.reference)} (${String(row.title)}).`
+  );
+  createNotification({
+    dedupeKey: `APPROVAL_DECIDED:${id}:${parsed.data.decision}`,
+    title: `Décision sur ${String(row.reference)}`,
+    summary: `${req.auth!.user.fullName} a marqué la demande comme ${parsed.data.decision}.`,
+    priority: 'MEDIUM',
+    linkedModule: 'approvals',
+    linkedId: id,
+  });
+  res.json({ ok: true, status: parsed.data.decision, decisionBy: req.auth!.user.fullName, decisionAt: now });
+});
+
+// --- NOTIFICATIONS & REMINDER RULES ---
+operationsRouter.get('/notifications', requirePermission('notifications', 'view'), (req, res) => {
+  const db = getDb();
+  const role = req.auth!.user.role;
+  const includeArchived = req.query.includeArchived === 'true';
+  const rows = db
+    .prepare(
+      `SELECT * FROM notifications
+       WHERE ${includeArchived ? '1=1' : 'is_archived = 0'} AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))
+       ORDER BY created_at DESC LIMIT 120`
+    )
+    .all(role, role);
+  res.json(
+    rows.map((n) => ({
+      id: String(n.id),
+      dedupeKey: String(n.dedupe_key),
+      title: String(n.title),
+      summary: String(n.summary),
+      priority: String(n.priority),
+      isRead: Number(n.is_read) === 1,
+      isArchived: Number(n.is_archived) === 1,
+      sensitive: Number(n.sensitive) === 1,
+      linkedModule: String(n.linked_module),
+      linkedId: n.linked_id ? String(n.linked_id) : null,
+      createdAt: String(n.created_at),
+    }))
+  );
+});
+
+operationsRouter.post('/notifications/mark-all-read', requirePermission('notifications', 'edit'), (req, res) => {
+  const db = getDb();
+  const role = req.auth!.user.role;
+  db.prepare(
+    `UPDATE notifications SET is_read = 1
+     WHERE is_archived = 0 AND is_read = 0 AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))`
+  ).run(role, role);
+  res.json({ ok: true });
+});
+
+operationsRouter.get('/notifications/rules', requirePermission('notifications', 'view'), (_req, res) => {
+  const db = getDb();
+  const rows = db.prepare('SELECT * FROM notification_rules ORDER BY rule_key ASC').all();
+  res.json(
+    rows.map((r) => ({
+      ruleKey: String(r.rule_key),
+      label: String(r.label),
+      description: String(r.description),
+      daysAhead: Number(r.days_ahead),
+      priority: String(r.priority),
+      enabled: Number(r.enabled) === 1,
+      repeatIntervalHours: Number(r.repeat_interval_hours),
+      lastRunAt: r.last_run_at ? String(r.last_run_at) : null,
+    }))
+  );
+});
+
+operationsRouter.patch('/notifications/rules/:ruleKey', requirePermission('admin', 'manage'), (req, res) => {
+  const ruleKey = String(req.params.ruleKey);
+  const schema = z.object({
+    daysAhead: z.number().int().min(0).max(365).optional(),
+    priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+    enabled: z.boolean().optional(),
+    repeatIntervalHours: z.number().int().min(1).max(720).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Règle invalide.' });
+    return;
+  }
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM notification_rules WHERE rule_key = ?').get(ruleKey) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Règle de notification introuvable.' });
+    return;
+  }
+  const d = parsed.data;
+  db.prepare(
+    `UPDATE notification_rules
+     SET days_ahead = ?, priority = ?, enabled = ?, repeat_interval_hours = ?
+     WHERE rule_key = ?`
+  ).run(
+    d.daysAhead ?? Number(existing.days_ahead),
+    d.priority ?? String(existing.priority),
+    d.enabled === undefined ? Number(existing.enabled) : d.enabled ? 1 : 0,
+    d.repeatIntervalHours ?? Number(existing.repeat_interval_hours),
+    ruleKey
+  );
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'NOTIFICATION_RULE_UPDATED', 'notifications', ruleKey, `Règle « ${String(existing.label)} » mise à jour.`);
+  res.json({ ok: true, ruleKey });
+});
+
+operationsRouter.post('/notifications/run-checks', requirePermission('notifications', 'edit'), (req, res) => {
+  const result = runMonitoringChecks();
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MONITORING_RUN', 'notifications', 'scheduler', `Contrôle manuel des échéances (${result.inserted} alerte(s) générée(s)).`);
+  res.json({ ok: true, ...result, created: result.inserted, scanned: result.alertsEvaluated });
+});
+
+operationsRouter.patch('/notifications/:id', requirePermission('notifications', 'edit'), (req, res) => {
+  const db = getDb();
+  const isRead = req.body?.isRead !== undefined ? (req.body.isRead ? 1 : 0) : null;
+  const isArchived = req.body?.isArchived !== undefined ? (req.body.isArchived ? 1 : 0) : null;
+  if (isRead !== null) db.prepare('UPDATE notifications SET is_read = ? WHERE id = ?').run(isRead, String(req.params.id));
+  if (isArchived !== null) db.prepare('UPDATE notifications SET is_archived = ? WHERE id = ?').run(isArchived, String(req.params.id));
+  res.json({ ok: true });
+});
+
+// --- USER PREFERENCES (Cross-device dashboard customization) ---
+const DEFAULT_DASHBOARD_WIDGETS = [
+  { id: 'kpis', label: 'Indicateurs clés', visible: true, order: 0 },
+  { id: 'alerts', label: 'Échéances & alertes automatiques', visible: true, order: 1 },
+  { id: 'cashflow', label: 'Flux de trésorerie mensuel', visible: true, order: 2 },
+  { id: 'projects', label: 'Avancement des chantiers', visible: true, order: 3 },
+  { id: 'tasks', label: 'Tâches prioritaires', visible: true, order: 4 },
+  { id: 'finance', label: 'Factures à encaisser', visible: true, order: 5 },
+  { id: 'events', label: 'Agenda à venir', visible: true, order: 6 },
+  { id: 'audit', label: 'Journal d’activité récent', visible: true, order: 7 },
+];
+
+operationsRouter.get('/preferences', (req, res) => {
+  const db = getDb();
+  const row = db.prepare('SELECT dashboard_widgets_json FROM user_preferences WHERE user_id = ?').get(req.auth!.user.id) as
+    | { dashboard_widgets_json: string }
+    | undefined;
+  let dashboardWidgets = DEFAULT_DASHBOARD_WIDGETS;
+  if (row?.dashboard_widgets_json) {
+    try {
+      const parsed = JSON.parse(row.dashboard_widgets_json);
+      if (Array.isArray(parsed) && parsed.length > 0) dashboardWidgets = parsed;
+    } catch {
+      dashboardWidgets = DEFAULT_DASHBOARD_WIDGETS;
+    }
+  }
+  res.json({ dashboardWidgets });
+});
+
+operationsRouter.put('/preferences', (req, res) => {
+  const schema = z.object({
+    dashboardWidgets: z.array(
+      z.object({
+        id: z.string().min(1).max(40),
+        label: z.string().min(1).max(80),
+        visible: z.boolean(),
+        order: z.number().int().min(0).max(50),
+      })
+    ).min(1).max(20),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Préférences invalides.' });
+    return;
+  }
+  const db = getDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO user_preferences (user_id, dashboard_widgets_json, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id) DO UPDATE SET dashboard_widgets_json = excluded.dashboard_widgets_json, updated_at = excluded.updated_at`
+  ).run(req.auth!.user.id, JSON.stringify(parsed.data.dashboardWidgets), now);
+  res.json({ ok: true, dashboardWidgets: parsed.data.dashboardWidgets });
+});

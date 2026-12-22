@@ -1,0 +1,222 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { getDb, logAudit } from '../db';
+import {
+  clearSessionCookie,
+  createSession,
+  hashPassword,
+  isSetupCompleted,
+  mapUserRow,
+  requireAuth,
+  setSessionCookie,
+  verifyPassword,
+} from '../auth';
+
+export const authRouter = Router();
+
+authRouter.get('/status', (req, res) => {
+  res.json({
+    setupRequired: !isSetupCompleted(),
+    authenticated: Boolean(req.auth),
+    user: req.auth?.user || null,
+    sessionId: req.auth?.sessionId || null,
+  });
+});
+
+// One-time Owner activation/claim route — locks itself permanently once claimed or when REVETEMENT_OWNER_PASSCODE is set.
+authRouter.post('/setup', (req, res) => {
+  if (isSetupCompleted()) {
+    res.status(409).json({ error: 'Le compte Propriétaire est déjà activé. Veuillez vous connecter.' });
+    return;
+  }
+  const schema = z.object({
+    fullName: z.string().min(2).max(100).optional(),
+    email: z.string().email().optional(),
+    password: z.string().min(8, 'Le mot de passe doit contenir au moins 8 caractères.').max(128),
+    deviceName: z.string().max(80).optional(),
+    platform: z.enum(['WINDOWS_ERP', 'ANDROID_COMPANION', 'WEB']).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Données invalides.' });
+    return;
+  }
+
+  const db = getDb();
+  const { salt, hash } = hashPassword(parsed.data.password);
+  const fullName = parsed.data.fullName?.trim() || 'Karim Benali';
+  const email = parsed.data.email?.trim().toLowerCase() || 'direction@revetement-industrie.dz';
+  const initials = fullName
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 2);
+
+  // Atomic check inside transaction
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const check = db
+      .prepare("SELECT COUNT(*) AS cnt FROM users WHERE role = 'OWNER' AND password_hash IS NOT NULL")
+      .get() as { cnt: number };
+    if (Number(check.cnt) > 0) {
+      db.exec('ROLLBACK;');
+      res.status(409).json({ error: 'Le compte Propriétaire est déjà configuré.' });
+      return;
+    }
+    db.prepare(
+      `UPDATE users SET full_name = ?, email = ?, avatar_initials = ?, password_salt = ?, password_hash = ?
+       WHERE id = 'u-owner'`
+    ).run(fullName, email, initials || 'KB', salt, hash);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur d’activation.' });
+    return;
+  }
+
+  const userRow = db.prepare("SELECT * FROM users WHERE id = 'u-owner'").get() as Record<string, unknown>;
+  const { rawToken, sessionId, expiresAt } = createSession(
+    'u-owner',
+    parsed.data.deviceName || 'Poste Windows ERP',
+    parsed.data.platform || 'WINDOWS_ERP',
+    req.ip || 'local'
+  );
+  setSessionCookie(req, res, rawToken);
+  logAudit(fullName, 'OWNER', 'OWNER_CLAIMED', 'user', 'u-owner', 'Activation initiale du compte Propriétaire.');
+  res.json({ token: rawToken, sessionId, expiresAt, user: mapUserRow(userRow) });
+});
+
+authRouter.post('/login', (req, res) => {
+  const schema = z.object({
+    email: z.string().email('Adresse e-mail invalide.'),
+    password: z.string().min(1, 'Mot de passe requis.'),
+    deviceName: z.string().max(80).optional(),
+    platform: z.enum(['WINDOWS_ERP', 'ANDROID_COMPANION', 'WEB']).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Identifiants invalides.' });
+    return;
+  }
+
+  const email = parsed.data.email.trim().toLowerCase();
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM users WHERE LOWER(email) = ?').get(email) as Record<string, unknown> | undefined;
+
+  // Constant-style generic error to prevent account enumeration (Spec 6.3)
+  const genericErr = 'E-mail ou mot de passe incorrect.';
+  if (!row || Number(row.is_active) !== 1) {
+    res.status(401).json({ error: genericErr });
+    return;
+  }
+
+  let valid = false;
+  const envOwnerPasscode = process.env.REVETEMENT_OWNER_PASSCODE;
+  if (String(row.role) === 'OWNER' && envOwnerPasscode && envOwnerPasscode.trim().length >= 8) {
+    valid = parsed.data.password === envOwnerPasscode.trim();
+  } else if (row.password_salt && row.password_hash) {
+    valid = verifyPassword(parsed.data.password, String(row.password_salt), String(row.password_hash));
+  }
+
+  if (!valid) {
+    res.status(401).json({ error: genericErr });
+    return;
+  }
+
+  const { rawToken, sessionId, expiresAt } = createSession(
+    String(row.id),
+    parsed.data.deviceName || (parsed.data.platform === 'ANDROID_COMPANION' ? 'Compagnon Android' : 'Poste Windows ERP'),
+    parsed.data.platform || 'WINDOWS_ERP',
+    req.ip || 'local'
+  );
+  setSessionCookie(req, res, rawToken);
+  const user = mapUserRow(row);
+  logAudit(user.fullName, user.role, 'LOGIN', 'session', sessionId, `Connexion réussie depuis ${parsed.data.platform || 'WINDOWS_ERP'}.`);
+  res.json({ token: rawToken, sessionId, expiresAt, user });
+});
+
+authRouter.post('/recover', (req, res) => {
+  // Never reveal whether an account exists (Spec 6.3)
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
+  if (!email) {
+    res.status(400).json({ error: 'Veuillez renseigner une adresse e-mail.' });
+    return;
+  }
+  logAudit('Anonyme', 'PUBLIC', 'RECOVERY_REQUEST', 'auth', 'recover', 'Demande de récupération de compte enregistrée.');
+  res.json({
+    message:
+      'Si cette adresse correspond à un compte actif, votre administrateur recevra une demande de réinitialisation sécurisée.',
+  });
+});
+
+authRouter.post('/logout', (req, res) => {
+  if (req.auth) {
+    const db = getDb();
+    db.prepare('UPDATE sessions SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), req.auth.sessionId);
+    logAudit(req.auth.user.fullName, req.auth.user.role, 'LOGOUT', 'session', req.auth.sessionId, 'Déconnexion utilisateur.');
+  }
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+authRouter.get('/me', requireAuth, (req, res) => {
+  res.json({ user: req.auth!.user, sessionId: req.auth!.sessionId });
+});
+
+authRouter.get('/sessions', requireAuth, (req, res) => {
+  const db = getDb();
+  const isPrivileged = req.auth!.user.role === 'OWNER' || req.auth!.user.role === 'ADMIN';
+  const rows = isPrivileged
+    ? db
+        .prepare(
+          `SELECT s.*, u.full_name AS user_name FROM sessions s JOIN users u ON u.id = s.user_id ORDER BY s.last_active_at DESC LIMIT 50`
+        )
+        .all()
+    : db
+        .prepare(
+          `SELECT s.*, u.full_name AS user_name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.user_id = ? ORDER BY s.last_active_at DESC LIMIT 20`
+        )
+        .all(req.auth!.user.id);
+
+  res.json(
+    rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      userName: String(r.user_name),
+      deviceName: String(r.device_name),
+      platform: String(r.platform),
+      ipAddress: String(r.ip_address),
+      createdAt: String(r.created_at),
+      lastActiveAt: String(r.last_active_at),
+      revokedAt: r.revoked_at ? String(r.revoked_at) : null,
+      isCurrent: String(r.id) === req.auth!.sessionId,
+    }))
+  );
+});
+
+authRouter.post('/sessions/:id/revoke', requireAuth, (req, res) => {
+  const targetId = String(req.params.id);
+  const db = getDb();
+  const row = db.prepare('SELECT * FROM sessions WHERE id = ?').get(targetId) as Record<string, unknown> | undefined;
+  if (!row) {
+    res.status(404).json({ error: 'Session introuvable.' });
+    return;
+  }
+  const isPrivileged = req.auth!.user.role === 'OWNER' || req.auth!.user.role === 'ADMIN';
+  if (!isPrivileged && String(row.user_id) !== req.auth!.user.id) {
+    res.status(403).json({ error: 'Vous ne pouvez révoquer que vos propres appareils.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  db.prepare('UPDATE sessions SET revoked_at = ? WHERE id = ?').run(now, targetId);
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'DEVICE_REVOKED',
+    'session',
+    targetId,
+    `Révocation immédiate de l’appareil ${String(row.device_name)}.`
+  );
+  res.json({ ok: true, revokedAt: now });
+});

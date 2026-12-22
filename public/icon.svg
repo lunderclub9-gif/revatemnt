@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#101B2D"/>
+      <stop offset="100%" stop-color="#080E19"/>
+    </linearGradient>
+    <linearGradient id="cyan" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#60CCF9"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <rect x="16" y="16" width="480" height="480" rx="98" fill="none" stroke="#38BDF8" stroke-opacity="0.18" stroke-width="6"/>
+  <!-- Stacked industrial coating layers -->
+  <path d="M256 124L400 202L256 280L112 202L256 124Z" fill="url(#cyan)"/>
+  <path d="M112 262L256 340L400 262" fill="none" stroke="#38BDF8" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.88"/>
+  <path d="M112 322L256 400L400 322" fill="none" stroke="#E7EEF8" stroke-width="28" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.72"/>
+</svg>

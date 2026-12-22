@@ -1,0 +1,668 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { Router } from 'express';
+import { z } from 'zod';
+import ExcelJS from 'exceljs';
+import { BACKUP_DIR, createDatabaseBackup, getDb, logAudit, restoreFromBackup, verifyBackupIntegrity } from '../db';
+import { hashPassword, mapUserRow, requireAuth, requirePermission } from '../auth';
+import { allocateProjectMetricsByActivity } from '../../src/domain/finance';
+import type { ProjectActivityLink } from '../../src/types/domain';
+
+export const adminRouter = Router();
+adminRouter.use(requireAuth);
+
+// --- REPORTS & ACTIVITY-BASED ANALYTICS (Non-double-counted!) ---
+adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (_req, res) => {
+  const db = getDb();
+  const projects = db.prepare('SELECT id, reference, name, status, surface_m2, budget_minor, actual_cost_minor, revenue_minor FROM projects').all();
+  const paStmt = db.prepare(
+    `SELECT pa.*, a.activity_key, a.display_name, a.color_hex
+     FROM project_activities pa JOIN activities a ON a.id = pa.activity_id
+     WHERE pa.project_id = ? ORDER BY pa.sequence_order ASC`
+  );
+
+  const hydrated = projects.map((p) => ({
+    id: String(p.id),
+    reference: String(p.reference),
+    name: String(p.name),
+    status: String(p.status),
+    surfaceM2: Number(p.surface_m2),
+    budgetMinor: Number(p.budget_minor),
+    actualCostMinor: Number(p.actual_cost_minor),
+    revenueMinor: Number(p.revenue_minor),
+    marginMinor: Number(p.revenue_minor) - Number(p.actual_cost_minor),
+    activities: paStmt.all(String(p.id)).map(
+      (pa): ProjectActivityLink => ({
+        id: String(pa.id),
+        projectId: String(pa.project_id),
+        activityId: String(pa.activity_id),
+        activityKey: String(pa.activity_key),
+        displayName: String(pa.display_name),
+        colorHex: String(pa.color_hex),
+        sequenceOrder: Number(pa.sequence_order),
+        allocationPercent: Number(pa.allocation_percent),
+        surfaceM2: Number(pa.surface_m2),
+        estimatedCostMinor: Number(pa.estimated_cost_minor),
+        actualCostMinor: Number(pa.actual_cost_minor),
+        status: String(pa.status) as 'PENDING' | 'IN_PROGRESS' | 'DONE',
+      })
+    ),
+  }));
+
+  const activityBreakdown = allocateProjectMetricsByActivity(hydrated);
+  const totalRevenueMinor = hydrated.reduce((s, p) => s + p.revenueMinor, 0);
+  const totalCostMinor = hydrated.reduce((s, p) => s + p.actualCostMinor, 0);
+  const totalSurfaceM2 = hydrated.reduce((s, p) => s + p.surfaceM2, 0);
+
+  const stockItems = db
+    .prepare('SELECT sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor FROM stock_products ORDER BY name ASC')
+    .all()
+    .map((s) => ({
+      sku: String(s.sku),
+      name: String(s.name),
+      category: String(s.category),
+      unit: String(s.unit),
+      warehouse: String(s.warehouse),
+      availableQty: Number(s.available_qty),
+      reservedQty: Number(s.reserved_qty),
+      minQty: Number(s.min_qty),
+      unitCostMinor: Number(s.unit_cost_minor),
+      valuationMinor: Math.round((Number(s.available_qty) + Number(s.reserved_qty)) * Number(s.unit_cost_minor)),
+    }));
+
+  const fleetItems = db
+    .prepare('SELECT code, name, kind, category, registration_number, condition_state, usage_hours_or_km, usage_unit, next_maintenance_date, technical_inspection_date, insurance_expiry, total_cost_minor FROM assets ORDER BY kind ASC, code ASC')
+    .all()
+    .map((a) => ({
+      code: String(a.code),
+      name: String(a.name),
+      kind: String(a.kind),
+      category: String(a.category),
+      registrationNumber: String(a.registration_number || ''),
+      conditionState: String(a.condition_state),
+      usageHoursOrKm: Number(a.usage_hours_or_km),
+      usageUnit: String(a.usage_unit),
+      nextMaintenanceDate: String(a.next_maintenance_date),
+      technicalInspectionDate: a.technical_inspection_date ? String(a.technical_inspection_date) : null,
+      insuranceExpiry: a.insurance_expiry ? String(a.insurance_expiry) : null,
+      totalCostMinor: Number(a.total_cost_minor),
+    }));
+
+  const contractRows = db
+    .prepare('SELECT c.reference, c.title, c.kind, c.status, c.start_date, c.end_date, c.value_minor, c.auto_renew, p.name AS partner_name FROM contracts c LEFT JOIN partners p ON p.id = c.partner_id ORDER BY c.end_date ASC')
+    .all()
+    .map((c) => ({
+      reference: String(c.reference),
+      title: String(c.title),
+      kind: String(c.kind),
+      status: String(c.status),
+      startDate: String(c.start_date),
+      endDate: String(c.end_date),
+      valueMinor: Number(c.value_minor),
+      autoRenew: Number(c.auto_renew) === 1,
+      partnerName: c.partner_name ? String(c.partner_name) : null,
+    }));
+
+  const contractsSummary = {
+    totalCount: contractRows.length,
+    activeCount: contractRows.filter((c) => c.status === 'ACTIVE').length,
+    expiredCount: contractRows.filter((c) => c.status === 'EXPIRED').length,
+    activeValueMinor: contractRows.filter((c) => c.status === 'ACTIVE').reduce((s, c) => s + c.valueMinor, 0),
+  };
+
+  const employeeStats = db
+    .prepare('SELECT department, COUNT(*) AS cnt, AVG(attendance_rate) AS avg_att FROM employees GROUP BY department ORDER BY cnt DESC')
+    .all()
+    .map((r) => ({
+      department: String(r.department),
+      count: Number(r.cnt),
+      avgAttendance: Math.round(Number(r.avg_att || 0)),
+    }));
+
+  const monthNames = ['Jan', 'Fév', 'Mar', 'Avr', 'Mai', 'Juin', 'Juil', 'Août', 'Sep', 'Oct', 'Nov', 'Déc'];
+  const monthlyCashflow: Array<{ month: string; key: string; revenueMinor: number; expensesMinor: number; netMinor: number }> = [];
+  const nowDate = new Date();
+  for (let offset = 5; offset >= 0; offset -= 1) {
+    const dt = new Date(Date.UTC(nowDate.getUTCFullYear(), nowDate.getUTCMonth() - offset, 1));
+    const key = `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+    const rev = Number(
+      (
+        db
+          .prepare("SELECT COALESCE(SUM(total_ttc_minor), 0) AS s FROM invoices WHERE type = 'INVOICE' AND status != 'CANCELLED' AND substr(issue_date, 1, 7) = ?")
+          .get(key) as { s: number }
+      ).s
+    );
+    const exp = Number(
+      (db.prepare('SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses WHERE substr(expense_date, 1, 7) = ?').get(key) as { s: number }).s
+    );
+    monthlyCashflow.push({
+      key,
+      month: `${monthNames[dt.getUTCMonth()]} ${String(dt.getUTCFullYear()).slice(2)}`,
+      revenueMinor: rev,
+      expensesMinor: exp,
+      netMinor: rev - exp,
+    });
+  }
+
+  const stockValuationMinor = stockItems.reduce((s, x) => s + x.valuationMinor, 0);
+  const fleetCostMinor = fleetItems.reduce((s, x) => s + x.totalCostMinor, 0);
+
+  res.json({
+    totals: {
+      totalProjects: hydrated.length,
+      totalSurfaceM2,
+      totalRevenueMinor,
+      totalCostMinor,
+      totalMarginMinor: totalRevenueMinor - totalCostMinor,
+      stockValuationMinor,
+      fleetCostMinor,
+    },
+    projects: hydrated,
+    activityBreakdown,
+    monthlyCashflow,
+    contractsSummary,
+    contracts: contractRows,
+    stockItems,
+    fleetItems,
+    employeesSummary: employeeStats,
+  });
+});
+
+adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), async (req, res) => {
+  try {
+    const db = getDb();
+    const company = db.prepare('SELECT company_name, currency FROM company_settings WHERE id = ?').get('default') as {
+      company_name: string;
+      currency: string;
+    };
+    const money = (minor: number) => Math.round(minor) / 100;
+
+    const wb = new ExcelJS.Workbook();
+    wb.creator = company.company_name;
+    wb.created = new Date();
+
+    const styleHeader = (sheet: ExcelJS.Worksheet) => {
+      const row = sheet.getRow(1);
+      row.font = { bold: true, color: { argb: 'FFE7EEF8' }, size: 11 };
+      row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF101B2D' } };
+      row.alignment = { vertical: 'middle', horizontal: 'left' };
+      row.height = 24;
+      sheet.views = [{ state: 'frozen', ySplit: 1 }];
+    };
+
+    // 1. Synthèse
+    const projects = db.prepare('SELECT id, reference, name, status, surface_m2, budget_minor, actual_cost_minor, revenue_minor, due_date FROM projects ORDER BY reference ASC').all();
+    const totalRev = projects.reduce((s, p) => s + Number(p.revenue_minor), 0);
+    const totalCost = projects.reduce((s, p) => s + Number(p.actual_cost_minor), 0);
+    const totalSurf = projects.reduce((s, p) => s + Number(p.surface_m2), 0);
+    const stockVal = Number((db.prepare('SELECT COALESCE(SUM((available_qty + reserved_qty) * unit_cost_minor), 0) AS v FROM stock_products').get() as { v: number }).v);
+    const fleetVal = Number((db.prepare('SELECT COALESCE(SUM(total_cost_minor), 0) AS v FROM assets').get() as { v: number }).v);
+    const ctrActive = Number((db.prepare("SELECT COALESCE(SUM(value_minor), 0) AS v FROM contracts WHERE status = 'ACTIVE'").get() as { v: number }).v);
+
+    const summary = wb.addWorksheet('Synthèse');
+    summary.columns = [
+      { header: 'Indicateur', key: 'label', width: 38 },
+      { header: 'Valeur', key: 'value', width: 22 },
+    ];
+    summary.addRows([
+      { label: 'Entreprise', value: company.company_name },
+      { label: 'Date d’export', value: new Date().toISOString().slice(0, 10) },
+      { label: 'Nombre de chantiers', value: projects.length },
+      { label: 'Surface totale (m²)', value: totalSurf },
+      { label: `Chiffre d’affaires projets (${company.currency})`, value: money(totalRev) },
+      { label: `Coûts réels projets (${company.currency})`, value: money(totalCost) },
+      { label: `Marge nette (${company.currency})`, value: money(totalRev - totalCost) },
+      { label: `Valeur du stock (${company.currency})`, value: money(stockVal) },
+      { label: `Coûts cumulés flotte & matériel (${company.currency})`, value: money(fleetVal) },
+      { label: `Valeur contrats actifs (${company.currency})`, value: money(ctrActive) },
+    ]);
+    styleHeader(summary);
+
+    // 2. Chantiers
+    const sProjects = wb.addWorksheet('Chantiers');
+    sProjects.columns = [
+      { header: 'Référence', key: 'ref', width: 14 },
+      { header: 'Nom du chantier', key: 'name', width: 32 },
+      { header: 'Statut', key: 'status', width: 16 },
+      { header: 'Surface (m²)', key: 'surface', width: 14 },
+      { header: 'Échéance', key: 'due', width: 14 },
+      { header: 'Budget (DA)', key: 'budget', width: 18 },
+      { header: 'Coût réel (DA)', key: 'cost', width: 18 },
+      { header: 'CA (DA)', key: 'rev', width: 18 },
+      { header: 'Marge (DA)', key: 'margin', width: 18 },
+    ];
+    for (const p of projects) {
+      sProjects.addRow({
+        ref: String(p.reference),
+        name: String(p.name),
+        status: String(p.status),
+        surface: Number(p.surface_m2),
+        due: String(p.due_date),
+        budget: money(Number(p.budget_minor)),
+        cost: money(Number(p.actual_cost_minor)),
+        rev: money(Number(p.revenue_minor)),
+        margin: money(Number(p.revenue_minor) - Number(p.actual_cost_minor)),
+      });
+    }
+    styleHeader(sProjects);
+
+    // 3. Activités
+    const paStmt = db.prepare(
+      `SELECT pa.*, a.activity_key, a.display_name, a.color_hex
+       FROM project_activities pa JOIN activities a ON a.id = pa.activity_id
+       WHERE pa.project_id = ? ORDER BY pa.sequence_order ASC`
+    );
+    const hydrated = projects.map((p) => ({
+      id: String(p.id),
+      surfaceM2: Number(p.surface_m2),
+      budgetMinor: Number(p.budget_minor),
+      actualCostMinor: Number(p.actual_cost_minor),
+      revenueMinor: Number(p.revenue_minor),
+      activities: paStmt.all(String(p.id)).map(
+        (pa): ProjectActivityLink => ({
+          id: String(pa.id),
+          projectId: String(pa.project_id),
+          activityId: String(pa.activity_id),
+          activityKey: String(pa.activity_key),
+          displayName: String(pa.display_name),
+          colorHex: String(pa.color_hex),
+          sequenceOrder: Number(pa.sequence_order),
+          allocationPercent: Number(pa.allocation_percent),
+          surfaceM2: Number(pa.surface_m2),
+          estimatedCostMinor: Number(pa.estimated_cost_minor),
+          actualCostMinor: Number(pa.actual_cost_minor),
+          status: String(pa.status) as 'PENDING' | 'IN_PROGRESS' | 'DONE',
+        })
+      ),
+    }));
+    const surfaceByActivity = new Map<string, number>();
+    for (const p of hydrated) {
+      for (const pa of p.activities) {
+        surfaceByActivity.set(pa.activityKey, (surfaceByActivity.get(pa.activityKey) || 0) + pa.surfaceM2);
+      }
+    }
+    const sAct = wb.addWorksheet('Activités');
+    sAct.columns = [
+      { header: 'Activité', key: 'name', width: 24 },
+      { header: 'Chantiers', key: 'count', width: 12 },
+      { header: 'Surface (m²)', key: 'surface', width: 14 },
+      { header: 'CA alloué (DA)', key: 'rev', width: 18 },
+      { header: 'Coût alloué (DA)', key: 'cost', width: 18 },
+      { header: 'Marge (DA)', key: 'margin', width: 18 },
+    ];
+    for (const a of allocateProjectMetricsByActivity(hydrated)) {
+      sAct.addRow({
+        name: a.displayName,
+        count: a.projectCount,
+        surface: surfaceByActivity.get(a.activityKey) || 0,
+        rev: money(a.attributedRevenueMinor),
+        cost: money(a.attributedCostMinor),
+        margin: money(a.marginMinor),
+      });
+    }
+    styleHeader(sAct);
+
+    // 4. Finance
+    const sFin = wb.addWorksheet('Finance');
+    sFin.columns = [
+      { header: 'Numéro', key: 'number', width: 16 },
+      { header: 'Type', key: 'type', width: 12 },
+      { header: 'Client', key: 'customer', width: 28 },
+      { header: 'Statut', key: 'status', width: 14 },
+      { header: 'Émission', key: 'issue', width: 14 },
+      { header: 'Échéance', key: 'due', width: 14 },
+      { header: 'HT (DA)', key: 'ht', width: 16 },
+      { header: 'TVA (DA)', key: 'tva', width: 16 },
+      { header: 'TTC (DA)', key: 'ttc', width: 16 },
+      { header: 'Payé (DA)', key: 'paid', width: 16 },
+    ];
+    for (const inv of db.prepare('SELECT i.*, c.name AS customer_name FROM invoices i JOIN partners c ON c.id = i.customer_id ORDER BY i.issue_date DESC').all()) {
+      sFin.addRow({
+        number: String(inv.number),
+        type: String(inv.type),
+        customer: String(inv.customer_name),
+        status: String(inv.status),
+        issue: String(inv.issue_date),
+        due: String(inv.due_date),
+        ht: money(Number(inv.total_ht_minor)),
+        tva: money(Number(inv.total_tva_minor)),
+        ttc: money(Number(inv.total_ttc_minor)),
+        paid: money(Number(inv.paid_minor)),
+      });
+    }
+    styleHeader(sFin);
+
+    // 5. Contrats
+    const sCtr = wb.addWorksheet('Contrats');
+    sCtr.columns = [
+      { header: 'Référence', key: 'ref', width: 16 },
+      { header: 'Titre', key: 'title', width: 32 },
+      { header: 'Type', key: 'kind', width: 20 },
+      { header: 'Partenaire', key: 'partner', width: 24 },
+      { header: 'Statut', key: 'status', width: 14 },
+      { header: 'Début', key: 'start', width: 14 },
+      { header: 'Fin', key: 'end', width: 14 },
+      { header: 'Auto-renouvellement', key: 'auto', width: 20 },
+      { header: 'Valeur (DA)', key: 'val', width: 16 },
+    ];
+    for (const c of db.prepare('SELECT c.*, p.name AS partner_name FROM contracts c LEFT JOIN partners p ON p.id = c.partner_id ORDER BY c.end_date ASC').all()) {
+      sCtr.addRow({
+        ref: String(c.reference),
+        title: String(c.title),
+        kind: String(c.kind),
+        partner: c.partner_name ? String(c.partner_name) : '—',
+        status: String(c.status),
+        start: String(c.start_date),
+        end: String(c.end_date),
+        auto: Number(c.auto_renew) === 1 ? 'Oui' : 'Non',
+        val: money(Number(c.value_minor)),
+      });
+    }
+    styleHeader(sCtr);
+
+    // 6. Stock
+    const sStock = wb.addWorksheet('Stock');
+    sStock.columns = [
+      { header: 'Code', key: 'sku', width: 14 },
+      { header: 'Article', key: 'name', width: 30 },
+      { header: 'Catégorie', key: 'cat', width: 18 },
+      { header: 'Entrepôt', key: 'wh', width: 20 },
+      { header: 'Disponible', key: 'avail', width: 12 },
+      { header: 'Réservé', key: 'res', width: 12 },
+      { header: 'Seuil min', key: 'min', width: 12 },
+      { header: 'Coût unit. (DA)', key: 'unitCost', width: 16 },
+      { header: 'Valorisation (DA)', key: 'val', width: 18 },
+    ];
+    for (const s of db.prepare('SELECT * FROM stock_products ORDER BY name ASC').all()) {
+      sStock.addRow({
+        sku: String(s.sku),
+        name: String(s.name),
+        cat: String(s.category),
+        wh: String(s.warehouse),
+        avail: Number(s.available_qty),
+        res: Number(s.reserved_qty),
+        min: Number(s.min_qty),
+        unitCost: money(Number(s.unit_cost_minor)),
+        val: money((Number(s.available_qty) + Number(s.reserved_qty)) * Number(s.unit_cost_minor)),
+      });
+    }
+    styleHeader(sStock);
+
+    // 7. Parc & Maintenance
+    const sFleet = wb.addWorksheet('Parc & Maintenance');
+    sFleet.columns = [
+      { header: 'Code', key: 'code', width: 12 },
+      { header: 'Immatriculation', key: 'reg', width: 18 },
+      { header: 'Désignation', key: 'name', width: 28 },
+      { header: 'Type', key: 'kind', width: 14 },
+      { header: 'État', key: 'state', width: 16 },
+      { header: 'Proch. maintenance', key: 'maint', width: 18 },
+      { header: 'Contrôle technique', key: 'insp', width: 18 },
+      { header: 'Assurance', key: 'ins', width: 14 },
+      { header: 'Coût cumulé (DA)', key: 'cost', width: 18 },
+    ];
+    for (const a of db.prepare('SELECT * FROM assets ORDER BY kind ASC, code ASC').all()) {
+      sFleet.addRow({
+        code: String(a.code),
+        reg: String(a.registration_number || '—'),
+        name: String(a.name),
+        kind: String(a.kind),
+        state: String(a.condition_state),
+        maint: String(a.next_maintenance_date),
+        insp: a.technical_inspection_date ? String(a.technical_inspection_date) : '—',
+        ins: a.insurance_expiry ? String(a.insurance_expiry) : '—',
+        cost: money(Number(a.total_cost_minor)),
+      });
+    }
+    styleHeader(sFleet);
+
+    // 8. RH
+    const sHr = wb.addWorksheet('RH');
+    sHr.columns = [
+      { header: 'Matricule', key: 'code', width: 14 },
+      { header: 'Nom complet', key: 'name', width: 26 },
+      { header: 'Poste', key: 'role', width: 24 },
+      { header: 'Département', key: 'dept', width: 18 },
+      { header: 'Contrat', key: 'ctype', width: 12 },
+      { header: 'Fin de contrat', key: 'cend', width: 16 },
+      { header: 'Statut', key: 'status', width: 14 },
+      { header: 'Présence (%)', key: 'att', width: 14 },
+    ];
+    for (const e of db.prepare('SELECT * FROM employees ORDER BY employee_code ASC').all()) {
+      sHr.addRow({
+        code: String(e.employee_code),
+        name: String(e.full_name),
+        role: String(e.role_title),
+        dept: String(e.department),
+        ctype: String(e.contract_type),
+        cend: e.contract_end_date ? String(e.contract_end_date) : '—',
+        status: String(e.status),
+        att: Number(e.attendance_rate),
+      });
+    }
+    styleHeader(sHr);
+
+    const fileName = `revetement-rapport-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    await wb.xlsx.write(res);
+    res.end();
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'REPORT_XLSX_EXPORTED', 'reports', fileName, 'Export Excel multi-onglets généré.');
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur export Excel.' });
+  }
+});
+
+// --- ADMINISTRATION ---
+adminRouter.get('/admin/overview', requirePermission('admin', 'view'), (_req, res) => {
+  const db = getDb();
+  const users = db.prepare('SELECT * FROM users ORDER BY created_at ASC').all().map(mapUserRow);
+  const company = db.prepare('SELECT * FROM company_settings WHERE id = ?').get('default') as Record<string, unknown>;
+  const auditEvents = db.prepare('SELECT * FROM audit_events ORDER BY created_at DESC LIMIT 80').all().map((a) => ({
+    id: String(a.id),
+    actorName: String(a.actor_name),
+    actorRole: String(a.actor_role),
+    action: String(a.action),
+    entityType: String(a.entity_type),
+    entityId: String(a.entity_id),
+    summary: String(a.summary),
+    createdAt: String(a.created_at),
+  }));
+  const backups = db.prepare('SELECT * FROM backup_records ORDER BY created_at DESC').all().map((b) => ({
+    fileName: String(b.file_name),
+    sizeBytes: Number(b.size_bytes),
+    sha256: String(b.sha256),
+    createdAt: String(b.created_at),
+  }));
+
+  res.json({
+    company: {
+      companyName: String(company.company_name),
+      legalForm: String(company.legal_form),
+      taxId: String(company.tax_id),
+      address: String(company.address),
+      phone: String(company.phone),
+      email: String(company.email),
+      currency: String(company.currency),
+      defaultTvaBps: Number(company.default_tva_bps),
+      defaultLanguage: String(company.default_language),
+      autoBackupEnabled: Number(company.auto_backup_enabled ?? 1) === 1,
+      autoBackupIntervalHours: Number(company.auto_backup_interval_hours ?? 24),
+    },
+    users,
+    auditEvents,
+    backups,
+  });
+});
+
+adminRouter.patch('/admin/company', requirePermission('admin', 'manage'), (req, res) => {
+  const schema = z.object({
+    companyName: z.string().min(2).max(120),
+    legalForm: z.string().max(40).optional(),
+    taxId: z.string().max(60).optional(),
+    address: z.string().max(200).optional(),
+    phone: z.string().max(40).optional(),
+    email: z.string().email().optional().or(z.literal('')),
+    defaultTvaBps: z.number().int().min(0).max(5000).optional(),
+    autoBackupEnabled: z.boolean().optional(),
+    autoBackupIntervalHours: z.number().int().min(1).max(168).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres invalides.' });
+    return;
+  }
+  const db = getDb();
+  db.prepare(
+    `UPDATE company_settings
+     SET company_name = ?, legal_form = COALESCE(?, legal_form), tax_id = COALESCE(?, tax_id),
+         address = COALESCE(?, address), phone = COALESCE(?, phone), email = COALESCE(?, email),
+         default_tva_bps = COALESCE(?, default_tva_bps),
+         auto_backup_enabled = COALESCE(?, auto_backup_enabled),
+         auto_backup_interval_hours = COALESCE(?, auto_backup_interval_hours),
+         updated_at = ?
+     WHERE id = 'default'`
+  ).run(
+    parsed.data.companyName.trim(),
+    parsed.data.legalForm ?? null,
+    parsed.data.taxId ?? null,
+    parsed.data.address ?? null,
+    parsed.data.phone ?? null,
+    parsed.data.email ?? null,
+    parsed.data.defaultTvaBps ?? null,
+    parsed.data.autoBackupEnabled === undefined ? null : parsed.data.autoBackupEnabled ? 1 : 0,
+    parsed.data.autoBackupIntervalHours ?? null,
+    new Date().toISOString()
+  );
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'COMPANY_UPDATED', 'company', 'default', 'Mise à jour des informations et paramètres de sauvegarde.');
+  res.json({ ok: true });
+});
+
+adminRouter.post('/admin/users', requirePermission('admin', 'manage'), (req, res) => {
+  const schema = z.object({
+    fullName: z.string().min(2).max(100),
+    email: z.string().email(),
+    role: z.enum(['ADMIN', 'MANAGER', 'SUPERVISOR', 'ACCOUNTANT', 'EMPLOYEE']),
+    title: z.string().min(2).max(80),
+    phone: z.string().max(40).optional(),
+    password: z.string().min(8, 'Mot de passe de 8 caractères minimum.').max(128),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Compte invalide.' });
+    return;
+  }
+  const db = getDb();
+  const id = `u-${crypto.randomUUID().slice(0, 8)}`;
+  const { salt, hash } = hashPassword(parsed.data.password);
+  const initials = parsed.data.fullName
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 2);
+  try {
+    db.prepare(
+      `INSERT INTO users (id, email, full_name, role, title, phone, avatar_initials, password_salt, password_hash, is_active, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+    ).run(id, parsed.data.email.trim().toLowerCase(), parsed.data.fullName.trim(), parsed.data.role, parsed.data.title.trim(), parsed.data.phone || '', initials, salt, hash, new Date().toISOString());
+  } catch {
+    res.status(409).json({ error: 'Un compte existe déjà avec cette adresse e-mail.' });
+    return;
+  }
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_CREATED', 'user', id, `Création du compte ${parsed.data.fullName.trim()} (${parsed.data.role}).`);
+  res.status(201).json({ id });
+});
+
+adminRouter.patch('/admin/users/:id/toggle', requirePermission('admin', 'manage'), (req, res) => {
+  const id = String(req.params.id);
+  if (id === req.auth!.user.id) {
+    res.status(400).json({ error: 'Vous ne pouvez pas désactiver votre propre compte.' });
+    return;
+  }
+  const db = getDb();
+  const user = db.prepare('SELECT is_active, full_name FROM users WHERE id = ?').get(id) as { is_active: number; full_name: string } | undefined;
+  if (!user) {
+    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    return;
+  }
+  const nextActive = Number(user.is_active) === 1 ? 0 : 1;
+  db.prepare('UPDATE users SET is_active = ? WHERE id = ?').run(nextActive, id);
+  if (nextActive === 0) {
+    db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(new Date().toISOString(), id);
+  }
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, nextActive ? 'USER_ACTIVATED' : 'USER_DISABLED', 'user', id, `${nextActive ? 'Réactivation' : 'Désactivation'} de ${user.full_name}.`);
+  res.json({ ok: true, isActive: Boolean(nextActive) });
+});
+
+// --- BACKUPS & RESTORE (Real SQLite online backup + integrity verification) ---
+adminRouter.post('/admin/backups', requirePermission('admin', 'manage'), async (req, res) => {
+  try {
+    const entry = await createDatabaseBackup('erp');
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_CREATED', 'backup', entry.fileName, `Sauvegarde créée (${entry.sizeBytes} octets).`);
+    res.status(201).json(entry);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.' });
+  }
+});
+
+adminRouter.post('/admin/backups/:fileName/verify', requirePermission('admin', 'manage'), (req, res) => {
+  try {
+    const result = verifyBackupIntegrity(String(req.params.fileName));
+    res.json(result);
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : 'Sauvegarde introuvable.' });
+  }
+});
+
+adminRouter.get('/admin/backups/:fileName/download', requirePermission('admin', 'manage'), (req, res) => {
+  const safeName = path.basename(String(req.params.fileName));
+  const fullPath = path.resolve(BACKUP_DIR, safeName);
+  if (!fullPath.startsWith(BACKUP_DIR + path.sep) || !fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'Sauvegarde introuvable.' });
+    return;
+  }
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="${safeName}"`);
+  fs.createReadStream(fullPath).pipe(res);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_DOWNLOADED', 'backup', safeName, `Téléchargement de la sauvegarde ${safeName}.`);
+});
+
+adminRouter.post('/admin/backups/:fileName/restore', requirePermission('admin', 'manage'), (req, res) => {
+  try {
+    const result = restoreFromBackup(String(req.params.fileName));
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_RESTORED', 'backup', result.restoredFrom, `Restauration vérifiée (${result.tableCount} tables).`);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur de restauration.' });
+  }
+});
+
+// --- DOCUMENTATION PACK READER (confined to /docs & /supabase) ---
+const DOC_FILES = [
+  { id: 'architecture', title: 'Architecture & migration Supabase', file: 'docs/ARCHITECTURE.md' },
+  { id: 'traceability', title: 'Matrice de traçabilité (v1.1)', file: 'docs/TRACEABILITY_MATRIX.md' },
+  { id: 'backup', title: 'Procédure sauvegarde & restauration', file: 'docs/BACKUP_RESTORE.md' },
+  { id: 'user_fr', title: 'Guide utilisateur (FR)', file: 'docs/USER_GUIDE_FR.md' },
+  { id: 'admin_fr', title: 'Guide administrateur (FR)', file: 'docs/ADMIN_GUIDE_FR.md' },
+];
+
+adminRouter.get('/admin/docs', requirePermission('admin', 'view'), (_req, res) => {
+  res.json(DOC_FILES.map((d) => ({ id: d.id, title: d.title })));
+});
+
+adminRouter.get('/admin/docs/:id', requirePermission('admin', 'view'), (req, res) => {
+  const entry = DOC_FILES.find((d) => d.id === req.params.id);
+  if (!entry) {
+    res.status(404).json({ error: 'Document introuvable.' });
+    return;
+  }
+  const baseDir = path.resolve('.');
+  const fullPath = path.resolve(baseDir, entry.file);
+  if (!fullPath.startsWith(baseDir + path.sep) || !fs.existsSync(fullPath)) {
+    res.status(404).json({ error: 'Fichier non disponible.' });
+    return;
+  }
+  res.json({ id: entry.id, title: entry.title, content: fs.readFileSync(fullPath, 'utf-8') });
+});
