@@ -49,9 +49,13 @@ export function FinanceModule({
   const [invType, setInvType] = useState<'INVOICE' | 'QUOTE'>('INVOICE');
   const [invCustomerId, setInvCustomerId] = useState('');
   const [invProjectId, setInvProjectId] = useState('');
-  const [invDueDate, setInvDueDate] = useState('2027-01-31');
+  const [invDueDate, setInvDueDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 30);
+    return d.toISOString().slice(0, 10);
+  });
   const [lines, setLines] = useState([
-    { description: 'Préparation support & application résine époxy', quantity: 100, unit: 'm²', unitPriceDzd: 4200, tvaRateBps: 1900 },
+    { description: '', quantity: 1, unit: 'm²', unitPriceDzd: 0, tvaRateBps: 1900 },
   ]);
 
   const [payModal, setPayModal] = useState<Invoice | null>(null);
@@ -67,10 +71,17 @@ export function FinanceModule({
   const [expAmountHtDzd, setExpAmountHtDzd] = useState('');
   const [expTvaBps, setExpTvaBps] = useState('1900');
   const [expDate, setExpDate] = useState(() => new Date().toISOString().slice(0, 10));
+
+  const [accModalOpen, setAccModalOpen] = useState(false);
+  const [accName, setAccName] = useState('');
+  const [accKind, setAccKind] = useState<'BANK' | 'CASH'>('BANK');
+  const [accIban, setAccIban] = useState('');
+  const [accBalanceDzd, setAccBalanceDzd] = useState('0');
+
   const [notice, setNotice] = useState<string | null>(null);
   const [printInvoice, setPrintInvoice] = useState<Invoice | null>(null);
 
-  const [deleteTarget, setDeleteTarget] = useState<{ kind: 'invoice' | 'expense'; id: string; label: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ kind: 'invoice' | 'expense' | 'account'; id: string; label: string } | null>(null);
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [docsInvoice, setDocsInvoice] = useState<Invoice | null>(null);
@@ -196,6 +207,31 @@ export function FinanceModule({
     }
   }
 
+  async function handleCreateAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    try {
+      await apiRequest('/api/finance/accounts', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: accName.trim(),
+          kind: accKind,
+          iban: accIban.trim(),
+          currency: 'DZD',
+          balanceMinor: Math.max(0, Math.round((Number(accBalanceDzd) || 0) * 100)),
+        }),
+      });
+      setAccModalOpen(false);
+      setAccName('');
+      setAccIban('');
+      setAccBalanceDzd('0');
+      setNotice('Compte ajouté avec succès.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur création compte.');
+    }
+  }
+
   async function handleConfirmDelete() {
     if (!deleteTarget) return;
     setDeleting(true);
@@ -204,7 +240,9 @@ export function FinanceModule({
       const path =
         deleteTarget.kind === 'invoice'
           ? `/api/finance/invoices/${deleteTarget.id}`
-          : `/api/finance/expenses/${deleteTarget.id}`;
+          : deleteTarget.kind === 'expense'
+          ? `/api/finance/expenses/${deleteTarget.id}`
+          : `/api/finance/accounts/${deleteTarget.id}`;
       await apiRequest(path, { method: 'DELETE' });
       setDeleteTarget(null);
       await load();
@@ -511,15 +549,52 @@ export function FinanceModule({
       )}
 
       {tab === 'accounts' && (
-        <div className="grid gap-4 md:grid-cols-3">
-          {data.accounts.map((a) => (
-            <Panel key={a.id} className="p-5 space-y-2">
-              <p className="text-xs text-[var(--text-secondary)]">{a.kind === 'BANK' ? 'Compte bancaire' : 'Caisse'}</p>
-              <p className="font-display text-base font-semibold text-[var(--text-primary)]">{a.name}</p>
-              <p className="font-mono-tabular text-xs text-[var(--text-muted)]">{a.iban}</p>
-              <CurrencyText minorUnits={a.balanceMinor} className="block pt-2 text-xl font-semibold text-[var(--accent-text)]" />
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-xs text-[var(--text-secondary)]">
+              Configurez vos comptes bancaires et caisses pour enregistrer vos encaissements réels.
+            </p>
+            {hasPermission(role, 'finance', 'create') && (
+              <Button variant="primary" size="sm" onClick={() => setAccModalOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>Nouveau compte</span>
+              </Button>
+            )}
+          </div>
+          {data.accounts.length === 0 ? (
+            <Panel className="p-8 text-center space-y-2">
+              <p className="text-sm font-medium text-[var(--text-primary)]">Aucun compte bancaire ou caisse enregistré.</p>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Ajoutez votre premier compte (banque ou caisse) pour pouvoir enregistrer des règlements clients.
+              </p>
             </Panel>
-          ))}
+          ) : (
+            <div className="grid gap-4 md:grid-cols-3">
+              {data.accounts.map((a) => (
+                <Panel key={a.id} className="p-5 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-xs text-[var(--text-secondary)]">{a.kind === 'BANK' ? 'Compte bancaire' : 'Caisse'}</p>
+                    {hasPermission(role, 'finance', 'delete') && (
+                      <button
+                        type="button"
+                        title="Supprimer le compte"
+                        onClick={() => {
+                          setDeleteError('');
+                          setDeleteTarget({ kind: 'account', id: a.id, label: a.name });
+                        }}
+                        className="rounded-lg p-1 text-[var(--text-muted)] hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  <p className="font-display text-base font-semibold text-[var(--text-primary)]">{a.name}</p>
+                  <p className="font-mono-tabular text-xs text-[var(--text-muted)]">{a.iban || '—'}</p>
+                  <CurrencyText minorUnits={a.balanceMinor} className="block pt-2 text-xl font-semibold text-[var(--accent-text)]" />
+                </Panel>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -661,8 +736,12 @@ export function FinanceModule({
                 </select>
               </Field>
               <Field label="Compte / Caisse">
-                <select value={payAccountId} onChange={(e) => setPayAccountId(e.target.value)} className={inputCls}>
-                  {data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                <select required value={payAccountId} onChange={(e) => setPayAccountId(e.target.value)} className={inputCls}>
+                  {data.accounts.length === 0 ? (
+                    <option value="">Aucun compte — créez-en un dans Banques &amp; Caisses</option>
+                  ) : (
+                    data.accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)
+                  )}
                 </select>
               </Field>
             </div>
@@ -671,10 +750,37 @@ export function FinanceModule({
             </Field>
             <div className="flex justify-end gap-3 pt-2">
               <Button variant="ghost" onClick={() => setPayModal(null)}>Annuler</Button>
-              <Button type="submit" variant="primary">Valider l’encaissement</Button>
+              <Button type="submit" variant="primary" disabled={data.accounts.length === 0}>Valider l’encaissement</Button>
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* New Bank / Cash Account Modal */}
+      <Modal open={accModalOpen} title="Nouveau compte bancaire ou caisse" onClose={() => setAccModalOpen(false)}>
+        <form onSubmit={handleCreateAccount} className="space-y-4">
+          <Field label="Libellé du compte">
+            <input required value={accName} onChange={(e) => setAccName(e.target.value)} className={inputCls} placeholder="Ex. Compte courant BEA ou Caisse principale" />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Type">
+              <select value={accKind} onChange={(e) => setAccKind(e.target.value as 'BANK' | 'CASH')} className={inputCls}>
+                <option value="BANK">Compte bancaire</option>
+                <option value="CASH">Caisse espèces</option>
+              </select>
+            </Field>
+            <Field label="Solde d’ouverture (DA)">
+              <input type="number" step="0.01" min="0" value={accBalanceDzd} onChange={(e) => setAccBalanceDzd(e.target.value)} className={inputCls} />
+            </Field>
+          </div>
+          <Field label="RIB / IBAN (optionnel)">
+            <input value={accIban} onChange={(e) => setAccIban(e.target.value)} className={inputCls} />
+          </Field>
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="ghost" onClick={() => setAccModalOpen(false)}>Annuler</Button>
+            <Button type="submit" variant="primary">Enregistrer le compte</Button>
+          </div>
+        </form>
       </Modal>
 
       {/* New Expense Modal */}
@@ -812,12 +918,20 @@ export function FinanceModule({
 
       <ConfirmDeleteModal
         open={Boolean(deleteTarget)}
-        title={deleteTarget?.kind === 'invoice' ? 'Supprimer la pièce' : 'Supprimer la dépense'}
+        title={
+          deleteTarget?.kind === 'invoice'
+            ? 'Supprimer la pièce'
+            : deleteTarget?.kind === 'expense'
+            ? 'Supprimer la dépense'
+            : 'Supprimer le compte'
+        }
         itemLabel={deleteTarget?.label || ''}
         warning={
           deleteTarget?.kind === 'invoice'
             ? 'Seules les pièces sans paiement encaissé peuvent être supprimées. Cette action est journalisée.'
-            : 'Cette dépense sera définitivement retirée du suivi interne. Cette action est journalisée.'
+            : deleteTarget?.kind === 'expense'
+            ? 'Cette dépense sera définitivement retirée du suivi interne. Cette action est journalisée.'
+            : 'Seuls les comptes sans paiement rattaché peuvent être supprimés. Cette action est journalisée.'
         }
         error={deleteError}
         loading={deleting}

@@ -597,6 +597,35 @@ adminRouter.patch('/admin/users/:id/toggle', requirePermission('admin', 'manage'
   res.json({ ok: true, isActive: Boolean(nextActive) });
 });
 
+adminRouter.post('/admin/users/:id/reset-password', requirePermission('admin', 'manage'), (req, res) => {
+  const id = String(req.params.id);
+  const schema = z.object({
+    newPassword: z.string().min(8, 'Le mot de passe doit contenir au moins 8 caractères.').max(128),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Mot de passe invalide.' });
+    return;
+  }
+  const db = getDb();
+  const target = db.prepare('SELECT id, role, full_name FROM users WHERE id = ?').get(id) as
+    | { id: string; role: string; full_name: string }
+    | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    return;
+  }
+  if (target.role === 'OWNER' && req.auth!.user.role !== 'OWNER') {
+    res.status(403).json({ error: 'Seul le Propriétaire peut réinitialiser son propre mot de passe.' });
+    return;
+  }
+  const { salt, hash } = hashPassword(parsed.data.newPassword);
+  db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, id);
+  db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(new Date().toISOString(), id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_PASSWORD_RESET', 'user', id, `Réinitialisation sécurisée du mot de passe de ${target.full_name} et révocation de ses sessions.`);
+  res.json({ ok: true });
+});
+
 adminRouter.delete('/admin/users/:id', requirePermission('admin', 'manage'), (req, res) => {
   const id = String(req.params.id);
   if (id === req.auth!.user.id) {

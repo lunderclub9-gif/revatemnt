@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Building2,
   Save,
+  KeyRound,
 } from 'lucide-react';
 import { apiRequest, downloadAuthorizedFile } from '../../api/client';
 import { ROLE_LABELS, APPROVAL_STATUS_LABELS } from '../../i18n/strings';
@@ -93,6 +94,9 @@ export function AdminModule({
   const [uRole, setURole] = useState<'MANAGER' | 'SUPERVISOR' | 'ACCOUNTANT' | 'EMPLOYEE' | 'ADMIN'>('EMPLOYEE');
   const [uTitle, setUTitle] = useState('');
   const [uPassword, setUPassword] = useState('');
+  const [resetTarget, setResetTarget] = useState<UserProfile | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetting, setResetting] = useState(false);
 
   // Reject reason modal
   const [rejectTarget, setRejectTarget] = useState<ApprovalItem | null>(null);
@@ -212,6 +216,27 @@ export function AdminModule({
       setDeleteActError(err instanceof Error ? err.message : 'Suppression impossible.');
     } finally {
       setDeletingAct(false);
+    }
+  }
+
+  async function handleResetPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setResetting(true);
+    setError(null);
+    setMessage(null);
+    try {
+      await apiRequest(`/api/admin/users/${resetTarget.id}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword: resetPassword }),
+      });
+      setMessage(`Mot de passe de « ${resetTarget.fullName} » réinitialisé et sessions précédentes révoquées.`);
+      setResetTarget(null);
+      setResetPassword('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur réinitialisation mot de passe.');
+    } finally {
+      setResetting(false);
     }
   }
 
@@ -656,6 +681,17 @@ export function AdminModule({
                   <StatusText label={u.isActive ? 'Actif' : 'Suspendu'} tone={u.isActive ? 'success' : 'danger'} />
                   {canManage && u.role !== 'OWNER' && (
                     <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        title="Réinitialiser le mot de passe"
+                        onClick={() => {
+                          setResetPassword('');
+                          setResetTarget(u);
+                        }}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                      </Button>
                       <Button size="sm" variant="secondary" onClick={() => handleToggleUser(u.id)}>
                         {u.isActive ? 'Suspendre' : 'Réactiver'}
                       </Button>
@@ -833,6 +869,21 @@ export function AdminModule({
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="ghost" onClick={() => setUserOpen(false)}>Annuler</Button>
             <Button type="submit" variant="primary">Créer le compte</Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal open={Boolean(resetTarget)} title={`Réinitialiser le mot de passe — ${resetTarget?.fullName || ''}`} onClose={() => setResetTarget(null)}>
+        <form onSubmit={handleResetPassword} className="space-y-4">
+          <p className="text-xs text-[var(--text-secondary)]">
+            Toutes les sessions actives de cet utilisateur seront immédiatement révoquées après la réinitialisation.
+          </p>
+          <Field label="Nouveau mot de passe (8 caractères min.)">
+            <input type="password" minLength={8} required value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} className={inputCls} />
+          </Field>
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="ghost" onClick={() => setResetTarget(null)}>Annuler</Button>
+            <Button type="submit" variant="primary" disabled={resetting}>{resetting ? 'Réinitialisation…' : 'Réinitialiser'}</Button>
           </div>
         </form>
       </Modal>

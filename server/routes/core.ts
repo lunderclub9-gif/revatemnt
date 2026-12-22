@@ -686,8 +686,13 @@ coreRouter.post('/projects', requirePermission('projects', 'create'), (req, res)
   }
   const db = getDb();
   const id = `prj-${crypto.randomUUID().slice(0, 8)}`;
-  const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number }).cnt) + 14;
-  const reference = `CH-2026-${String(count + 1).padStart(3, '0')}`;
+  const year = new Date().getUTCFullYear();
+  let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number }).cnt) + 1;
+  let reference = '';
+  do {
+    reference = `CH-${year}-${String(seq).padStart(3, '0')}`;
+    seq += 1;
+  } while (db.prepare('SELECT 1 FROM projects WHERE reference = ?').get(reference));
   const now = new Date().toISOString();
 
   db.exec('BEGIN IMMEDIATE;');

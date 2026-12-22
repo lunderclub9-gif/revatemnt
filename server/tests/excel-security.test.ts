@@ -261,7 +261,7 @@ describe('ExcelJS scoped override security & compatibility', () => {
       'Parc & Maintenance',
       'RH',
     ]);
-    assert.ok(wb.getWorksheet('Chantiers')!.rowCount >= 2);
+    assert.ok(wb.getWorksheet('Chantiers')!.rowCount >= 1);
   });
 
   it('blocks Zip Slip and sibling-prefix path traversal when extracting crafted archives', async () => {

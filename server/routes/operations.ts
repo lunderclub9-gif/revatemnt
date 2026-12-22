@@ -107,6 +107,51 @@ operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (
   res.json({ invoices, payments, expenses, accounts });
 });
 
+operationsRouter.post('/finance/accounts', requirePermission('finance', 'create'), (req, res) => {
+  const schema = z.object({
+    name: z.string().trim().min(2, 'Nom du compte requis.').max(100),
+    kind: z.enum(['BANK', 'CASH']),
+    iban: z.string().trim().max(64).optional().default(''),
+    currency: z.string().trim().min(3).max(6).optional().default('DZD'),
+    balanceMinor: z.number().int().min(0).optional().default(0),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Compte invalide.' });
+    return;
+  }
+  const db = getDb();
+  const id = `acc-${crypto.randomUUID().slice(0, 8)}`;
+  db.prepare(
+    `INSERT INTO bank_accounts (id, name, kind, iban, currency, balance_minor)
+     VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(id, parsed.data.name, parsed.data.kind, parsed.data.iban, parsed.data.currency.toUpperCase(), parsed.data.balanceMinor);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'ACCOUNT_CREATED', 'finance', id, `Création du compte ${parsed.data.name} (${parsed.data.kind}).`);
+  res.status(201).json({ id, ...parsed.data });
+});
+
+operationsRouter.delete('/finance/accounts/:id', requirePermission('finance', 'delete'), (req, res) => {
+  const id = String(req.params.id);
+  const db = getDb();
+  const existing = db.prepare('SELECT id, name FROM bank_accounts WHERE id = ?').get(id) as
+    | { id: string; name: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Compte introuvable.' });
+    return;
+  }
+  const payCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM payments WHERE account_id = ?').get(id) as { cnt: number }).cnt);
+  if (payCount > 0) {
+    res.status(409).json({
+      error: `Impossible de supprimer « ${existing.name} » : ${payCount} paiement(s) y sont rattaché(s).`,
+    });
+    return;
+  }
+  db.prepare('DELETE FROM bank_accounts WHERE id = ?').run(id);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'ACCOUNT_DELETED', 'finance', id, `Suppression du compte ${existing.name}.`);
+  res.json({ deleted: true, id });
+});
+
 operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'), (req, res) => {
   const schema = z.object({
     type: z.enum(['QUOTE', 'INVOICE']),
@@ -137,9 +182,14 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
   const computed = computeInvoiceTotals(parsed.data.lines);
   const db = getDb();
   const id = `inv-${crypto.randomUUID().slice(0, 8)}`;
-  const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE type = ?').get(parsed.data.type) as { cnt: number }).cnt) + 42;
+  const year = new Date().getUTCFullYear();
   const prefix = parsed.data.type === 'QUOTE' ? 'DEV' : 'FAC';
-  const number = `${prefix}-2026-${String(count).padStart(3, '0')}`;
+  let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE type = ?').get(parsed.data.type) as { cnt: number }).cnt) + 1;
+  let number = '';
+  do {
+    number = `${prefix}-${year}-${String(seq).padStart(3, '0')}`;
+    seq += 1;
+  } while (db.prepare('SELECT 1 FROM invoices WHERE number = ?').get(number));
   const now = new Date().toISOString();
 
   db.exec('BEGIN IMMEDIATE;');
@@ -241,7 +291,13 @@ operationsRouter.post('/finance/expenses', requirePermission('finance', 'create'
   const calc = computeLineAmounts(1, parsed.data.amountHtMinor, parsed.data.tvaRateBps);
   const db = getDb();
   const id = `exp-${crypto.randomUUID().slice(0, 8)}`;
-  const ref = `DEP-2026-${String(Math.floor(Math.random() * 800) + 200)}`;
+  const year = new Date().getUTCFullYear();
+  let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM expenses').get() as { cnt: number }).cnt) + 1;
+  let ref = '';
+  do {
+    ref = `DEP-${year}-${String(seq).padStart(3, '0')}`;
+    seq += 1;
+  } while (db.prepare('SELECT 1 FROM expenses WHERE reference = ?').get(ref));
   db.prepare(
     `INSERT INTO expenses (id, reference, category, description, project_id, amount_ht_minor, tva_rate_bps, amount_tva_minor, amount_ttc_minor, expense_date, status, created_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`
@@ -584,10 +640,11 @@ operationsRouter.post('/stock/purchase-orders', requirePermission('stock', 'crea
   }
   const calc = computeLineAmounts(parsed.data.quantity, parsed.data.unitCostMinor, parsed.data.tvaRateBps);
   const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM purchase_orders').get() as { cnt: number }).cnt);
+  const year = new Date().getUTCFullYear();
   let seq = count + 1;
   let number = '';
   do {
-    number = `BC-2026-${String(seq).padStart(3, '0')}`;
+    number = `BC-${year}-${String(seq).padStart(3, '0')}`;
     seq += 1;
   } while (db.prepare('SELECT 1 FROM purchase_orders WHERE number = ?').get(number));
   const id = `po-${crypto.randomUUID().slice(0, 8)}`;

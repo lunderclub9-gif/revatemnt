@@ -92,9 +92,10 @@ contractsRouter.post('/contracts', requirePermission('contracts', 'create'), (re
   let ref = (d.reference || '').toUpperCase().replace(/\s+/g, '-');
   if (!ref) {
     const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM contracts').get() as { cnt: number }).cnt);
+    const year = new Date().getUTCFullYear();
     let seq = count + 1;
     do {
-      ref = `CTR-2026-${String(seq).padStart(3, '0')}`;
+      ref = `CTR-${year}-${String(seq).padStart(3, '0')}`;
       seq += 1;
     } while (db.prepare('SELECT 1 FROM contracts WHERE reference = ?').get(ref));
   } else if (db.prepare('SELECT 1 FROM contracts WHERE reference = ?').get(ref)) {
