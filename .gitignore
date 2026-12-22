@@ -1,9 +1,9 @@
 # Dependencies & builds
 node_modules/
-build/
-dist/
-dev-dist/
-coverage/
+/build/
+/dist/
+/dev-dist/
+/coverage/
 src-tauri/target/
 android/**/build/
 android/.gradle/
@@ -24,10 +24,10 @@ Thumbs.db
 *.pfx
 *.pem
 *.key
-secrets/
+/secrets/
 
-# Local runtime data, SQLite databases, uploads & backups
-data/
+# Local runtime data, SQLite databases, uploads & backups (root-anchored so android/.../data/ is NOT ignored)
+/data/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
@@ -36,5 +36,5 @@ data/
 *.db-wal
 *.db-shm
 *.bak
-uploads/
-backups/
+/uploads/
+/backups/
