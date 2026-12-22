@@ -174,11 +174,20 @@ export function ProjectsModule({
 
   async function handlePhaseUpdate(phaseId: string, progressPercent: number) {
     if (!selected) return;
-    await apiRequest(`/api/projects/${selected.id}/phases/${phaseId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ progressPercent }),
-    });
-    await openDetail(selected.id);
+    try {
+      await apiRequest(`/api/projects/${selected.id}/phases/${phaseId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ progressPercent }),
+      });
+
+      // Refresh the selected project in place. openDetail() intentionally resets
+      // the active tab to "overview", which would interrupt consecutive phase edits.
+      const refreshed = await apiRequest<Project>(`/api/projects/${selected.id}`);
+      setSelected(refreshed);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de mettre à jour la phase.');
+    }
   }
 
   async function handleInspectionUpdate(inspId: string, status: 'PASS' | 'FAIL' | 'PENDING') {
