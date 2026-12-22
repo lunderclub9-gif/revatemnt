@@ -11,8 +11,8 @@ interface AuthScreenProps {
 
 export function AuthScreen({ setupRequired, onAuthenticated }: AuthScreenProps) {
   const [mode, setMode] = useState<'setup' | 'login' | 'recover'>(setupRequired ? 'setup' : 'login');
-  const [fullName, setFullName] = useState('Karim Benali');
-  const [email, setEmail] = useState('direction@revetement-industrie.dz');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [deviceName, setDeviceName] = useState('Poste Windows ERP');

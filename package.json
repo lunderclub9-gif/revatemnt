@@ -11,7 +11,8 @@
     "test": "tsx --test src/domain/finance.test.ts src/domain/workflow.test.ts src/domain/rbac.test.ts src/domain/sync.test.ts src/domain/reminders.test.ts server/tests/integration.test.ts",
     "migrate:supabase": "tsx server/scripts/migrate-sqlite-to-supabase.ts",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "reset:demo-data": "tsx server/scripts/reset-demo-workspace.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -190,6 +190,22 @@ describe('Security helpers', () => {
 });
 
 describe('API auth, document lifecycle, safe deletions, and admin guards', () => {
+  it('starts with an empty production workspace and only system notification rules', () => {
+    const db = dbMod.getDb();
+    const count = (table: string) => Number(
+      (db.prepare(`SELECT COUNT(*) AS cnt FROM "${table}"`).get() as { cnt: number }).cnt
+    );
+    for (const table of ['users', 'partners', 'projects', 'activities', 'invoices', 'contracts', 'employees', 'assets', 'stock_products', 'tasks', 'calendar_events', 'documents', 'notifications']) {
+      assert.equal(count(table), 0, `Expected ${table} to start empty`);
+    }
+    assert.equal(count('notification_rules'), 9);
+    const settings = db.prepare('SELECT company_name, legal_form, tax_id, address, phone, email, currency FROM company_settings WHERE id = ?').get('default') as Record<string, string>;
+    assert.equal(settings.company_name, '');
+    assert.equal(settings.legal_form, '');
+    assert.equal(settings.tax_id, '');
+    assert.equal(settings.currency, 'DZD');
+  });
+
   it('completes initial Owner setup, login, and password change', async () => {
     const status0 = await apiJson('GET', '/api/auth/status');
     assert.equal(status0.status, 200);
@@ -319,8 +335,16 @@ describe('API auth, document lifecycle, safe deletions, and admin guards', () =>
 
   it('enforces safe delete guards for purchase orders, notifications, and admin users', async () => {
     const db = dbMod.getDb();
-    const supplier = db.prepare("SELECT id FROM partners WHERE kind = 'SUPPLIER' LIMIT 1").get() as { id: string };
-    const product = db.prepare('SELECT id FROM stock_products LIMIT 1').get() as { id: string };
+    const fixtureNow = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO partners (id, kind, code, name, created_at) VALUES (?, 'SUPPLIER', ?, ?, ?)`
+    ).run('it-supplier', 'IT-SUP-001', 'Integration Test Supplier', fixtureNow);
+    db.prepare(
+      `INSERT INTO stock_products (id, sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor, consumption_per_m2, coats_default, supplier_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run('it-product', 'IT-PROD-001', 'Integration Test Product', 'Test', 'unit', 'Test Warehouse', 10, 0, 1, 100, 0, 1, 'it-supplier');
+    const supplier = db.prepare("SELECT id FROM partners WHERE id = 'it-supplier'").get() as { id: string };
+    const product = db.prepare("SELECT id FROM stock_products WHERE id = 'it-product'").get() as { id: string };
     assert.ok(supplier && product);
 
     // Create PO (ORDERED) -> deletable
