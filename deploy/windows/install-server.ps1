@@ -25,16 +25,18 @@ $LogsDir = Join-Path $DataDir "logs"
 New-Item -ItemType Directory -Force -Path $DataDir, $BackupsDir, $UploadsDir, $LogsDir | Out-Null
 
 # 3. Install dependencies and compile production bundle
-# Use npm.cmd explicitly: Windows PowerShell may block npm.ps1 when script execution is restricted.
+# Use a pinned npm 10 release: npm 11.20.0 has a known npm-ci regression
+# with lockfiles containing optional dependencies for other platforms.
+# Invoke .cmd shims explicitly so restricted PowerShell policies do not block scripts.
 Set-Location $AppRoot
-$npmCmd = Get-Command npm.cmd -ErrorAction SilentlyContinue
-if (-not $npmCmd) {
-  throw "npm.cmd est introuvable. Reinstallez Node.js (incluant npm) puis relancez ce script."
+$npxCmd = Get-Command npx.cmd -ErrorAction SilentlyContinue
+if (-not $npxCmd) {
+  throw "npx.cmd est introuvable. Reinstallez Node.js (incluant npm) puis relancez ce script."
 }
-& $npmCmd.Source ci
-if ($LASTEXITCODE -ne 0) { throw "Echec npm ci (npm.cmd)" }
-& $npmCmd.Source run build
-if ($LASTEXITCODE -ne 0) { throw "Echec npm run build (npm.cmd)" }
+& $npxCmd.Source --yes npm@10.9.9 ci
+if ($LASTEXITCODE -ne 0) { throw "Echec npm ci avec npm 10.9.9" }
+& $npxCmd.Source --yes npm@10.9.9 run build
+if ($LASTEXITCODE -ne 0) { throw "Echec npm run build avec npm 10.9.9" }
 
 # 4. Generate production .env if absent (never echo secrets)
 $EnvPath = Join-Path $AppRoot ".env"
