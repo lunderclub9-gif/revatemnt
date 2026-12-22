@@ -35,8 +35,13 @@ if ($LASTEXITCODE -ne 0) { throw "Echec npm run build" }
 $EnvPath = Join-Path $AppRoot ".env"
 if (-not (Test-Path $EnvPath)) {
   $bytes = New-Object byte[] 32
-  [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-  $sessionSecret = [Convert]::ToHexString($bytes).ToLowerInvariant()
+  $rng = New-Object System.Security.Cryptography.RNGCryptoServiceProvider
+  try {
+    $rng.GetBytes($bytes)
+  } finally {
+    $rng.Dispose()
+  }
+  $sessionSecret = [BitConverter]::ToString($bytes).Replace("-", "").ToLowerInvariant()
 
   @(
     "NODE_ENV=production"
