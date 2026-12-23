@@ -66,6 +66,21 @@ android {
     }
 }
 
+// Never let Gradle emit an unsigned "release" APK if signing env vars are absent.
+tasks.register("verifyReleaseSigning") {
+    doLast {
+        val release = android.signingConfigs.findByName("release")
+        if (release == null) {
+            throw GradleException(
+                "Release signing is not configured. Set KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD."
+            )
+        }
+    }
+}
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+    dependsOn("verifyReleaseSigning")
+}
+
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
     implementation(composeBom)
