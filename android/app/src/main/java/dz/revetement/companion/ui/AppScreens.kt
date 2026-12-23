@@ -46,7 +46,8 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
         Surface(modifier = Modifier.fillMaxSize()) {
             when {
                 !serverConfigured -> ServerSetupScreen(
-                    initialUrl = store.serverUrl.ifBlank { "https://" },
+                    // Pre-fill the current production endpoint; users can change it if needed.
+                    initialUrl = store.serverUrl.ifBlank { "https://revetement-dz.shares.zrok.io" },
                     statusMsg = statusMsg,
                     onSave = { url ->
                         scope.launch {
