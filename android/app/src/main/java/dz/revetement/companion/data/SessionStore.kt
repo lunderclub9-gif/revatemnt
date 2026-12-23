@@ -9,6 +9,10 @@ import androidx.security.crypto.MasterKey
  * Never persists passwords or server secrets on disk.
  */
 class SessionStore(context: Context) {
+    companion object {
+        // Keep new Android installs connected to the existing production server.
+        const val DEFAULT_SERVER_URL = "https://revetement-dz.shares.zrok.io"
+    }
     private val masterKey = MasterKey.Builder(context)
         .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
         .build()
@@ -22,7 +26,7 @@ class SessionStore(context: Context) {
     )
 
     var serverUrl: String
-        get() = prefs.getString("server_url", "") ?: ""
+        get() = prefs.getString("server_url", DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
         set(value) = prefs.edit().putString("server_url", value.trim().trimEnd('/')).apply()
 
     var sessionToken: String
