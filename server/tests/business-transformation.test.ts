@@ -257,16 +257,19 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     const convPrj = await apiJson('POST', `/api/finance/invoices/${quoteForProjectId}/convert`, { target: 'PROJECT' }, ownerToken);
     assert.equal(convPrj.status, 201);
     assert.equal(convPrj.data.status, 'DRAFT');
-    assert.equal(convPrj.data.surfaceM2, 75.5);
+    assert.equal(convPrj.data.surfaceM2, 0, 'multiple m² quote lines are ambiguous and must not be summed');
+    assert.equal(convPrj.data.surfaceLineCount, 2);
+    assert.equal(convPrj.data.surfaceRequiresConfirmation, true);
     assert.equal(convPrj.data.lineCount, 3);
     assert.equal(convPrj.data.needsConfirmation, true);
     assert.ok(Array.isArray(convPrj.data.confirmationItems) && (convPrj.data.confirmationItems as string[]).includes('budget prévisionnel'));
+    assert.ok((convPrj.data.confirmationItems as string[]).some((item) => item.includes('plusieurs lignes m²')));
     convertedProjectId = convPrj.data.id as string;
 
     const createdProject = await apiJson('GET', `/api/projects/${convertedProjectId}`, undefined, ownerToken);
     assert.equal(createdProject.status, 200);
     assert.equal(createdProject.data.status, 'DRAFT');
-    assert.equal(createdProject.data.surfaceM2, 75.5);
+    assert.equal(createdProject.data.surfaceM2, 0);
     const notes = String(createdProject.data.notes);
     assert.match(notes, /BROUILLON À CONFIRMER/);
     assert.match(notes, /Peinture industrielle hangar/);
@@ -277,10 +280,36 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     const delConvPrjQuote = await apiJson('DELETE', `/api/finance/invoices/${quoteForProjectId}`, undefined, ownerToken);
     assert.equal(delConvPrjQuote.status, 409);
 
+    // A quote with exactly one positive m² line may safely prefill the project surface.
+    const q3 = await apiJson(
+      'POST',
+      '/api/finance/invoices',
+      {
+        type: 'QUOTE',
+        customerId,
+        issueDate: '2026-12-16',
+        dueDate: '2027-01-16',
+        lines: [{ description: 'Sol époxy zone atelier', quantity: 32, unit: 'm²', unitPriceMinor: 350000, tvaRateBps: 1900 }],
+      },
+      ownerToken
+    );
+    assert.equal(q3.status, 201);
+    const singleSurfaceConversion = await apiJson(
+      'POST',
+      `/api/finance/invoices/${q3.data.id as string}/convert`,
+      { target: 'PROJECT' },
+      ownerToken
+    );
+    assert.equal(singleSurfaceConversion.status, 201);
+    assert.equal(singleSurfaceConversion.data.surfaceM2, 32);
+    assert.equal(singleSurfaceConversion.data.surfaceLineCount, 1);
+    assert.equal(singleSurfaceConversion.data.surfaceRequiresConfirmation, false);
+
     const androidProjects = await apiJson('GET', '/api/projects', undefined, androidToken);
     assert.equal(androidProjects.status, 200);
     const list = androidProjects.data as unknown as Array<Record<string, unknown>>;
     assert.ok(list.some((p) => p.id === convertedProjectId));
+    assert.ok(list.some((p) => p.id === singleSurfaceConversion.data.id));
   });
 
   it('computes profitability with frozen stock costs, separated expense statuses, and labor-excluded margin', async () => {
@@ -449,8 +478,16 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     const kpisLate = decLate.data.kpis as Record<string, number>;
     assert.equal(kpisLate.revenueMinor, 17850000); // only the 2026-12-18 invoice
     assert.equal(kpisLate.paymentsReceivedMinor, 5000000); // only the 2026-12-19 payment
-    assert.equal(kpisLate.expensesMinor, 4760000 + 3570000 + 2380000); // 3 expenses (4M+3M+2M HT + 19% TVA)
-    assert.equal(kpisLate.netProfitMinor, 17850000 - (4760000 + 3570000 + 2380000));
+    assert.equal(kpisLate.revenueHtMinor, 15000000);
+    assert.equal(kpisLate.expensesMinor, 4760000); // APPROVED expense only, TTC
+    assert.equal(kpisLate.confirmedExpensesHtMinor, 4000000);
+    assert.equal(kpisLate.pendingExpensesMinor, 3570000); // PENDING expense, TTC; excluded from confirmed costs
+    assert.equal(kpisLate.rejectedExpensesMinor, 2380000); // REJECTED expense, TTC; excluded from confirmed costs
+    assert.equal(kpisLate.billingBalanceAfterApprovedExpensesHtMinor, 11000000); // HT billing less approved HT expenses; excludes labor and stock-cost attribution
+
+    const decemberCashflow = (decLate.data.monthlyCashflow as Array<{ key: string; expensesMinor: number }>).find((row) => row.key === '2026-12');
+    assert.ok(decemberCashflow);
+    assert.equal(decemberCashflow.expensesMinor, 4760000, 'monthly chart must exclude PENDING and REJECTED expenses');
 
     const emptyPeriod = await apiJson('GET', '/api/dashboard?from=2025-01-01&to=2025-01-31', undefined, ownerToken);
     assert.equal(emptyPeriod.status, 200);
@@ -458,6 +495,10 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     assert.equal(kpisEmpty.revenueMinor, 0);
     assert.equal(kpisEmpty.paymentsReceivedMinor, 0);
     assert.equal(kpisEmpty.expensesMinor, 0);
-    assert.equal(kpisEmpty.netProfitMinor, 0);
+    assert.equal(kpisEmpty.revenueHtMinor, 0);
+    assert.equal(kpisEmpty.confirmedExpensesHtMinor, 0);
+    assert.equal(kpisEmpty.pendingExpensesMinor, 0);
+    assert.equal(kpisEmpty.rejectedExpensesMinor, 0);
+    assert.equal(kpisEmpty.billingBalanceAfterApprovedExpensesHtMinor, 0);
   });
 });

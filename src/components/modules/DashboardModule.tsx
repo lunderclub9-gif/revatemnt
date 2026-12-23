@@ -70,11 +70,15 @@ interface DashboardData {
     pendingApprovals: number;
     lowStockCount: number;
     revenueMinor: number;
+    revenueHtMinor: number;
     paymentsReceivedMinor?: number;
     unpaidInvoicesMinor: number;
     overdueInvoicesCount: number;
     expensesMinor: number;
-    netProfitMinor?: number;
+    confirmedExpensesHtMinor: number;
+    pendingExpensesMinor: number;
+    rejectedExpensesMinor: number;
+    billingBalanceAfterApprovedExpensesHtMinor: number;
     cashBalanceMinor: number;
   };
   alertsSummary?: {
@@ -393,8 +397,8 @@ export function DashboardModule({
                   label="Trésorerie disponible"
                   value={formatMoney(data.kpis.cashBalanceMinor, data.currency)}
                   Icon={Wallet}
-                  meta={`Résultat net : ${formatMoney(data.kpis.netProfitMinor ?? (data.kpis.revenueMinor - data.kpis.expensesMinor), data.currency)}`}
-                  tone={(data.kpis.netProfitMinor ?? (data.kpis.revenueMinor - data.kpis.expensesMinor)) < 0 ? 'danger' : 'accent'}
+                  meta={`Écart facturation HT − dépenses validées (hors main-d’œuvre et sorties de stock) : ${formatMoney(data.kpis.billingBalanceAfterApprovedExpensesHtMinor, data.currency)} · En attente TTC : ${formatMoney(data.kpis.pendingExpensesMinor, data.currency)} · Refusées TTC : ${formatMoney(data.kpis.rejectedExpensesMinor, data.currency)}`}
+                  tone={data.kpis.billingBalanceAfterApprovedExpensesHtMinor < 0 ? 'danger' : 'accent'}
                   onClick={() => onNavigate('finance')}
                 />
                 <MetricTile
@@ -425,7 +429,7 @@ export function DashboardModule({
                       Aperçu financier (6 mois)
                     </h3>
                     <p className="text-xs text-[var(--text-secondary)]">
-                      Revenus facturés vs dépenses TTC ({data.currency})
+                      Revenus facturés TTC vs dépenses validées TTC ({data.currency})
                     </p>
                   </div>
                   <Button size="sm" variant="ghost" onClick={() => onNavigate('reports')}>
