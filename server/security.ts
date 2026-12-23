@@ -273,7 +273,7 @@ export function createCorsMiddleware() {
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type,Authorization,X-CSRF-Token,X-Requested-With,Idempotency-Key'
+          'Content-Type,Authorization,X-CSRF-Token,X-Requested-With,Idempotency-Key,skip_zrok_interstitial'
         );
       }
     }
