@@ -208,7 +208,7 @@ jobs:
   publish-release:
     name: Publish one GitHub Release with both apps
     needs: [verify-version, build-windows, build-android]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -248,6 +248,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: "v${{ needs.verify-version.outputs.version }}"
+          target_commitish: main
           name: "REVÊTEMENT ERP v${{ needs.verify-version.outputs.version }}"
           body_path: "docs/releases/RELEASE_NOTES_v${{ needs.verify-version.outputs.version }}_FR.md"
           files: release-files/*
