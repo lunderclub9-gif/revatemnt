@@ -58,6 +58,7 @@ jobs:
   build-windows:
     name: Build Windows NSIS installer
     needs: [verify-version]
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -97,6 +98,7 @@ jobs:
   build-android:
     name: Build signed Android release APK
     needs: [verify-version]
+    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -159,6 +161,17 @@ jobs:
           set -euo pipefail
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
           test -s android/release.keystore
+      - name: Verify Android PKCS12 password and alias
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if ! keytool -list -keystore android/release.keystore -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null; then
+            echo "::error::ANDROID_KEYSTORE_PASSWORD does not unlock the uploaded keystore, or ANDROID_KEY_ALIAS is incorrect."
+            exit 1
+          fi
+          echo "Android keystore password and alias verified."
       - name: Build and verify signed release APK
         working-directory: android
         env:
