@@ -118,6 +118,18 @@ jobs:
       - run: npm run lint
       - run: npm test
       - run: npm run build
+      - name: Upload production server update bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: revetement-server-update
+          path: |
+            dist/
+            package.json
+            package-lock.json
+            deploy/windows/start-server.ps1
+            docs/releases/SERVER_UPDATE_v1.2.3_FR.md
+          if-no-files-found: error
+          retention-days: 7
       - name: Build Tauri NSIS installer
         uses: tauri-apps/tauri-action@v0
         env:
@@ -363,7 +375,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    name: Publish one GitHub Release with both apps
+    name: Publish one GitHub Release with Windows, Android and server update
     needs: [verify-version, build-windows, build-android]
     if: needs.verify-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
@@ -381,6 +393,7 @@ jobs:
           mkdir -p release-files
           WINDOWS_EXE="$(find artifacts -type f -name '*.exe' -print -quit)"
           ANDROID_APK="$(find artifacts -type f -name 'revetement-companion-release.apk' -print -quit)"
+          SERVER_BUNDLE_DIR="artifacts/revetement-server-update"
 
           if [ -z "${WINDOWS_EXE:-}" ] || [ ! -s "$WINDOWS_EXE" ]; then
             echo "::error::Missing Windows installer."
@@ -394,13 +407,24 @@ jobs:
             echo "::error::Refusing to publish a debug APK."
             exit 1
           fi
+          if [ ! -s "$SERVER_BUNDLE_DIR/dist/server.mjs" ] || [ ! -s "$SERVER_BUNDLE_DIR/dist/index.html" ]; then
+            echo "::error::Missing production server bundle or frontend entry point."
+            exit 1
+          fi
+          if [ ! -s "$SERVER_BUNDLE_DIR/docs/releases/SERVER_UPDATE_v${VERSION}_FR.md" ]; then
+            echo "::error::Missing server update instructions for v${VERSION}."
+            exit 1
+          fi
+          command -v zip >/dev/null 2>&1 || { echo "::error::zip utility is unavailable."; exit 1; }
 
           cp "$WINDOWS_EXE" "release-files/Revetement-Setup-$VERSION.exe"
           cp "$ANDROID_APK" "release-files/Revetement-Android-$VERSION.apk"
           cp "docs/releases/INSTALLATION_v${VERSION}_FR.md" "release-files/INSTALLATION_FR.md"
+          cp "$SERVER_BUNDLE_DIR/docs/releases/SERVER_UPDATE_v${VERSION}_FR.md" "release-files/SERVER_UPDATE_FR.md"
+          (cd artifacts && zip -qr "../release-files/Revetement-Server-$VERSION.zip" revetement-server-update)
 
           cd release-files
-          sha256sum "Revetement-Setup-$VERSION.exe" "Revetement-Android-$VERSION.apk" INSTALLATION_FR.md > SHA256SUMS.txt
+          sha256sum "Revetement-Setup-$VERSION.exe" "Revetement-Android-$VERSION.apk" "Revetement-Server-$VERSION.zip" INSTALLATION_FR.md SERVER_UPDATE_FR.md > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Create GitHub Release
