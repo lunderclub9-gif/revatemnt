@@ -42,26 +42,26 @@
 
 .dark {
   /* Dark theme tokens — Deep Burgundy / Dark Wine + Charcoal / Near-Black */
-  --bg-canvas: #0A080A;
-  --bg-nav: #120E12;
-  --bg-nav-glass: rgba(18, 14, 18, 0.88);
-  --bg-panel: #191318;
-  --bg-panel-elevated: #241B22;
-  --bg-input: #0F0B0E;
-  --border-subtle: rgba(245, 236, 239, 0.08);
-  --border-strong: rgba(245, 236, 239, 0.16);
-  --shadow-card: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px -14px rgba(0, 0, 0, 0.55);
-  --shadow-hover: 0 12px 28px -14px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(186, 56, 84, 0.35);
+  --bg-canvas: #08070B;
+  --bg-nav: rgba(17, 13, 20, 0.88);
+  --bg-nav-glass: rgba(15, 11, 19, 0.76);
+  --bg-panel: rgba(28, 19, 30, 0.72);
+  --bg-panel-elevated: rgba(48, 27, 43, 0.78);
+  --bg-input: rgba(12, 9, 15, 0.82);
+  --border-subtle: rgba(230, 190, 211, 0.11);
+  --border-strong: rgba(230, 190, 211, 0.22);
+  --shadow-card: 0 1px 0 rgba(255,255,255,.045) inset, 0 14px 38px -22px rgba(0,0,0,.88), 0 0 24px -18px rgba(190,45,112,.42);
+  --shadow-hover: 0 18px 42px -20px rgba(0,0,0,.92), 0 0 0 1px rgba(215,75,139,.38), 0 0 30px -14px rgba(178,42,112,.35);
   --text-primary: #F5EFF1;
   --text-secondary: #B7A6AC;
   --text-muted: #8E7B82;
-  --accent: #8F1D35;
-  --accent-hover: #A82541;
-  --accent-soft: rgba(143, 29, 53, 0.22);
-  --accent-text: #EB96A9;
+  --accent: #A51E50;
+  --accent-hover: #C02A65;
+  --accent-soft: rgba(165, 30, 80, 0.22);
+  --accent-text: #F09ABD;
   --accent-on: #FBF7F8;
   --chart-secondary: #8A767E;
-  --chart-tertiary: #C9A97E;
+  --chart-tertiary: #D2B17C;
   --success: #35B073;
   --success-soft: rgba(53, 176, 115, 0.15);
   --warning: #E09A34;
@@ -120,6 +120,41 @@
 }
 ::-webkit-scrollbar-thumb:hover {
   background: rgba(163, 144, 151, 0.44);
+}
+
+
+/* Futuristic Glass desktop visual language */
+.dark body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 12% 8%, rgba(150, 28, 78, .19), transparent 34%),
+    radial-gradient(ellipse at 88% 18%, rgba(92, 37, 112, .16), transparent 32%),
+    radial-gradient(ellipse at 50% 100%, rgba(116, 28, 58, .10), transparent 42%);
+}
+.dark .surface-card {
+  background: linear-gradient(145deg, rgba(42, 29, 43, .78), rgba(19, 14, 22, .76)) !important;
+  border-color: rgba(226, 174, 204, .12) !important;
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+.dark .surface-card-interactive:hover {
+  border-color: rgba(224, 104, 158, .38) !important;
+}
+.dark aside {
+  background: linear-gradient(180deg, rgba(22, 15, 25, .94), rgba(12, 10, 16, .92)) !important;
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+}
+.dark header, .dark footer {
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+}
+.dark main {
+  background: radial-gradient(ellipse at 85% 0%, rgba(145, 35, 91, .07), transparent 38%);
 }
 
 /* Smooth panel depth utility */
