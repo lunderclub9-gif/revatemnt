@@ -397,7 +397,7 @@ export function DashboardModule({
                   label="Trésorerie disponible"
                   value={formatMoney(data.kpis.cashBalanceMinor, data.currency)}
                   Icon={Wallet}
-                  meta={`Solde HT après dépenses validées (hors main-d’œuvre) : ${formatMoney(data.kpis.billingBalanceAfterApprovedExpensesHtMinor, data.currency)} · En attente TTC : ${formatMoney(data.kpis.pendingExpensesMinor, data.currency)}`}
+                  meta={`Écart facturation HT − dépenses validées (hors main-d’œuvre et sorties de stock) : ${formatMoney(data.kpis.billingBalanceAfterApprovedExpensesHtMinor, data.currency)} · En attente TTC : ${formatMoney(data.kpis.pendingExpensesMinor, data.currency)} · Refusées TTC : ${formatMoney(data.kpis.rejectedExpensesMinor, data.currency)}`}
                   tone={data.kpis.billingBalanceAfterApprovedExpensesHtMinor < 0 ? 'danger' : 'accent'}
                   onClick={() => onNavigate('finance')}
                 />
