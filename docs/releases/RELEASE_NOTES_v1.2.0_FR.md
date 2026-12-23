@@ -64,9 +64,10 @@ Cette version rassemble en une seule publication :
 - `npm test` : **43 tests réussis, 0 échec, 0 ignoré** (serveur, sécurité, finance, RBAC, synchronisation, sauvegardes, installation propre, Excel).
 - `npm run build` : réussi (interface web + `dist/server.mjs`).
 - `npm audit --omit=dev` : 0 vulnérabilité de production ; 4 alertes modérées limitées aux dépendances de développement.
-- **Android** : tests unitaires JVM réussis ; APK release signé et vérifié avec `apksigner` et `aapt2` (paquet `dz.revetement.companion`, versionCode 120, versionName 1.2.0, non débuggable).
+- **Android** : **2 tests unitaires JVM réussis, 0 échec, 0 ignoré** (`SyncQueueTest` : persistance de la file hors ligne, rejet des opérations stock/paiement hors ligne) ; APK release signé et vérifié avec `apksigner` et `aapt2` (paquet `dz.revetement.companion`, versionCode 120, versionName 1.2.0, non débuggable).
 - **Windows** : installateur NSIS compilé et contrôlé (taille, nom, empreinte SHA-256) ; installation, lancement, réinstallation et désinstallation vérifiés sur un poste Windows 11 x64.
-- **Compatibilité** : contrats d'API serveur/client vérifiés par les tests automatisés et par revue de code (authentification, session expirée, notifications, file hors ligne, idempotence).
+- **Binaires** : analyse de l'installateur, de l'exécutable installé et de l'APK — aucun secret, jeton zrok, mot de passe ni clé privée embarqué.
+- **Compatibilité** : contrats d'API serveur/client vérifiés par les tests automatisés et par revue de code (authentification, session expirée, notifications, file hors ligne, idempotence) ; serveur de production existant (`https://revetement-dz.shares.zrok.io`) vérifié sans modification.
 
 ---
 
@@ -76,6 +77,7 @@ Cette version rassemble en une seule publication :
 - **Tests sur appareil Android physique non exécutés** dans l'environnement de préparation (aucun téléphone ni émulateur disponible) : l'installation réelle, la connexion, l'affichage des notifications système, le mode hors ligne et la mise à jour par-dessus une version antérieure sont à confirmer sur un appareil de l'entreprise.
 - **Publication de test non effectuée** : aucun test d'installation via Google Play n'est fourni ; l'APK est destiné à une installation manuelle (sideload).
 - **Installateur Windows non signé Authenticode** : SmartScreen peut afficher un avertissement lors du premier lancement ; vérifiez l'empreinte SHA-256 avant d'exécuter le fichier.
+- La désinstallation Windows supprime l'application, le raccourci et l'entrée « Applications installées » ; une clé de registre mineure (`HKCU\Software\revetement`) peut subsister.
 - Le compagnon Android couvre un périmètre léger (connexion, tâches, notes terrain hors ligne, alertes non lues, rappels) ; l'ERP web complet reste accessible depuis le navigateur mobile/PWA.
 
 ---
