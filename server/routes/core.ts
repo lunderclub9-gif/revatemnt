@@ -142,10 +142,14 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   ).cnt;
 
   let revenueMinor = 0;
+  let revenueHtMinor = 0;
   let unpaidInvoicesMinor = 0;
   let paymentsReceivedMinor = 0;
   let overdueInvoicesCount = 0;
   let expensesMinor = 0;
+  let confirmedExpensesHtMinor = 0;
+  let pendingExpensesMinor = 0;
+  let rejectedExpensesMinor = 0;
   let cashBalanceMinor = 0;
   let unpaidInvoices: unknown[] = [];
 
@@ -162,10 +166,11 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
     }
     const invSummary = db
       .prepare(
-        `SELECT COALESCE(SUM(total_ttc_minor), 0) AS rev, COALESCE(SUM(paid_minor), 0) AS paid, COALESCE(SUM(total_ttc_minor - paid_minor), 0) AS unpaid FROM invoices WHERE ${invClauses.join(' AND ')}`
+        `SELECT COALESCE(SUM(total_ttc_minor), 0) AS rev, COALESCE(SUM(total_ht_minor), 0) AS rev_ht, COALESCE(SUM(paid_minor), 0) AS paid, COALESCE(SUM(total_ttc_minor - paid_minor), 0) AS unpaid FROM invoices WHERE ${invClauses.join(' AND ')}`
       )
-      .get(...invParams) as { rev: number; paid: number; unpaid: number };
+      .get(...invParams) as { rev: number; rev_ht: number; paid: number; unpaid: number };
     revenueMinor = Number(invSummary.rev);
+    revenueHtMinor = Number(invSummary.rev_ht);
     unpaidInvoicesMinor = Number(invSummary.unpaid);
 
     if (fromDate || toDate) {
@@ -204,13 +209,25 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
       expClauses.push('expense_date <= ?');
       expParams.push(toDate);
     }
-    expensesMinor = Number(
-      (
-        db
-          .prepare(`SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses${expClauses.length ? ` WHERE ${expClauses.join(' AND ')}` : ''}`)
-          .get(...expParams) as { s: number }
-      ).s
-    );
+    const expenseSummary = db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN status IN ('APPROVED','PAID') THEN amount_ttc_minor ELSE 0 END), 0) AS confirmed_ttc,
+           COALESCE(SUM(CASE WHEN status IN ('APPROVED','PAID') THEN amount_ht_minor ELSE 0 END), 0) AS confirmed_ht,
+           COALESCE(SUM(CASE WHEN status = 'PENDING' THEN amount_ttc_minor ELSE 0 END), 0) AS pending_ttc,
+           COALESCE(SUM(CASE WHEN status = 'REJECTED' THEN amount_ttc_minor ELSE 0 END), 0) AS rejected_ttc
+         FROM expenses${expClauses.length ? ` WHERE ${expClauses.join(' AND ')}` : ''}`
+      )
+      .get(...expParams) as {
+        confirmed_ttc: number;
+        confirmed_ht: number;
+        pending_ttc: number;
+        rejected_ttc: number;
+      };
+    expensesMinor = Number(expenseSummary.confirmed_ttc);
+    confirmedExpensesHtMinor = Number(expenseSummary.confirmed_ht);
+    pendingExpensesMinor = Number(expenseSummary.pending_ttc);
+    rejectedExpensesMinor = Number(expenseSummary.rejected_ttc);
     cashBalanceMinor = Number(
       (db.prepare('SELECT COALESCE(SUM(balance_minor), 0) AS s FROM bank_accounts').get() as { s: number }).s
     );
@@ -437,7 +454,7 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
       const exp = Number(
         (
           db
-            .prepare('SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses WHERE substr(expense_date, 1, 7) = ?')
+            .prepare("SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses WHERE status IN ('APPROVED','PAID') AND substr(expense_date, 1, 7) = ?")
             .get(key) as { s: number }
         ).s
       );
@@ -473,11 +490,15 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
       pendingApprovals: showFinance || role === 'SUPERVISOR' ? Number(pendingApprovals) : 0,
       lowStockCount: Number(lowStockCount),
       revenueMinor,
+      revenueHtMinor,
       paymentsReceivedMinor,
       unpaidInvoicesMinor,
       overdueInvoicesCount,
       expensesMinor,
-      netProfitMinor: revenueMinor - expensesMinor,
+      confirmedExpensesHtMinor,
+      pendingExpensesMinor,
+      rejectedExpensesMinor,
+      billingBalanceAfterApprovedExpensesHtMinor: revenueHtMinor - confirmedExpensesHtMinor,
       cashBalanceMinor,
     },
     alertsSummary: {
