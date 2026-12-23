@@ -1,51 +1,52 @@
-# REVÊTEMENT ERP v1.2.0 — Instructions d'installation (FR)
+# REVÊTEMENT ERP v1.2.0 — Guide d'installation (FR)
 
-Ce document décrit l'installation et la mise à jour des trois composants :
+## Avant de commencer
 
-1. le **serveur central** (Node.js + SQLite, données dans `C:\RevetementData`) ;
-2. le **lanceur de bureau Windows** (`REVÊTEMENT ERP_1.2.0_x64-setup.exe`) ;
-3. le **compagnon Android** (`revetement-companion-release.apk`).
+REVÊTEMENT est composé de trois éléments distincts :
 
-> **Important :** le fichier `.exe` Windows est un **client léger** (lanceur Tauri). Il ne déploie pas le serveur. Le serveur est installé séparément sur la machine serveur (Windows 11 / Intel N100 / 4 Go RAM recommandé) avec le script `deploy/windows/install-server.ps1`.
+1. **Serveur central** : Node.js + SQLite, installé sur le PC principal de l'entreprise. Les données sont conservées dans `C:\RevetementData`.
+2. **Client Windows** : le fichier `Revetement-Setup-1.2.0.exe`. Il ouvre l'ERP hébergé par le serveur ; il n'installe pas le serveur.
+3. **Compagnon Android** : le fichier `Revetement-Android-1.2.0.apk`. Il se connecte au même serveur.
 
----
+Le serveur de l'installation actuelle est accessible par :
+`https://revetement-dz.shares.zrok.io`
 
-## 1. Vérifier les fichiers téléchargés
+Le PC principal doit rester allumé, connecté à Internet, et le serveur ainsi que le partage zrok doivent être actifs pour permettre les connexions distantes.
 
-Téléchargez depuis la page de la version `v1.2.0` :
+## 1. Vérifier les téléchargements
 
-- `REVÊTEMENT ERP_1.2.0_x64-setup.exe`
-- `revetement-companion-release.apk`
+Téléchargez les fichiers depuis les assets de la release :
+
+- `Revetement-Setup-1.2.0.exe`
+- `Revetement-Android-1.2.0.apk`
 - `INSTALLATION_FR.md`
 - `SHA256SUMS.txt`
 
-### Windows (PowerShell)
+Sur Windows, ouvrez PowerShell dans le dossier de téléchargement :
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -Path ".\REVÊTEMENT ERP_1.2.0_x64-setup.exe"
-Get-FileHash -Algorithm SHA256 -Path ".\revetement-companion-release.apk"
+Get-FileHash -Algorithm SHA256 .\Revetement-Setup-1.2.0.exe
+Get-FileHash -Algorithm SHA256 .\Revetement-Android-1.2.0.apk
 Get-Content .\SHA256SUMS.txt
 ```
 
-Chaque empreinte calculée doit correspondre exactement à la ligne du fichier correspondant dans `SHA256SUMS.txt`.
+Comparez chaque empreinte calculée à la ligne correspondante de `SHA256SUMS.txt`. N'installez pas un fichier dont l'empreinte ne correspond pas.
 
-### Linux / macOS / Git Bash
+Sous Linux, macOS ou Git Bash :
 
 ```bash
 sha256sum -c SHA256SUMS.txt
 ```
 
-### Vérification de la signature Android (optionnel, avec Android SDK)
+Vérification optionnelle de la signature Android (avec Android SDK) :
 
 ```bash
-apksigner verify --verbose --print-certs revetement-companion-release.apk
+apksigner verify --verbose --print-certs Revetement-Android-1.2.0.apk
 ```
 
 L'empreinte SHA-256 du certificat doit être :
 
-`BC:CD:F6:6B:AA:60:31:1B:D3:9B:80:04:C4:EF:6E:F3:51:05:B9:B6:46:F5:3A:E1:F7:10:B1:0E:B6:6B:5B:B2`
-
----
+`3B:42:9A:0A:A7:BE:37:D6:A6:C3:90:C2:02:5C:BE:60:C8:DD:C6:AD:5D:57:0B:99:EC:7A:5E:7F:76:23:6D:9C`
 
 ## 2. Serveur central (si non déjà installé)
 
@@ -53,7 +54,7 @@ L'empreinte SHA-256 du certificat doit être :
 
 - Windows 11 64 bits (ou Linux avec Node.js 22+).
 - **Node.js 22 LTS** installé (`node -v` doit afficher `v22.x` ou plus récent).
-- Sources du dépôt `revatemnt` présentes sur la machine serveur (la version `v1.2.0` ou ultérieure).
+- Sources du dépôt `revatemnt` présentes sur la machine serveur (version `v1.2.0` ou ultérieure).
 - Sauvegarde préalable de `C:\RevetementData` avant toute mise à jour.
 
 ### Installation / mise à jour
@@ -69,7 +70,7 @@ Remplacez `-AllowedOrigins` par l'adresse HTTPS publique réellement utilisée (
 
 Le script :
 
-1. installe les dépendances avec npm 10.9.9 et compile l'application (`dist/server.mjs` + interface web) ;
+1. installe les dépendances et compile l'application (`dist/server.mjs` + interface web) ;
 2. crée `C:\RevetementData` (`backups`, `uploads`, `logs`) **sans supprimer les données existantes** ;
 3. **conserve** le fichier `.env` existant (et le secret de session) ; s'il est absent, il en génère un sans afficher les secrets ;
 4. n'ouvre **aucun** port public pour `TCP 3000` (écoute limitée à `127.0.0.1` en mode sécurisé) ;
@@ -87,65 +88,57 @@ La réponse doit contenir `"service":"revetement-erp"` et `"status":"ok"`.
 
 Pour une nouvelle machine, suivre également `docs/DEPLOYMENT_WINDOWS_FR.md` (pare-feu, HTTPS, sauvegardes).
 
----
+## 3. Installer le client Windows
 
-## 3. Lanceur de bureau Windows
-
-1. Vérifiez l'empreinte SHA-256 du fichier `.exe` (section 1).
-2. Double-cliquez sur `REVÊTEMENT ERP_1.2.0_x64-setup.exe`.
-   - L'installateur NSIS est en français et installe l'application **pour l'utilisateur courant** (aucun droit administrateur requis).
+1. Vérifiez l'empreinte SHA-256 de `Revetement-Setup-1.2.0.exe` (section 1).
+2. Double-cliquez sur `Revetement-Setup-1.2.0.exe`.
+   - L'installateur NSIS en français installe le client pour l'utilisateur Windows courant (aucun droit administrateur requis).
+   - Si WebView2 est absent, le bootstrapper de l'installateur peut devoir le télécharger depuis Internet.
    - Si SmartScreen affiche un avertissement (installateur non signé Authenticode), cliquez sur « Informations complémentaires » puis « Exécuter quand même » après avoir vérifié l'empreinte.
-   - WebView2 est installé automatiquement s'il est absent (un accès Internet peut être nécessaire pour le bootstrapper).
-3. Lancez **REVÊTEMENT ERP** depuis le menu Démarrer ou le raccourci créé.
-4. Sur l'écran de connexion du lanceur :
-   - saisissez l'adresse du serveur, par exemple `https://revetement-dz.shares.zrok.io` (ou `http://192.168.1.50:3000` en réseau local uniquement) ;
-   - cliquez sur **Tester** : le message « Connexion réussie » confirme que `/api/health` répond correctement ;
-   - laissez « Se reconnecter automatiquement » coché si souhaité, puis cliquez sur **Ouvrir l'ERP**.
-5. Connectez-vous avec votre compte REVÊTEMENT. La session est conservée par cookie sécurisé côté WebView.
+3. Ouvrez **REVÊTEMENT ERP** depuis le menu Démarrer.
+4. L'écran de connexion doit proposer l'adresse par défaut :
+   `https://revetement-dz.shares.zrok.io`
+5. Cliquez sur **Tester** : le message de connexion réussie confirme que `/api/health` répond correctement.
+6. Cliquez sur **Ouvrir l'ERP** puis connectez-vous avec votre compte REVÊTEMENT.
 
-### Mise à jour
+Vous pouvez remplacer l'adresse du serveur dans cet écran si le lien public change ou si vous utilisez un autre serveur HTTPS/LAN. En réseau local uniquement, une adresse HTTP locale peut être utilisée ; pour tout accès distant, utilisez HTTPS.
 
-Exécutez simplement le nouvel installateur `.exe` par-dessus la version précédente : les réglages locaux du lanceur (adresse du serveur) sont conservés et les données métier restent sur le serveur.
+### Mise à jour / désinstallation
 
-### Désinstallation
+Pour mettre à jour le client Windows, exécutez le nouvel installateur : les réglages locaux du lanceur (adresse du serveur) sont conservés et les données métier restent sur le serveur.
 
-Paramètres Windows → Applications → Applications installées → **REVÊTEMENT ERP** → Désinstaller. Cette opération ne touche ni au serveur, ni à `C:\RevetementData`, ni aux données du compte utilisateur.
+Pour le désinstaller, utilisez **Paramètres Windows → Applications → Applications installées → REVÊTEMENT ERP → Désinstaller**. La désinstallation du client supprime l'application, le raccourci et l'entrée « Applications installées » (une clé de registre mineure `HKCU\Software\revetement` peut subsister) ; elle ne supprime ni le serveur, ni les données dans `C:\RevetementData`, ni les données du compte utilisateur.
 
----
+## 4. Installer le compagnon Android
 
-## 4. Compagnon Android
+1. Vérifiez l'empreinte SHA-256 de `Revetement-Android-1.2.0.apk` (section 1).
+2. Transférez l'APK sur le téléphone ou la tablette (câble USB, partage de fichiers, etc.).
+3. Ouvrez le fichier APK.
+4. Si Android le demande, autorisez temporairement l'installation d'applications inconnues pour le navigateur ou le gestionnaire de fichiers utilisé.
+5. Installez **REVÊTEMENT Compagnon** (paquet `dz.revetement.companion`, version 1.2.0, `versionCode` 120).
+6. Au premier démarrage, l'adresse `https://revetement-dz.shares.zrok.io` doit être préremplie. Vérifiez-la puis appuyez sur **Vérifier et enregistrer**.
+   - En réseau local, seules les adresses `localhost`, `127.0.0.1` et `10.0.2.2` acceptent HTTP ; pour toute autre adresse, utilisez HTTPS.
+7. Connectez-vous avec votre compte ERP.
+8. Sur Android 13 ou ultérieur, autorisez les notifications pour recevoir les rappels du compagnon.
 
-1. Vérifiez l'empreinte SHA-256 de `revetement-companion-release.apk` (section 1).
-2. Copiez l'APK sur le téléphone ou la tablette (câble USB, partage de fichiers, etc.).
-3. Ouvrez le fichier APK ; si demandé, autorisez l'installation d'applications inconnues pour l'application de fichiers ou le navigateur utilisé.
-4. Installez **REVÊTEMENT Compagnon** (paquet `dz.revetement.companion`, version 1.2.0, versionCode 120).
-5. Ouvrez l'application :
-   - saisissez l'adresse du serveur, par exemple `https://revetement-dz.shares.zrok.io`, puis **Vérifier et enregistrer** ;
-     - en réseau local, seules les adresses `localhost`, `127.0.0.1` et `10.0.2.2` acceptent HTTP ; pour toute autre adresse, utilisez HTTPS ;
-   - connectez-vous avec votre compte ERP ;
-   - sur Android 13 et ultérieur, acceptez la demande d'autorisation des **notifications** afin de recevoir les rappels WorkManager (vérification des alertes non lues toutes les 30 minutes).
-6. Page d'accueil :
-   - **Enregistrer note** : la note est mise en file hors ligne puis envoyée dès que le serveur est joignable (idempotence garantie par clé unique) ;
-   - **Actualiser** : réessaie l'envoi des notes en attente puis recharge les tâches assignées et le nombre d'alertes non lues.
+Le compagnon Android offre les fonctions natives prévues pour les tâches, notes terrain avec file d'attente hors ligne et notifications/rappels. Les autres modules mobiles ERP restent accessibles par l'interface web/PWA du serveur, selon les permissions du compte.
 
-### Mise à jour
+### Mise à jour Android
 
-Installez le nouvel APK par-dessus l'ancien : il doit être signé avec la même clé de release (empreinte ci-dessus) pour être accepté. La file hors ligne et la session chiffrée sont conservées.
+Installez le nouvel APK par-dessus l'ancien. Android acceptera la mise à jour uniquement si elle est signée avec la même clé de signature que la version installée (empreinte SHA-256 du certificat ci-dessus). Ne désinstallez pas l'application précédente sauf si vous acceptez de perdre ses données locales (file hors ligne et session chiffrée).
 
----
+## 5. Dépannage
 
-## 5. Dépannage rapide
-
-| Symptôme | Vérification / action |
+| Problème | Vérification |
 |---|---|
-| « Serveur injoignable » sur Windows ou Android | Tester `https://<votre-domaine>/api/health` depuis un navigateur ou `curl.exe`. Vérifier le certificat TLS, le tunnel/reverse proxy et que le serveur local répond sur `http://127.0.0.1:3000/api/health`. |
-| Erreur de certificat HTTPS | Le certificat doit être publiquement reconnu et valide (pas d'auto-signé) pour l'accès distant. |
-| Session expirée | Se reconnecter ; sur Android, la session est effacée automatiquement après un HTTP 401. |
-| Notifications Android absentes | Autoriser les notifications dans Paramètres Android → Applications → REVÊTEMENT Compagnon → Notifications, puis actualiser l'application. |
-| Installation Android refusée par-dessus l'ancienne version | L'APK doit provenir de la même clé de signature ; désinstaller l'ancienne version de test uniquement si aucune donnée locale ne doit être conservée. |
-| Serveur ne redémarre pas après mise à jour | Consulter `C:\RevetementData\logs\server.log` (ou les journaux de la tâche planifiée) et restaurer la sauvegarde si nécessaire (`docs/BACKUP_RESTORE.md`). |
-
----
+| Serveur inaccessible | Vérifiez que le PC serveur est allumé, que son accès Internet fonctionne et que `/api/health` répond localement et publiquement. |
+| Le lien zrok ne fonctionne plus | Vérifiez que le partage zrok est actif. Si l'URL a changé, modifiez l'adresse dans le client Windows ou Android. |
+| Le client affiche un serveur différent | Vérifiez l'adresse enregistrée dans l'écran de connexion. |
+| Session expirée | Connectez-vous à nouveau avec votre compte. |
+| Notifications Android absentes | Vérifiez l'autorisation Notifications dans les paramètres Android de l'application, puis actualisez l'application. |
+| Installation Android refusée par-dessus l'ancienne version | L'APK doit provenir de la même clé de signature ; ne désinstallez l'ancienne version que si aucune donnée locale ne doit être conservée. |
+| APK refusé à l'installation | Vérifiez l'autorisation « Installer des applications inconnues » et l'empreinte SHA-256 du fichier. |
+| Serveur ne redémarre pas après mise à jour | Consultez `C:\RevetementData\logs\server.log` et restaurez la sauvegarde si nécessaire (`docs/BACKUP_RESTORE.md`). |
 
 ## 6. Fichiers de référence
 

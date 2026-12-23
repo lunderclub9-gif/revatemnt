@@ -27,6 +27,14 @@ sealed interface SessionCheckResult {
 class ApiClient(private val sessionStore: SessionStore) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
+        // zrok free public shares may show an interstitial to browser-like clients.
+        // This native API client explicitly identifies itself as a non-interactive client.
+        .addInterceptor { chain ->
+            val request = chain.request().newBuilder()
+                .header("skip_zrok_interstitial", "1")
+                .build()
+            chain.proceed(request)
+        }
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)

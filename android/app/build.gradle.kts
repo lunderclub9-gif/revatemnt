@@ -66,11 +66,12 @@ android {
     }
 }
 
-// Never let Gradle emit an unsigned "release" APK if signing env vars are absent.
+
+// Never let Gradle emit an unsigned release APK when signing credentials are absent.
 tasks.register("verifyReleaseSigning") {
     doLast {
-        val release = android.signingConfigs.findByName("release")
-        if (release == null) {
+        val releaseConfig = android.signingConfigs.findByName("release")
+        if (releaseConfig == null) {
             throw GradleException(
                 "Release signing is not configured. Set KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS and KEY_PASSWORD."
             )

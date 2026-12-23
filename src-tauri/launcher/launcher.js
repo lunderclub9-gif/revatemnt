@@ -123,7 +123,9 @@
 
   const savedUrl = localStorage.getItem(KEY_URL);
   const savedAuto = localStorage.getItem(KEY_AUTO) !== '0';
-  urlInput.value = savedUrl || 'https://';
+  // Pre-fill the current production endpoint; users can still edit it if the endpoint changes.
+  const DEFAULT_SERVER_URL = 'https://revetement-dz.shares.zrok.io';
+  urlInput.value = savedUrl || DEFAULT_SERVER_URL;
   autoBox.checked = savedAuto;
 
   // Auto-reconnect gracefully if configured
