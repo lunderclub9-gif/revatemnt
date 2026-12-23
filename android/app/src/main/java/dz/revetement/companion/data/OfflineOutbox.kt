@@ -1,5 +1,8 @@
 package dz.revetement.companion.data
 
+import android.content.Context
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -41,10 +44,22 @@ data class SendAttemptResult(
 )
 
 /**
- * Persistent idempotent offline queue matching the ERP server's Idempotency-Key contract.
- * Pass a storageFile on Android (context.filesDir) so queued records survive app restarts.
+ * Maps internal API paths to clear French business labels for the user interface.
+ */
+fun friendlyOutboxLabel(path: String): String = when {
+    path.startsWith("/api/notes") -> "Note terrain"
+    path.startsWith("/api/tasks") -> "Mise à jour de tâche"
+    path.startsWith("/api/calendar") -> "Événement planning"
+    else -> "Opération en attente"
+}
+
+/**
+ * Persistent, thread-safe, crash-safe idempotent offline queue matching the ERP server's
+ * Idempotency-Key contract. Writes atomically via a temporary file and rename.
  */
 class OfflineOutbox(private val storageFile: File? = null) {
+    private val stateLock = Any()
+    private val flushMutex = Mutex()
     private val queue = ArrayDeque<OutboxItem>()
 
     init {
@@ -52,39 +67,43 @@ class OfflineOutbox(private val storageFile: File? = null) {
     }
 
     val pendingCount: Int
-        get() = queue.size
+        get() = synchronized(stateLock) { queue.size }
 
     val failedCount: Int
-        get() = queue.count { it.status == OutboxItemStatus.FAILED }
+        get() = synchronized(stateLock) { queue.count { it.status == OutboxItemStatus.FAILED } }
 
     val conflictCount: Int
-        get() = queue.count { it.status == OutboxItemStatus.CONFLICT }
+        get() = synchronized(stateLock) { queue.count { it.status == OutboxItemStatus.CONFLICT } }
 
-    fun bannerState(isSyncing: Boolean = false): SyncBannerState = when {
-        isSyncing -> SyncBannerState.SYNCING
-        conflictCount > 0 -> SyncBannerState.CONFLICT
-        failedCount > 0 -> SyncBannerState.FAILED
-        pendingCount > 0 -> SyncBannerState.PENDING
-        else -> SyncBannerState.SYNCED
+    fun bannerState(isSyncing: Boolean = false): SyncBannerState = synchronized(stateLock) {
+        when {
+            isSyncing -> SyncBannerState.SYNCING
+            queue.any { it.status == OutboxItemStatus.CONFLICT } -> SyncBannerState.CONFLICT
+            queue.any { it.status == OutboxItemStatus.FAILED } -> SyncBannerState.FAILED
+            queue.isNotEmpty() -> SyncBannerState.PENDING
+            else -> SyncBannerState.SYNCED
+        }
     }
 
     fun enqueue(path: String, payloadJson: String): OutboxItem {
         // Server enforces online confirmation for approvals, payments, and stock moves.
         require(ALLOWED_OFFLINE_PATHS.any { path.startsWith(it) }) {
-            "Cette opération nécessite une confirmation serveur en ligne : $path"
+            "Cette opération nécessite une confirmation serveur en ligne."
         }
         val item = OutboxItem(path = path, payloadJson = payloadJson)
-        queue.addLast(item)
-        saveToDisk()
+        synchronized(stateLock) {
+            queue.addLast(item)
+            saveToDiskLocked()
+        }
         return item
     }
 
-    fun snapshot(): List<OutboxItem> = queue.toList()
+    fun snapshot(): List<OutboxItem> = synchronized(stateLock) { queue.toList() }
 
-    fun remove(id: String): Boolean {
+    fun remove(id: String): Boolean = synchronized(stateLock) {
         val removed = queue.removeAll { it.id == id }
-        if (removed) saveToDisk()
-        return removed
+        if (removed) saveToDiskLocked()
+        removed
     }
 
     /**
@@ -93,86 +112,125 @@ class OfflineOutbox(private val storageFile: File? = null) {
     suspend fun flush(sender: suspend (OutboxItem) -> Boolean): Int {
         return flushDetailed { item ->
             val ok = runCatching { sender(item) }.getOrDefault(false)
-            SendAttemptResult(ok = ok, error = if (ok) null else "Envoi différé (réseau ou serveur indisponible).")
+            SendAttemptResult(ok = ok, error = if (ok) null else "Envoi différé (réseau ou service indisponible).")
         }
     }
 
     /**
-     * Detailed flush recording explicit attempts, FAILED, and HTTP 409 CONFLICT states.
+     * Detailed mutex-protected flush recording explicit attempts, FAILED, and HTTP 409 CONFLICT states.
      */
-    suspend fun flushDetailed(sender: suspend (OutboxItem) -> SendAttemptResult): Int {
+    suspend fun flushDetailed(sender: suspend (OutboxItem) -> SendAttemptResult): Int = flushMutex.withLock {
         var synced = 0
-        val currentIds = queue.map { it.id }
+        val currentIds = synchronized(stateLock) { queue.map { it.id } }
         for (itemId in currentIds) {
-            val idx = queue.indexOfFirst { it.id == itemId }
-            if (idx < 0) continue
-            val current = queue[idx]
-            queue[idx] = current.copy(status = OutboxItemStatus.SYNCING, attempts = current.attempts + 1)
-            val result = runCatching { sender(queue[idx]) }
-                .getOrElse { SendAttemptResult(ok = false, error = it.message ?: "Erreur réseau") }
-            if (result.ok) {
-                queue.removeAt(idx)
-                saveToDisk()
-                synced += 1
-            } else {
-                queue[idx] = queue[idx].copy(
-                    status = if (result.conflict) OutboxItemStatus.CONFLICT else OutboxItemStatus.FAILED,
-                    lastError = result.error ?: "Échec de synchronisation."
-                )
-                saveToDisk()
-                // Stop draining sequentially after a transport failure to preserve causal order.
-                if (!result.conflict) break
+            val activeItem = synchronized(stateLock) {
+                val idx = queue.indexOfFirst { it.id == itemId }
+                if (idx < 0) null
+                else {
+                    val updated = queue[idx].copy(
+                        status = OutboxItemStatus.SYNCING,
+                        attempts = queue[idx].attempts + 1
+                    )
+                    queue[idx] = updated
+                    saveToDiskLocked()
+                    updated
+                }
+            } ?: continue
+
+            val result = runCatching { sender(activeItem) }
+                .getOrElse { SendAttemptResult(ok = false, error = "Service momentanément indisponible.") }
+
+            var shouldBreak = false
+            synchronized(stateLock) {
+                val idx = queue.indexOfFirst { it.id == itemId }
+                if (idx >= 0) {
+                    if (result.ok) {
+                        queue.removeAt(idx)
+                        synced += 1
+                    } else {
+                        queue[idx] = queue[idx].copy(
+                            status = if (result.conflict) OutboxItemStatus.CONFLICT else OutboxItemStatus.FAILED,
+                            lastError = result.error ?: "Échec de synchronisation."
+                        )
+                        // Stop draining sequentially after a transport failure to preserve causal order.
+                        if (!result.conflict) shouldBreak = true
+                    }
+                    saveToDiskLocked()
+                }
             }
+            if (shouldBreak) break
         }
-        return synced
+        synced
     }
 
-    suspend fun retrySingle(id: String, sender: suspend (OutboxItem) -> SendAttemptResult): SendAttemptResult {
-        val idx = queue.indexOfFirst { it.id == id }
-        if (idx < 0) return SendAttemptResult(ok = false, error = "Élément introuvable dans la file.")
-        val current = queue[idx]
-        queue[idx] = current.copy(status = OutboxItemStatus.SYNCING, attempts = current.attempts + 1)
-        val result = runCatching { sender(queue[idx]) }
-            .getOrElse { SendAttemptResult(ok = false, error = it.message ?: "Erreur réseau") }
-        if (result.ok) {
-            queue.removeAt(idx)
-        } else {
-            queue[idx] = queue[idx].copy(
-                status = if (result.conflict) OutboxItemStatus.CONFLICT else OutboxItemStatus.FAILED,
-                lastError = result.error ?: "Échec de synchronisation."
-            )
+    suspend fun retrySingle(id: String, sender: suspend (OutboxItem) -> SendAttemptResult): SendAttemptResult =
+        flushMutex.withLock {
+            val activeItem = synchronized(stateLock) {
+                val idx = queue.indexOfFirst { it.id == id }
+                if (idx < 0) null
+                else {
+                    val updated = queue[idx].copy(
+                        status = OutboxItemStatus.SYNCING,
+                        attempts = queue[idx].attempts + 1
+                    )
+                    queue[idx] = updated
+                    saveToDiskLocked()
+                    updated
+                }
+            } ?: return@withLock SendAttemptResult(ok = false, error = "Élément introuvable dans la file.")
+
+            val result = runCatching { sender(activeItem) }
+                .getOrElse { SendAttemptResult(ok = false, error = "Service momentanément indisponible.") }
+
+            synchronized(stateLock) {
+                val idx = queue.indexOfFirst { it.id == id }
+                if (idx >= 0) {
+                    if (result.ok) {
+                        queue.removeAt(idx)
+                    } else {
+                        queue[idx] = queue[idx].copy(
+                            status = if (result.conflict) OutboxItemStatus.CONFLICT else OutboxItemStatus.FAILED,
+                            lastError = result.error ?: "Échec de synchronisation."
+                        )
+                    }
+                    saveToDiskLocked()
+                }
+            }
+            result
         }
-        saveToDisk()
-        return result
-    }
 
     private fun loadFromDisk() {
         val file = storageFile ?: return
         if (!file.exists()) return
-        runCatching {
-            val arr = JSONArray(file.readText())
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val statusName = obj.optString("status", OutboxItemStatus.PENDING.name)
-                val parsedStatus = runCatching { OutboxItemStatus.valueOf(statusName) }
-                    .getOrDefault(OutboxItemStatus.PENDING)
-                queue.addLast(
-                    OutboxItem(
-                        id = obj.getString("id"),
-                        path = obj.getString("path"),
-                        payloadJson = obj.getString("payloadJson"),
-                        idempotencyKey = obj.getString("idempotencyKey"),
-                        createdAtEpochMs = obj.optLong("createdAtEpochMs", System.currentTimeMillis()),
-                        status = if (parsedStatus == OutboxItemStatus.SYNCING) OutboxItemStatus.PENDING else parsedStatus,
-                        attempts = obj.optInt("attempts", 0),
-                        lastError = obj.optString("lastError").ifBlank { null }
+        synchronized(stateLock) {
+            runCatching {
+                val raw = file.readText()
+                if (raw.isBlank()) return
+                val arr = JSONArray(raw)
+                queue.clear()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val statusName = obj.optString("status", OutboxItemStatus.PENDING.name)
+                    val parsedStatus = runCatching { OutboxItemStatus.valueOf(statusName) }
+                        .getOrDefault(OutboxItemStatus.PENDING)
+                    queue.addLast(
+                        OutboxItem(
+                            id = obj.getString("id"),
+                            path = obj.getString("path"),
+                            payloadJson = obj.getString("payloadJson"),
+                            idempotencyKey = obj.getString("idempotencyKey"),
+                            createdAtEpochMs = obj.optLong("createdAtEpochMs", System.currentTimeMillis()),
+                            status = if (parsedStatus == OutboxItemStatus.SYNCING) OutboxItemStatus.PENDING else parsedStatus,
+                            attempts = obj.optInt("attempts", 0),
+                            lastError = obj.optString("lastError").ifBlank { null }
+                        )
                     )
-                )
+                }
             }
         }
     }
 
-    private fun saveToDisk() {
+    private fun saveToDiskLocked() {
         val file = storageFile ?: return
         runCatching {
             val arr = JSONArray()
@@ -190,12 +248,30 @@ class OfflineOutbox(private val storageFile: File? = null) {
                 }
                 arr.put(obj)
             }
-            file.parentFile?.mkdirs()
-            file.writeText(arr.toString())
+            val parent = file.parentFile
+            if (parent != null && !parent.exists()) {
+                parent.mkdirs()
+            }
+            val tmpFile = File(parent ?: File("."), "${file.name}.tmp")
+            tmpFile.writeText(arr.toString())
+            if (!tmpFile.renameTo(file)) {
+                tmpFile.copyTo(file, overwrite = true)
+                tmpFile.delete()
+            }
         }
     }
 
     companion object {
         val ALLOWED_OFFLINE_PATHS = setOf("/api/notes", "/api/tasks", "/api/calendar")
+
+        @Volatile
+        private var sharedInstance: OfflineOutbox? = null
+
+        fun shared(context: Context): OfflineOutbox {
+            return sharedInstance ?: synchronized(this) {
+                sharedInstance ?: OfflineOutbox(File(context.applicationContext.filesDir, "outbox_queue.json"))
+                    .also { sharedInstance = it }
+            }
+        }
     }
 }

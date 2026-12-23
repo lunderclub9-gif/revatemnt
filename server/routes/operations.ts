@@ -209,7 +209,8 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création pièce.' });
+    console.error('[REVÊTEMENT] Erreur création pièce:', err instanceof Error ? err.message : err);
+    res.status(400).json({ error: 'Impossible de créer la pièce comptable. Vérifiez les données saisies.' });
     return;
   }
 
@@ -266,7 +267,8 @@ operationsRouter.post('/finance/payments', requirePermission('finance', 'create'
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur paiement.' });
+    console.error('[REVÊTEMENT] Erreur paiement:', err instanceof Error ? err.message : err);
+    res.status(400).json({ error: 'Impossible d’enregistrer le paiement. Vérifiez le compte et les montants.' });
     return;
   }
 
@@ -478,7 +480,8 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur mouvement stock.' });
+    console.error('[REVÊTEMENT] Erreur mouvement stock:', err instanceof Error ? err.message : err);
+    res.status(400).json({ error: 'Impossible d’enregistrer le mouvement de stock.' });
     return;
   }
 
@@ -499,22 +502,60 @@ operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('s
     res.status(409).json({ error: 'Ce bon de commande est déjà réceptionné.' });
     return;
   }
-  const items = JSON.parse(String(po.items_json || '[]')) as Array<{ productId: string; quantity: number }>;
+  let rawItems: unknown;
+  try {
+    rawItems = JSON.parse(String(po.items_json || '[]'));
+  } catch {
+    res.status(400).json({ error: 'Les lignes du bon de commande sont invalides ou corrompues.' });
+    return;
+  }
+  const itemsSchema = z.array(
+    z.object({
+      productId: z.string().trim().min(1, 'Article invalide dans le bon de commande.'),
+      quantity: z.number().finite().positive('Chaque quantité réceptionnée doit être strictement positive.'),
+    })
+  ).min(1, 'Le bon de commande ne contient aucun article à réceptionner.');
+  const parsedItems = itemsSchema.safeParse(rawItems);
+  if (!parsedItems.success) {
+    res.status(400).json({ error: parsedItems.error.issues[0]?.message || 'Lignes du bon de commande invalides.' });
+    return;
+  }
+
+  // Merge duplicate product lines so each stock product receives one deterministic increment.
+  const merged = new Map<string, number>();
+  for (const item of parsedItems.data) {
+    merged.set(item.productId, (merged.get(item.productId) || 0) + item.quantity);
+  }
+
   const now = new Date().toISOString();
   db.exec('BEGIN IMMEDIATE;');
   try {
-    db.prepare("UPDATE purchase_orders SET status = 'RECEIVED' WHERE id = ?").run(id);
-    for (const item of items) {
-      db.prepare('UPDATE stock_products SET available_qty = available_qty + ? WHERE id = ?').run(item.quantity, item.productId);
+    for (const [productId] of merged) {
+      const prod = db.prepare('SELECT id FROM stock_products WHERE id = ?').get(productId);
+      if (!prod) {
+        db.exec('ROLLBACK;');
+        res.status(400).json({ error: 'Un article référencé par ce bon de commande est introuvable dans le stock.' });
+        return;
+      }
+    }
+    const updatePo = db.prepare("UPDATE purchase_orders SET status = 'RECEIVED' WHERE id = ? AND status != 'RECEIVED'").run(id);
+    if (Number(updatePo.changes) === 0) {
+      db.exec('ROLLBACK;');
+      res.status(409).json({ error: 'Ce bon de commande est déjà réceptionné.' });
+      return;
+    }
+    for (const [productId, quantity] of merged) {
+      db.prepare('UPDATE stock_products SET available_qty = available_qty + ? WHERE id = ?').run(quantity, productId);
       db.prepare(
         `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, created_by, created_at)
          VALUES (?, ?, 'IN', ?, ?, ?, ?, ?)`
-      ).run(`mv-${crypto.randomUUID().slice(0, 8)}`, item.productId, item.quantity, po.project_id ? String(po.project_id) : null, `Réception ${String(po.number)}`, req.auth!.user.fullName, now);
+      ).run(`mv-${crypto.randomUUID().slice(0, 8)}`, productId, quantity, po.project_id ? String(po.project_id) : null, `Réception ${String(po.number)}`, req.auth!.user.fullName, now);
     }
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur réception.' });
+    console.error('[REVÊTEMENT] Erreur réception bon de commande:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible de réceptionner ce bon de commande pour le moment.' });
     return;
   }
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_RECEIVED', 'stock', id, `Réception du bon de commande ${String(po.number)}.`);

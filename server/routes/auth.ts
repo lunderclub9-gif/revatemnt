@@ -93,7 +93,8 @@ authRouter.post('/setup', authStrictLimiter, (req, res) => {
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur d’activation.' });
+    console.error('[REVÊTEMENT] Erreur activation Propriétaire:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible d’activer le compte Propriétaire pour le moment.' });
     return;
   }
 
@@ -135,6 +136,8 @@ authRouter.post('/login', authStrictLimiter, (req, res) => {
   // Constant-style generic error to prevent account enumeration (Spec 6.3)
   const genericErr = 'E-mail ou mot de passe incorrect.';
   if (!row || Number(row.is_active) !== 1) {
+    // Equalize password-hash timing when the account does not exist or is inactive.
+    verifyPassword(parsed.data.password, '00000000000000000000000000000000', '0'.repeat(128));
     res.status(401).json({ error: genericErr });
     return;
   }
@@ -205,6 +208,10 @@ authRouter.post('/change-password', requireAuth, (req, res) => {
     res.status(401).json({ error: 'Le mot de passe actuel est incorrect.' });
     return;
   }
+  if (parsed.data.newPassword === parsed.data.currentPassword) {
+    res.status(400).json({ error: 'Le nouveau mot de passe doit être différent du mot de passe actuel.' });
+    return;
+  }
 
   const { salt, hash } = hashPassword(parsed.data.newPassword);
   db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, req.auth!.user.id);
@@ -219,16 +226,16 @@ authRouter.post('/change-password', requireAuth, (req, res) => {
 });
 
 authRouter.post('/recover', recoverLimiter, (req, res) => {
-  // Never reveal whether an account exists (Spec 6.3)
+  // Never reveal whether an account exists and never falsely claim an email was sent.
   const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   if (!email) {
     res.status(400).json({ error: 'Veuillez renseigner une adresse e-mail.' });
     return;
   }
-  logAudit('Anonyme', 'PUBLIC', 'RECOVERY_REQUEST', 'auth', 'recover', 'Demande de récupération de compte enregistrée.');
+  logAudit('Anonyme', 'PUBLIC', 'RECOVERY_REQUEST', 'auth', 'recover', 'Consultation de la procédure de récupération de mot de passe.');
   res.json({
     message:
-      'Si cette adresse correspond à un compte actif, votre administrateur recevra une demande de réinitialisation sécurisée.',
+      'Aucun e-mail automatique n’est envoyé. Contactez directement l’administrateur de votre entreprise afin qu’il réinitialise votre mot de passe depuis l’espace Administration.',
   });
 });
 

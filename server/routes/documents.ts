@@ -5,7 +5,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { getDb, logAudit, UPLOAD_DIR } from '../db';
 import { requireAuth, requirePermission } from '../auth';
-import { canAccessRestrictedHrDocs } from '../../src/domain/rbac';
+import { canAccessDocumentLevel } from '../../src/domain/rbac';
 import { runMonitoringChecks } from '../monitor';
 import { sanitizeFileName, validateUploadedFileContent } from '../security';
 
@@ -75,7 +75,7 @@ documentsRouter.get('/documents', requirePermission('documents', 'view'), (req, 
   const linkedId = typeof req.query.linkedId === 'string' ? req.query.linkedId : '';
   const search = typeof req.query.search === 'string' ? req.query.search.trim().toLowerCase() : '';
   const expiringOnly = req.query.expiringOnly === 'true';
-  const canHr = canAccessRestrictedHrDocs(req.auth!.user.role);
+  const role = req.auth!.user.role;
 
   const rows = db
     .prepare('SELECT * FROM documents WHERE is_trashed = ? ORDER BY COALESCE(updated_at, created_at) DESC')
@@ -86,8 +86,7 @@ documentsRouter.get('/documents', requirePermission('documents', 'view'), (req, 
   const cutoffIso = todayPlus30.toISOString().slice(0, 10);
 
   const visible = rows.filter((d) => {
-    if (String(d.access_level) === 'RESTRICTED_HR' && !canHr) return false;
-    if (String(d.access_level) === 'MANAGEMENT' && req.auth!.user.role === 'EMPLOYEE') return false;
+    if (!canAccessDocumentLevel(role, String(d.access_level))) return false;
     if (linkedType && linkedType !== 'ALL' && String(d.linked_type) !== linkedType) return false;
     if (linkedId && String(d.linked_id || '') !== linkedId) return false;
     if (expiringOnly) {
@@ -146,8 +145,8 @@ documentsRouter.post('/documents', requirePermission('documents', 'create'), (re
   }
 
   const accessLevel = parsed.data.category === 'HR_RESTRICTED' ? 'RESTRICTED_HR' : parsed.data.accessLevel;
-  if (accessLevel === 'RESTRICTED_HR' && !canAccessRestrictedHrDocs(req.auth!.user.role)) {
-    res.status(403).json({ error: 'Vous n’avez pas l’autorisation de créer un document RH restreint.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, accessLevel)) {
+    res.status(403).json({ error: 'Vous n’avez pas l’autorisation de créer ce niveau de document.' });
     return;
   }
 
@@ -220,17 +219,16 @@ documentsRouter.patch('/documents/:id', requirePermission('documents', 'edit'), 
     res.status(404).json({ error: 'Document introuvable.' });
     return;
   }
-  const canHr = canAccessRestrictedHrDocs(req.auth!.user.role);
-  if (String(existing.access_level) === 'RESTRICTED_HR' && !canHr) {
-    res.status(403).json({ error: 'Document RH restreint.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, String(existing.access_level))) {
+    res.status(403).json({ error: 'Accès non autorisé à ce document.' });
     return;
   }
 
   const d = parsed.data;
   const nextCategory = d.category ?? String(existing.category);
   const nextAccessLevel = nextCategory === 'HR_RESTRICTED' ? 'RESTRICTED_HR' : (d.accessLevel ?? String(existing.access_level));
-  if (nextAccessLevel === 'RESTRICTED_HR' && !canHr) {
-    res.status(403).json({ error: 'Vous n’avez pas l’autorisation de restreindre un document en RH.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, nextAccessLevel)) {
+    res.status(403).json({ error: 'Vous n’avez pas l’autorisation d’appliquer ce niveau d’accès.' });
     return;
   }
 
@@ -299,8 +297,8 @@ documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'e
     res.status(404).json({ error: 'Document introuvable.' });
     return;
   }
-  if (String(existing.access_level) === 'RESTRICTED_HR' && !canAccessRestrictedHrDocs(req.auth!.user.role)) {
-    res.status(403).json({ error: 'Document RH restreint.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, String(existing.access_level))) {
+    res.status(403).json({ error: 'Accès non autorisé à ce document.' });
     return;
   }
 
@@ -358,7 +356,8 @@ documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'e
   } catch (err) {
     db.exec('ROLLBACK;');
     try { fs.unlinkSync(targetPath); } catch { /* ignore */ }
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur remplacement document.' });
+    console.error('[REVÊTEMENT] Erreur remplacement document:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible de remplacer le document pour le moment.' });
     return;
   }
 
@@ -375,8 +374,8 @@ documentsRouter.get('/documents/:id/versions', requirePermission('documents', 'v
     res.status(404).json({ error: 'Document introuvable.' });
     return;
   }
-  if (doc.access_level === 'RESTRICTED_HR' && !canAccessRestrictedHrDocs(req.auth!.user.role)) {
-    res.status(403).json({ error: 'Document RH restreint.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, doc.access_level)) {
+    res.status(403).json({ error: 'Accès non autorisé à ce document.' });
     return;
   }
   const rows = db.prepare('SELECT * FROM document_versions WHERE document_id = ? ORDER BY version DESC').all(id);
@@ -404,8 +403,8 @@ documentsRouter.get('/documents/:id/versions/:versionId/download', requirePermis
     res.status(404).json({ error: 'Document introuvable.' });
     return;
   }
-  if (doc.access_level === 'RESTRICTED_HR' && !canAccessRestrictedHrDocs(req.auth!.user.role)) {
-    res.status(403).json({ error: 'Document RH restreint.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, doc.access_level)) {
+    res.status(403).json({ error: 'Accès non autorisé à ce document.' });
     return;
   }
   const ver = db.prepare('SELECT * FROM document_versions WHERE id = ? AND document_id = ?').get(versionId, id) as
@@ -433,8 +432,8 @@ documentsRouter.get('/documents/:id/download', requirePermission('documents', 'v
     res.status(404).json({ error: 'Document introuvable.' });
     return;
   }
-  if (String(doc.access_level) === 'RESTRICTED_HR' && !canAccessRestrictedHrDocs(req.auth!.user.role)) {
-    res.status(403).json({ error: 'Document RH restreint.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, String(doc.access_level))) {
+    res.status(403).json({ error: 'Accès non autorisé à ce document.' });
     return;
   }
   if (!doc.stored_path) {
@@ -478,8 +477,8 @@ documentsRouter.patch('/documents/:id/trash', requirePermission('documents', 'ar
     res.status(404).json({ error: 'Document introuvable.' });
     return;
   }
-  if (doc.access_level === 'RESTRICTED_HR' && !canAccessRestrictedHrDocs(req.auth!.user.role)) {
-    res.status(403).json({ error: 'Document RH restreint.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, doc.access_level)) {
+    res.status(403).json({ error: 'Accès non autorisé à ce document.' });
     return;
   }
 
@@ -506,8 +505,8 @@ documentsRouter.delete('/documents/:id', requirePermission('documents', 'delete'
     res.status(404).json({ error: 'Document introuvable.' });
     return;
   }
-  if (doc.access_level === 'RESTRICTED_HR' && !canAccessRestrictedHrDocs(req.auth!.user.role)) {
-    res.status(403).json({ error: 'Document RH restreint.' });
+  if (!canAccessDocumentLevel(req.auth!.user.role, doc.access_level)) {
+    res.status(403).json({ error: 'Accès non autorisé à ce document.' });
     return;
   }
   if (Number(doc.is_trashed) !== 1) {

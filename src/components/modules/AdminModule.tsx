@@ -315,14 +315,24 @@ export function AdminModule({
   }
 
   async function handleToggleUser(id: string) {
-    await apiRequest(`/api/admin/users/${id}/toggle`, { method: 'PATCH' });
-    await load();
+    setError(null);
+    try {
+      await apiRequest(`/api/admin/users/${id}/toggle`, { method: 'PATCH' });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de modifier le statut de ce compte.');
+    }
   }
 
   async function handleRevokeSession(id: string) {
-    await apiRequest(`/api/auth/sessions/${id}/revoke`, { method: 'POST' });
-    setMessage('Appareil révoqué immédiatement.');
-    await load();
+    setError(null);
+    try {
+      await apiRequest(`/api/auth/sessions/${id}/revoke`, { method: 'POST' });
+      setMessage('Appareil révoqué immédiatement.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de révoquer cette session.');
+    }
   }
 
   async function handleDecide(item: ApprovalItem, decision: 'APPROVED' | 'REJECTED' | 'MORE_INFO', reason?: string) {
@@ -923,11 +933,8 @@ export function AdminModule({
                     <span className="font-mono-tabular text-[var(--text-primary)]">{diagnostics.trustProxyMode}</span>
                   </div>
                   <div className="flex justify-between gap-2">
-                    <span className="text-[var(--text-secondary)]">Variables Supabase configurées</span>
-                    <StatusText
-                      label={diagnostics.supabaseEnvConfigured ? 'Oui' : 'Non (SQLite local)'}
-                      tone={diagnostics.supabaseEnvConfigured ? 'success' : 'neutral'}
-                    />
+                    <span className="text-[var(--text-secondary)]">Stockage principal</span>
+                    <StatusText label="SQLite local" tone="success" />
                   </div>
                 </div>
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)]/40 p-4 space-y-2">
@@ -987,7 +994,7 @@ export function AdminModule({
               </div>
             ) : (
               <p className="text-sm text-[var(--text-secondary)]">
-                Sélectionnez un document à gauche pour consulter les guides, l’architecture de migration Supabase ou la matrice de traçabilité.
+                Sélectionnez un document à gauche pour consulter les guides utilisateur, administrateur ou la procédure de sauvegarde et restauration.
               </p>
             )}
           </Panel>

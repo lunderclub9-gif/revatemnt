@@ -3,7 +3,9 @@ package dz.revetement.companion
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import dz.revetement.companion.data.ApiClient
@@ -19,12 +21,17 @@ class MainActivity : ComponentActivity() {
 
         val store = SessionStore(applicationContext)
         val api = ApiClient(store)
-        val outbox = OfflineOutbox(java.io.File(applicationContext.filesDir, "outbox_queue.json"))
+        val outbox = OfflineOutbox.shared(applicationContext)
 
-        val reminderWork = PeriodicWorkRequestBuilder<ReminderWorker>(30, TimeUnit.MINUTES).build()
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val reminderWork = PeriodicWorkRequestBuilder<ReminderWorker>(30, TimeUnit.MINUTES)
+            .setConstraints(constraints)
+            .build()
         WorkManager.getInstance(applicationContext).enqueueUniquePeriodicWork(
             "revetement_reminders_poll",
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             reminderWork
         )
 

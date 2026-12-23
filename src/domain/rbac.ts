@@ -124,3 +124,10 @@ export function canSeeCompanyFinancials(role: RoleKey): boolean {
 export function canAccessRestrictedHrDocs(role: RoleKey): boolean {
   return role === 'OWNER' || role === 'ADMIN';
 }
+
+export function canAccessDocumentLevel(role: RoleKey, accessLevel: string): boolean {
+  const level = String(accessLevel || 'COMPANY').toUpperCase();
+  if (level === 'RESTRICTED_HR') return canAccessRestrictedHrDocs(role);
+  if (level === 'MANAGEMENT') return role !== 'EMPLOYEE';
+  return true;
+}

@@ -82,6 +82,17 @@ sealed interface SessionCheckResult {
     data class NetworkError(val message: String) : SessionCheckResult
 }
 
+sealed interface AuthStatusResult {
+    data class Ready(
+        val setupRequired: Boolean,
+        val authenticated: Boolean,
+        val sessionExpired: Boolean,
+        val fullName: String = "",
+        val role: String = ""
+    ) : AuthStatusResult
+    data class NetworkError(val message: String) : AuthStatusResult
+}
+
 class ApiClient(private val sessionStore: SessionStore) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
@@ -107,11 +118,11 @@ class ApiClient(private val sessionStore: SessionStore) {
     }
 
     private fun describeNetworkError(e: Exception): String = when (e) {
-        is SSLException -> "Erreur de certificat HTTPS : vérifiez que le serveur utilise un certificat TLS valide."
-        is UnknownHostException -> "Nom de serveur introuvable. Vérifiez l’adresse et votre connexion Wi-Fi/4G."
-        is SocketTimeoutException -> "Délai d’attente dépassé. Connexion trop lente ou serveur injoignable."
-        is ConnectException -> "Connexion refusée par le serveur. Vérifiez qu’il est démarré et accessible."
-        else -> "Serveur injoignable : ${e.message ?: "erreur réseau"}"
+        is SSLException -> "Connexion sécurisée impossible pour le moment. Réessayez plus tard."
+        is UnknownHostException -> "Connexion au service indisponible. Vérifiez votre connexion Internet et réessayez."
+        is SocketTimeoutException -> "Le service met trop de temps à répondre. Vérifiez votre connexion et réessayez."
+        is ConnectException -> "Impossible de contacter le service pour le moment."
+        else -> "Connexion au service indisponible. Vérifiez votre connexion Internet et réessayez."
     }
 
     suspend fun probeHealth(candidateUrl: String): HealthResult = withContext(Dispatchers.IO) {
@@ -169,6 +180,105 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
     }
 
+    suspend fun fetchAuthStatus(): AuthStatusResult = withContext(Dispatchers.IO) {
+        val token = sessionStore.sessionToken
+        val builder = Request.Builder()
+            .url("${baseUrl()}/api/auth/status")
+            .get()
+        if (token.isNotBlank()) {
+            builder.header("Authorization", "Bearer $token")
+        }
+        try {
+            client.newCall(builder.build()).execute().use { res ->
+                if (!res.isSuccessful) {
+                    return@withContext AuthStatusResult.NetworkError("Impossible de contacter le service pour le moment.")
+                }
+                val body = JSONObject(res.body?.string().orEmpty().ifBlank { "{}" })
+                val setupRequired = body.optBoolean("setupRequired", false)
+                val authenticated = body.optBoolean("authenticated", false)
+                val sessionExpired = body.optBoolean("sessionExpired", false)
+                val user = body.optJSONObject("user")
+                if (authenticated && user != null) {
+                    val name = user.optString("fullName").ifBlank { sessionStore.userName }
+                    val role = user.optString("role").ifBlank { sessionStore.userRole }
+                    sessionStore.userName = name
+                    sessionStore.userRole = role
+                    return@withContext AuthStatusResult.Ready(
+                        setupRequired = false,
+                        authenticated = true,
+                        sessionExpired = false,
+                        fullName = name,
+                        role = role
+                    )
+                }
+                val hadToken = token.isNotBlank()
+                if (hadToken) {
+                    sessionStore.clearSession()
+                }
+                AuthStatusResult.Ready(
+                    setupRequired = setupRequired,
+                    authenticated = false,
+                    sessionExpired = sessionExpired || hadToken
+                )
+            }
+        } catch (e: Exception) {
+            AuthStatusResult.NetworkError(describeNetworkError(e))
+        }
+    }
+
+    suspend fun setupOwner(
+        fullName: String,
+        email: String,
+        password: String,
+        deviceName: String
+    ): AuthResult = withContext(Dispatchers.IO) {
+        val payload = JSONObject()
+            .put("fullName", fullName.trim())
+            .put("email", email.trim())
+            .put("password", password)
+            .put("deviceName", deviceName)
+            .put("platform", "ANDROID_COMPANION")
+
+        val req = Request.Builder()
+            .url("${baseUrl()}/api/auth/setup")
+            .post(payload.toString().toRequestBody(jsonMedia))
+            .build()
+
+        try {
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                val body = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrDefault(JSONObject())
+                if (!res.isSuccessful) {
+                    throw IllegalStateException(
+                        body.optString("error", "Impossible d’activer le compte Propriétaire pour le moment.")
+                    )
+                }
+                val user = body.getJSONObject("user")
+                val result = AuthResult(
+                    token = body.getString("token"),
+                    fullName = user.getString("fullName"),
+                    role = user.getString("role")
+                )
+                sessionStore.sessionToken = result.token
+                sessionStore.userName = result.fullName
+                sessionStore.userRole = result.role
+                result
+            }
+        } catch (e: IllegalStateException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalStateException(describeNetworkError(e))
+        }
+    }
+
+    suspend fun changePassword(currentPassword: String, newPassword: String) {
+        val payload = JSONObject()
+            .put("currentPassword", currentPassword)
+            .put("newPassword", newPassword)
+            .toString()
+        sendJson("POST", "/api/auth/change-password", payload)
+    }
+
     suspend fun login(email: String, password: String, deviceName: String): AuthResult = withContext(Dispatchers.IO) {
         val payload = JSONObject()
             .put("email", email.trim())
@@ -186,7 +296,7 @@ class ApiClient(private val sessionStore: SessionStore) {
                 val raw = res.body?.string().orEmpty()
                 val body = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrDefault(JSONObject())
                 if (!res.isSuccessful) {
-                    throw IllegalStateException(body.optString("error", "Identifiants invalides (HTTP ${res.code})."))
+                    throw IllegalStateException(body.optString("error", "E-mail ou mot de passe incorrect."))
                 }
                 val user = body.getJSONObject("user")
                 val result = AuthResult(

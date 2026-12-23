@@ -16,9 +16,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -148,15 +151,61 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
         ActivityResultContracts.RequestPermission()
     ) { }
 
-    var serverConfigured by remember { mutableStateOf(store.serverUrl.isNotBlank()) }
-    var loggedIn by remember { mutableStateOf(store.sessionToken.isNotBlank()) }
-    var startupChecking by remember { mutableStateOf(store.serverUrl.isNotBlank() && store.sessionToken.isNotBlank()) }
+    var loggedIn by remember { mutableStateOf(false) }
+    var setupRequired by remember { mutableStateOf(false) }
+    var startupChecking by remember { mutableStateOf(true) }
+    var startupError by remember { mutableStateOf("") }
+    var authSubmitting by remember { mutableStateOf(false) }
     var statusMsg by remember { mutableStateOf("") }
+    var statusIsError by remember { mutableStateOf(false) }
     var offlineBanner by remember { mutableStateOf("") }
     var showServerDialog by remember { mutableStateOf(false) }
 
-    LaunchedEffect(serverConfigured, loggedIn) {
-        if (serverConfigured && loggedIn &&
+    val canManageServer = store.userRole.uppercase() in setOf("OWNER", "ADMIN")
+
+    suspend fun runStartupCheck() {
+        startupChecking = true
+        startupError = ""
+        val hadToken = store.sessionToken.isNotBlank()
+        when (val result = api.fetchAuthStatus()) {
+            is AuthStatusResult.Ready -> {
+                setupRequired = result.setupRequired
+                if (result.authenticated) {
+                    loggedIn = true
+                    offlineBanner = ""
+                    statusMsg = ""
+                    statusIsError = false
+                } else {
+                    loggedIn = false
+                    offlineBanner = ""
+                    if (result.sessionExpired) {
+                        statusMsg = "Votre session a expiré ou a été révoquée. Veuillez vous reconnecter."
+                        statusIsError = true
+                    } else {
+                        statusMsg = ""
+                        statusIsError = false
+                    }
+                }
+            }
+            is AuthStatusResult.NetworkError -> {
+                if (hadToken) {
+                    // Allow field employees with a saved session to keep viewing and queueing offline work.
+                    loggedIn = true
+                    setupRequired = false
+                    offlineBanner = result.message
+                    startupError = ""
+                } else {
+                    loggedIn = false
+                    setupRequired = false
+                    startupError = result.message
+                }
+            }
+        }
+        startupChecking = false
+    }
+
+    LaunchedEffect(loggedIn) {
+        if (loggedIn &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -165,51 +214,66 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
     }
 
     LaunchedEffect(Unit) {
-        if (serverConfigured && loggedIn) {
-            when (val check = api.verifySession()) {
-                is SessionCheckResult.Valid -> {
-                    offlineBanner = ""
-                }
-                is SessionCheckResult.Unauthorized -> {
-                    loggedIn = false
-                    offlineBanner = ""
-                    statusMsg = "Votre session a expiré ou a été révoquée. Veuillez vous reconnecter."
-                }
-                is SessionCheckResult.NetworkError -> {
-                    offlineBanner = check.message
-                }
-            }
-        }
-        startupChecking = false
+        runStartupCheck()
     }
 
     MaterialTheme(colorScheme = RevetementColorScheme) {
         Surface(modifier = Modifier.fillMaxSize(), color = RvtCanvas) {
             when {
                 startupChecking -> StartupSplashScreen()
-                !loggedIn -> LoginScreen(
-                    serverConfigured = serverConfigured,
+                !loggedIn && startupError.isNotBlank() -> ConnectionRetryScreen(
+                    message = startupError,
+                    onRetry = { scope.launch { runStartupCheck() } }
+                )
+                !loggedIn && setupRequired -> OwnerSetupScreen(
                     statusMsg = statusMsg,
-                    onOpenServerSettings = {
-                        statusMsg = ""
-                        showServerDialog = true
-                    },
-                    onLogin = { email, password ->
-                        if (!serverConfigured) {
-                            statusMsg = "Configuration serveur requise. Touchez l’icône réglages."
-                            return@LoginScreen
-                        }
+                    statusIsError = statusIsError,
+                    submitting = authSubmitting,
+                    onSetup = { fullName, email, password ->
+                        if (authSubmitting) return@OwnerSetupScreen
                         scope.launch {
+                            authSubmitting = true
+                            statusMsg = "Création du compte Propriétaire…"
+                            statusIsError = false
+                            runCatching {
+                                api.setupOwner(fullName, email, password, Build.MODEL ?: "Android")
+                            }.onSuccess {
+                                setupRequired = false
+                                loggedIn = true
+                                statusMsg = ""
+                                statusIsError = false
+                                offlineBanner = ""
+                            }.onFailure {
+                                statusMsg = it.message ?: "Impossible de créer le compte Propriétaire."
+                                statusIsError = true
+                            }
+                            authSubmitting = false
+                        }
+                    }
+                )
+                !loggedIn -> LoginScreen(
+                    statusMsg = statusMsg,
+                    statusIsError = statusIsError,
+                    submitting = authSubmitting,
+                    onLogin = { email, password ->
+                        if (authSubmitting) return@LoginScreen
+                        scope.launch {
+                            authSubmitting = true
                             statusMsg = "Connexion…"
+                            statusIsError = false
                             runCatching {
                                 api.login(email, password, Build.MODEL ?: "Android")
                             }.onSuccess {
                                 loggedIn = true
+                                setupRequired = false
                                 statusMsg = ""
+                                statusIsError = false
                                 offlineBanner = ""
                             }.onFailure {
                                 statusMsg = it.message ?: "Échec de connexion."
+                                statusIsError = true
                             }
+                            authSubmitting = false
                         }
                     }
                 )
@@ -219,11 +283,15 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                     offlineBanner = offlineBanner,
                     api = api,
                     outbox = outbox,
-                    onOpenServerSettings = { showServerDialog = true },
+                    canManageServer = canManageServer,
+                    onOpenServerSettings = {
+                        if (canManageServer) showServerDialog = true
+                    },
                     onSessionExpired = {
                         loggedIn = false
                         offlineBanner = ""
                         statusMsg = "Votre session a expiré. Veuillez vous reconnecter."
+                        statusIsError = true
                     },
                     onLogout = {
                         scope.launch {
@@ -231,26 +299,37 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                             loggedIn = false
                             offlineBanner = ""
                             statusMsg = ""
+                            statusIsError = false
                         }
                     }
                 )
             }
 
-            if (showServerDialog) {
+            if (showServerDialog && canManageServer) {
                 ServerSetupDialog(
                     initialUrl = store.serverUrl,
+                    pendingOutboxCount = outbox.pendingCount,
                     onDismiss = { showServerDialog = false },
                     onSave = { candidate, onResult ->
                         scope.launch {
                             val check = api.probeHealth(candidate)
                             if (check.ok) {
-                                store.serverUrl = candidate.trim().trimEnd('/')
-                                serverConfigured = true
-                                statusMsg = ""
-                                offlineBanner = ""
-                                showServerDialog = false
+                                val normalized = candidate.trim().trimEnd('/')
+                                val changed = normalized != store.serverUrl.trim().trimEnd('/')
+                                store.serverUrl = normalized
+                                if (changed) {
+                                    store.clearSession()
+                                    loggedIn = false
+                                    offlineBanner = ""
+                                    statusMsg = "Adresse serveur mise à jour. Veuillez vous reconnecter."
+                                    statusIsError = false
+                                    showServerDialog = false
+                                    runStartupCheck()
+                                } else {
+                                    showServerDialog = false
+                                }
                             } else {
-                                onResult(check.error ?: "Serveur inaccessible.")
+                                onResult(check.error ?: "Service inaccessible.")
                             }
                         }
                     }
@@ -304,8 +383,70 @@ private fun StartupSplashScreen() {
 }
 
 @Composable
+private fun ConnectionRetryScreen(
+    message: String,
+    onRetry: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF230D14), RvtCanvas, RvtCanvas)
+                )
+            )
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = RvtPanel),
+            border = BorderStroke(1.dp, RvtBorder)
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_brand_mark),
+                    contentDescription = "REVÊTEMENT",
+                    modifier = Modifier.size(54.dp)
+                )
+                Text(
+                    text = "Connexion indisponible",
+                    color = RvtTextPrimary,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = message.ifBlank { "Impossible de joindre le service pour le moment. Vérifiez votre connexion Internet." },
+                    color = RvtTextSecondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(4.dp))
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
+                ) {
+                    Text("Réessayer", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ServerSetupDialog(
     initialUrl: String,
+    pendingOutboxCount: Int,
     onDismiss: () -> Unit,
     onSave: (String, (String) -> Unit) -> Unit
 ) {
@@ -317,22 +458,29 @@ private fun ServerSetupDialog(
         onDismissRequest = { if (!testing) onDismiss() },
         containerColor = RvtNav,
         title = {
-            Text("Configuration serveur (Admin)", color = RvtTextPrimary, fontWeight = FontWeight.SemiBold)
+            Text("Administration avancée", color = RvtTextPrimary, fontWeight = FontWeight.SemiBold)
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    "Réservé à l’administrateur système. Saisissez l’adresse HTTPS du serveur REVÊTEMENT (ou adresse locale en réseau interne).",
+                    "Réservé à la direction ou à l’administrateur autorisé. Modifier l’adresse ferme la session en cours.",
                     color = RvtTextSecondary,
                     style = MaterialTheme.typography.bodySmall
                 )
+                if (pendingOutboxCount > 0) {
+                    Text(
+                        "Attention : $pendingOutboxCount opération(s) en attente resteront conservées localement jusqu’à leur synchronisation.",
+                        color = RvtWarning,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 OutlinedTextField(
                     value = url,
                     onValueChange = {
                         url = it
                         errorMsg = ""
                     },
-                    label = { Text("Adresse HTTPS du serveur") },
+                    label = { Text("Adresse HTTPS") },
                     singleLine = true,
                     enabled = !testing,
                     modifier = Modifier.fillMaxWidth(),
@@ -373,15 +521,20 @@ private fun ServerSetupDialog(
 }
 
 @Composable
-private fun LoginScreen(
-    serverConfigured: Boolean,
+private fun OwnerSetupScreen(
     statusMsg: String,
-    onOpenServerSettings: () -> Unit,
-    onLogin: (String, String) -> Unit
+    statusIsError: Boolean,
+    submitting: Boolean,
+    onSetup: (String, String, String) -> Unit
 ) {
+    var fullName by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
+    var localError by remember { mutableStateOf("") }
+
+    val scrollState = rememberScrollState()
 
     Box(
         modifier = Modifier
@@ -391,26 +544,207 @@ private fun LoginScreen(
                     colors = listOf(Color(0xFF230D14), RvtCanvas, RvtCanvas)
                 )
             )
+            .imePadding()
     ) {
-        IconButton(
-            onClick = onOpenServerSettings,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(12.dp)
-        ) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_settings),
-                contentDescription = "Configuration serveur administrateur",
-                tint = RvtTextSecondary,
-                modifier = Modifier.size(22.dp)
-            )
-        }
-
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 24.dp),
+                .verticalScroll(scrollState)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_brand_mark),
+                contentDescription = "Logo REVÊTEMENT",
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "REVÊTEMENT",
+                color = RvtTextPrimary,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 2.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(id = R.string.brand_tagline),
+                color = RvtAccentText,
+                fontSize = 11.sp,
+                letterSpacing = 0.8.sp
+            )
+            Spacer(Modifier.height(24.dp))
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                border = BorderStroke(1.dp, RvtBorder)
+            ) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Initialisation du compte Propriétaire",
+                        color = RvtTextPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        "Première mise en service : créez le compte de la direction. Les comptes collaborateurs seront ajoutés ensuite depuis l’administration.",
+                        color = RvtTextSecondary,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = fullName,
+                        onValueChange = {
+                            fullName = it
+                            localError = ""
+                        },
+                        label = { Text("Nom complet") },
+                        singleLine = true,
+                        enabled = !submitting,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RvtAccentText,
+                            unfocusedBorderColor = RvtBorder,
+                            focusedLabelColor = RvtAccentText,
+                            cursorColor = RvtAccentText
+                        )
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = {
+                            email = it
+                            localError = ""
+                        },
+                        label = { Text("Adresse e-mail") },
+                        singleLine = true,
+                        enabled = !submitting,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RvtAccentText,
+                            unfocusedBorderColor = RvtBorder,
+                            focusedLabelColor = RvtAccentText,
+                            cursorColor = RvtAccentText
+                        )
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = {
+                            password = it
+                            localError = ""
+                        },
+                        label = { Text("Mot de passe (min. 8 caractères)") },
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        enabled = !submitting,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            TextButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Text(
+                                    if (passwordVisible) "Masquer" else "Voir",
+                                    color = RvtAccentText,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RvtAccentText,
+                            unfocusedBorderColor = RvtBorder,
+                            focusedLabelColor = RvtAccentText,
+                            cursorColor = RvtAccentText
+                        )
+                    )
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = {
+                            confirmPassword = it
+                            localError = ""
+                        },
+                        label = { Text("Confirmer le mot de passe") },
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        enabled = !submitting,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RvtAccentText,
+                            unfocusedBorderColor = RvtBorder,
+                            focusedLabelColor = RvtAccentText,
+                            cursorColor = RvtAccentText
+                        )
+                    )
+                    val shownMessage = localError.ifBlank { statusMsg }
+                    val shownError = localError.isNotBlank() || statusIsError
+                    if (shownMessage.isNotBlank()) {
+                        Text(
+                            shownMessage,
+                            color = if (shownError) RvtDanger else RvtTextSecondary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Button(
+                        onClick = {
+                            when {
+                                fullName.trim().length < 2 -> localError = "Veuillez saisir votre nom complet."
+                                !email.trim().contains("@") -> localError = "Veuillez saisir une adresse e-mail valide."
+                                password.length < 8 -> localError = "Le mot de passe doit contenir au moins 8 caractères."
+                                password != confirmPassword -> localError = "Les mots de passe ne correspondent pas."
+                                else -> onSetup(fullName.trim(), email.trim(), password)
+                            }
+                        },
+                        enabled = !submitting && fullName.isNotBlank() && email.isNotBlank() && password.isNotBlank() && confirmPassword.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
+                    ) {
+                        Text(
+                            if (submitting) "Activation en cours…" else "Activer le compte Propriétaire",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoginScreen(
+    statusMsg: String,
+    statusIsError: Boolean,
+    submitting: Boolean,
+    onLogin: (String, String) -> Unit
+) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF230D14), RvtCanvas, RvtCanvas)
+                )
+            )
+            .imePadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -444,15 +778,14 @@ private fun LoginScreen(
             ) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        "Connexion collaborateur",
+                        "Connexion",
                         color = RvtTextPrimary,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        if (serverConfigured) "Serveur entreprise prêt — identifiez-vous pour accéder à vos chantiers."
-                        else "Serveur non configuré — demandez à un administrateur d’ouvrir les réglages.",
-                        color = if (serverConfigured) RvtTextSecondary else RvtWarning,
+                        "Identifiez-vous avec votre compte professionnel pour accéder à vos chantiers et tâches.",
+                        color = RvtTextSecondary,
                         style = MaterialTheme.typography.bodySmall
                     )
                     OutlinedTextField(
@@ -460,6 +793,7 @@ private fun LoginScreen(
                         onValueChange = { email = it },
                         label = { Text("Adresse e-mail") },
                         singleLine = true,
+                        enabled = !submitting,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -475,6 +809,7 @@ private fun LoginScreen(
                         label = { Text("Mot de passe") },
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                         singleLine = true,
+                        enabled = !submitting,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                         trailingIcon = {
                             TextButton(onClick = { passwordVisible = !passwordVisible }) {
@@ -496,24 +831,24 @@ private fun LoginScreen(
                     Spacer(Modifier.height(4.dp))
                     Button(
                         onClick = { onLogin(email, password) },
-                        enabled = email.isNotBlank() && password.isNotBlank(),
+                        enabled = !submitting && email.isNotBlank() && password.isNotBlank(),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
                     ) {
-                        Text("Se connecter", fontWeight = FontWeight.SemiBold)
+                        Text(if (submitting) "Connexion…" else "Se connecter", fontWeight = FontWeight.SemiBold)
                     }
                     if (statusMsg.isNotBlank()) {
                         Text(
                             statusMsg,
-                            color = if (statusMsg == "Connexion…") RvtTextSecondary else RvtDanger,
+                            color = if (statusIsError) RvtDanger else RvtTextSecondary,
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
                     Text(
-                        "Accès géré par l’administrateur. En cas d’oubli du mot de passe, contactez votre responsable.",
+                        "Les comptes collaborateurs sont créés par la direction. En cas d’oubli du mot de passe, demandez une réinitialisation à votre administrateur.",
                         color = RvtTextSecondary,
                         fontSize = 11.sp
                     )
@@ -530,6 +865,7 @@ private fun MainShell(
     offlineBanner: String,
     api: ApiClient,
     outbox: OfflineOutbox,
+    canManageServer: Boolean,
     onOpenServerSettings: () -> Unit,
     onSessionExpired: () -> Unit,
     onLogout: () -> Unit
@@ -740,6 +1076,10 @@ private fun MainShell(
                         outbox.remove(id)
                         outboxSnapshot = outbox.snapshot()
                         feedback = "Élément retiré de la file locale."
+                    },
+                    canManageServer = canManageServer,
+                    onChangePassword = { currentPwd, newPwd ->
+                        api.changePassword(currentPwd, newPwd)
                     },
                     onOpenServerSettings = onOpenServerSettings,
                     onLogout = onLogout
@@ -1530,18 +1870,157 @@ private fun AlertsTab(
 }
 
 @Composable
+private fun ChangePasswordDialog(
+    onDismiss: () -> Unit,
+    onSubmit: suspend (String, String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var currentPassword by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var showPasswords by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = { if (!saving) onDismiss() },
+        containerColor = RvtNav,
+        title = {
+            Text("Modifier mon mot de passe", color = RvtTextPrimary, fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Par sécurité, les autres sessions ouvertes seront déconnectées après la modification.",
+                    color = RvtTextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = currentPassword,
+                    onValueChange = {
+                        currentPassword = it
+                        errorMsg = ""
+                    },
+                    label = { Text("Mot de passe actuel") },
+                    visualTransformation = if (showPasswords) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RvtAccentText,
+                        unfocusedBorderColor = RvtBorder,
+                        focusedLabelColor = RvtAccentText,
+                        cursorColor = RvtAccentText
+                    )
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = {
+                        newPassword = it
+                        errorMsg = ""
+                    },
+                    label = { Text("Nouveau mot de passe (min. 8 caractères)") },
+                    visualTransformation = if (showPasswords) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RvtAccentText,
+                        unfocusedBorderColor = RvtBorder,
+                        focusedLabelColor = RvtAccentText,
+                        cursorColor = RvtAccentText
+                    )
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        errorMsg = ""
+                    },
+                    label = { Text("Confirmer le nouveau mot de passe") },
+                    visualTransformation = if (showPasswords) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RvtAccentText,
+                        unfocusedBorderColor = RvtBorder,
+                        focusedLabelColor = RvtAccentText,
+                        cursorColor = RvtAccentText
+                    )
+                )
+                TextButton(
+                    onClick = { showPasswords = !showPasswords },
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text(
+                        if (showPasswords) "Masquer les mots de passe" else "Afficher les mots de passe",
+                        color = RvtAccentText,
+                        fontSize = 12.sp
+                    )
+                }
+                if (errorMsg.isNotBlank()) {
+                    Text(errorMsg, color = RvtDanger, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !saving && currentPassword.isNotBlank() && newPassword.isNotBlank() && confirmPassword.isNotBlank(),
+                onClick = {
+                    when {
+                        newPassword.length < 8 -> errorMsg = "Le nouveau mot de passe doit contenir au moins 8 caractères."
+                        newPassword == currentPassword -> errorMsg = "Choisissez un mot de passe différent de l’actuel."
+                        newPassword != confirmPassword -> errorMsg = "Les nouveaux mots de passe ne correspondent pas."
+                        else -> {
+                            saving = true
+                            errorMsg = ""
+                            scope.launch {
+                                runCatching { onSubmit(currentPassword, newPassword) }
+                                    .onSuccess {
+                                        saving = false
+                                        onDismiss()
+                                    }
+                                    .onFailure {
+                                        saving = false
+                                        errorMsg = it.message ?: "Impossible de modifier le mot de passe."
+                                    }
+                            }
+                        }
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
+            ) {
+                Text(if (saving) "Enregistrement…" else "Mettre à jour")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !saving, onClick = onDismiss) {
+                Text("Annuler", color = RvtTextSecondary)
+            }
+        }
+    )
+}
+
+@Composable
 private fun ProfileTab(
     userName: String,
     userRole: String,
     bannerState: SyncBannerState,
     outboxItems: List<OutboxItem>,
     feedback: String,
+    canManageServer: Boolean,
     onSyncAll: () -> Unit,
     onRetryItem: (String) -> Unit,
     onRemoveItem: (String) -> Unit,
+    onChangePassword: suspend (String, String) -> Unit,
     onOpenServerSettings: () -> Unit,
     onLogout: () -> Unit
 ) {
+    var showPasswordDialog by remember { mutableStateOf(false) }
+    var passwordSuccess by remember { mutableStateOf("") }
+    var pendingDiscardItem by remember { mutableStateOf<OutboxItem?>(null) }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1559,13 +2038,28 @@ private fun ProfileTab(
                 colors = CardDefaults.cardColors(containerColor = RvtPanel),
                 border = BorderStroke(1.dp, RvtBorder)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(userName.ifBlank { "Utilisateur" }, color = RvtTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                     Text("Rôle : ${roleLabelFr(userRole)}", color = RvtAccentText, fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (passwordSuccess.isNotBlank()) {
+                        Text(passwordSuccess, color = RvtSuccess, fontSize = 12.sp)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    OutlinedButton(
+                        onClick = {
+                            passwordSuccess = ""
+                            showPasswordDialog = true
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, RvtBorder)
+                    ) {
+                        Text("Modifier mon mot de passe", color = RvtTextPrimary, fontSize = 13.sp)
+                    }
+                    if (canManageServer) {
                         OutlinedButton(
                             onClick = onOpenServerSettings,
+                            modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, RvtBorder)
                         ) {
@@ -1576,21 +2070,22 @@ private fun ProfileTab(
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(Modifier.width(6.dp))
-                            Text("Serveur", color = RvtTextPrimary, fontSize = 12.sp)
+                            Text("Administration avancée", color = RvtTextPrimary, fontSize = 13.sp)
                         }
-                        Button(
-                            onClick = onLogout,
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E141E), contentColor = RvtDanger)
-                        ) {
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_logout),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Déconnexion", fontSize = 12.sp)
-                        }
+                    }
+                    Button(
+                        onClick = onLogout,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E141E), contentColor = RvtDanger)
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_logout),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Déconnexion", fontSize = 13.sp)
                     }
                 }
             }
@@ -1622,7 +2117,7 @@ private fun ProfileTab(
                     border = BorderStroke(1.dp, RvtBorder)
                 ) {
                     Text(
-                        "Toutes les opérations terrain sont synchronisées avec le serveur.",
+                        "Toutes les opérations terrain sont synchronisées.",
                         modifier = Modifier.padding(16.dp),
                         color = RvtSuccess,
                         fontSize = 13.sp
@@ -1642,6 +2137,7 @@ private fun ProfileTab(
                     OutboxItemStatus.SYNCING -> "En cours"
                     OutboxItemStatus.PENDING -> "En attente"
                 }
+                val attemptLabel = if (item.attempts > 1) "${item.attempts} essais" else "${item.attempts} essai"
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
@@ -1650,8 +2146,8 @@ private fun ProfileTab(
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(item.path, color = RvtTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                            Text("$stateLabel (${item.attempts} essai)", color = stateColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(friendlyOutboxLabel(item.path), color = RvtTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("$stateLabel ($attemptLabel)", color = stateColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                         if (!item.lastError.isNullOrBlank()) {
                             Text(item.lastError, color = RvtDanger, fontSize = 11.sp)
@@ -1665,7 +2161,7 @@ private fun ProfileTab(
                             ) {
                                 Text("Réessayer", fontSize = 11.sp)
                             }
-                            TextButton(onClick = { onRemoveItem(item.id) }) {
+                            TextButton(onClick = { pendingDiscardItem = item }) {
                                 Text("Retirer", color = RvtTextSecondary, fontSize = 11.sp)
                             }
                         }
@@ -1673,5 +2169,49 @@ private fun ProfileTab(
                 }
             }
         }
+    }
+
+    if (showPasswordDialog) {
+        ChangePasswordDialog(
+            onDismiss = { showPasswordDialog = false },
+            onSubmit = { currentPwd, newPwd ->
+                onChangePassword(currentPwd, newPwd)
+                passwordSuccess = "Mot de passe mis à jour avec succès."
+            }
+        )
+    }
+
+    val itemToDiscard = pendingDiscardItem
+    if (itemToDiscard != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDiscardItem = null },
+            containerColor = RvtNav,
+            title = {
+                Text("Retirer l’opération ?", color = RvtTextPrimary, fontWeight = FontWeight.SemiBold)
+            },
+            text = {
+                Text(
+                    "« ${friendlyOutboxLabel(itemToDiscard.path)} » sera supprimée définitivement de cet appareil sans être envoyée.",
+                    color = RvtTextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onRemoveItem(itemToDiscard.id)
+                        pendingDiscardItem = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RvtDanger, contentColor = Color(0xFF1D070A))
+                ) {
+                    Text("Supprimer", fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDiscardItem = null }) {
+                    Text("Annuler", color = RvtTextSecondary)
+                }
+            }
+        )
     }
 }

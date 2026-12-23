@@ -7,7 +7,9 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import dz.revetement.companion.R
 import dz.revetement.companion.data.ApiClient
+import dz.revetement.companion.data.OfflineOutbox
 import dz.revetement.companion.data.SessionStore
 
 class ReminderWorker(
@@ -22,13 +24,19 @@ class ReminderWorker(
         }
         return try {
             val api = ApiClient(store)
+            val outbox = OfflineOutbox.shared(applicationContext)
+            if (outbox.pendingCount > 0) {
+                outbox.flushDetailed { item ->
+                    api.postWithIdempotencyResult(item.path, item.payloadJson, item.idempotencyKey)
+                }
+            }
             val unread = api.fetchUnreadNotificationsCount()
             if (unread > 0) {
                 showNotification(unread)
             }
             Result.success()
         } catch (_: Exception) {
-            Result.retry()
+            if (runAttemptCount < 3) Result.retry() else Result.failure()
         }
     }
 
@@ -38,15 +46,16 @@ class ReminderWorker(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
-                "Alertes REVÊTEMENT ERP",
+                "Alertes REVÊTEMENT",
                 NotificationManager.IMPORTANCE_DEFAULT
             )
             mgr.createNotificationChannel(channel)
         }
         val notif = NotificationCompat.Builder(applicationContext, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setSmallIcon(R.drawable.ic_stat_revetement)
+            .setColor(0xFF8F1D35.toInt())
             .setContentTitle("REVÊTEMENT — Rappels actifs")
-            .setContentText("$unreadCount notification(s) non lue(s) en attente dans l’ERP.")
+            .setContentText("$unreadCount notification(s) non lue(s) en attente.")
             .setAutoCancel(true)
             .build()
         mgr.notify(1001, notif)

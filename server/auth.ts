@@ -12,11 +12,22 @@ import type { ModuleResource, PermissionAction, RoleKey, UserProfile } from '../
 
 export const SESSION_COOKIE_NAME = 'revetement_session';
 export const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+export const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 const EPHEMERAL_CSRF_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getCsrfSecret(): string {
   const configured = process.env.REVETEMENT_SESSION_SECRET?.trim();
   return configured && configured.length >= 16 ? configured : EPHEMERAL_CSRF_SECRET;
+}
+
+export function warnIfSessionSecretWeak(): void {
+  if (process.env.NODE_ENV !== 'production') return;
+  const configured = process.env.REVETEMENT_SESSION_SECRET?.trim();
+  if (!configured || configured.length < 16) {
+    console.warn(
+      '[REVÊTEMENT] AVERTISSEMENT SÉCURITÉ : REVETEMENT_SESSION_SECRET est absent ou inférieur à 16 caractères. Les jetons CSRF changeront à chaque redémarrage du serveur. Définissez une valeur stable (>= 32 caractères) dans la configuration serveur.'
+    );
+  }
 }
 
 /**
@@ -194,7 +205,7 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
   const tokenHash = hashToken(rawToken);
   const row = db
     .prepare(
-      `SELECT s.id AS session_id, s.expires_at, s.revoked_at, u.*
+      `SELECT s.id AS session_id, s.expires_at, s.revoked_at, s.last_active_at, u.*
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
@@ -205,12 +216,17 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
     if (viaCookie) req.sessionExpired = true;
     return next();
   }
-  if (row.revoked_at || Number(row.is_active) !== 1 || String(row.expires_at) < new Date().toISOString()) {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  if (row.revoked_at || Number(row.is_active) !== 1 || String(row.expires_at) < nowIso) {
     if (viaCookie) req.sessionExpired = true;
     return next();
   }
 
-  db.prepare('UPDATE sessions SET last_active_at = ? WHERE id = ?').run(new Date().toISOString(), String(row.session_id));
+  const lastActiveMs = Date.parse(String(row.last_active_at || ''));
+  if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs >= SESSION_TOUCH_INTERVAL_MS) {
+    db.prepare('UPDATE sessions SET last_active_at = ? WHERE id = ?').run(nowIso, String(row.session_id));
+  }
 
   req.auth = {
     sessionId: String(row.session_id),

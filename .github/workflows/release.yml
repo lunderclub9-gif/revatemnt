@@ -331,6 +331,14 @@ jobs:
             echo "::error::Release APK must not be debuggable."
             exit 1
           fi
+          if ! echo "$BADGING" | grep -q "application-icon-"; then
+            echo "::error::Release APK is missing a packaged launcher icon declaration."
+            exit 1
+          fi
+          if ! unzip -l revetement-companion-release.apk | grep -q "ic_stat_revetement"; then
+            echo "::error::Release APK is missing the branded notification icon resource (ic_stat_revetement)."
+            exit 1
+          fi
           SIGNATURE_INFO="$("$BUILD_TOOLS/apksigner" verify --verbose --print-certs revetement-companion-release.apk)"
           printf '%s\n' "$SIGNATURE_INFO"
           EXPECTED_CERT_SHA256="3b429a0aa7be37d6a6c390c2025cbe60c8ddc6ad5d570b99ec7a5e7f76236d9c"

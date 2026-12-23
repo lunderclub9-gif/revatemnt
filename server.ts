@@ -3,7 +3,7 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
-import { attachAuth } from './server/auth';
+import { attachAuth, warnIfSessionSecretWeak } from './server/auth';
 import { closeAndResetDbForRestore, getDb } from './server/db';
 import { authRouter } from './server/routes/auth';
 import { coreRouter } from './server/routes/core';
@@ -25,6 +25,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 // Initialize database and deterministic reminder scheduler eagerly on boot
 getDb();
+warnIfSessionSecretWeak();
 startMonitoringScheduler();
 
 const app = express();
@@ -40,6 +41,12 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (isProduction) {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; base-uri 'self'; form-action 'self'; object-src 'none'"
+    );
+  }
   if (isSecureRequest(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }

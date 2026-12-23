@@ -777,6 +777,25 @@ function runMigrations(db: DatabaseSync): void {
       updated_at TEXT NOT NULL,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+
+    -- Targeted secondary indexes (additive, idempotent; avoids redundant PK/UNIQUE indexes)
+    CREATE INDEX IF NOT EXISTS idx_sessions_user_last_active ON sessions(user_id, last_active_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_projects_status ON projects(status);
+    CREATE INDEX IF NOT EXISTS idx_projects_manager_id ON projects(manager_id);
+    CREATE INDEX IF NOT EXISTS idx_project_phases_project_seq ON project_phases(project_id, sequence_order);
+    CREATE INDEX IF NOT EXISTS idx_work_logs_project_id ON work_logs(project_id);
+    CREATE INDEX IF NOT EXISTS idx_tasks_assignee_status_due ON tasks(assignee_id, status, due_date);
+    CREATE INDEX IF NOT EXISTS idx_tasks_project_id ON tasks(project_id);
+    CREATE INDEX IF NOT EXISTS idx_invoices_project_id ON invoices(project_id);
+    CREATE INDEX IF NOT EXISTS idx_invoices_status_due ON invoices(status, due_date);
+    CREATE INDEX IF NOT EXISTS idx_payments_invoice_id ON payments(invoice_id);
+    CREATE INDEX IF NOT EXISTS idx_stock_movements_product_created ON stock_movements(product_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_documents_trashed_access ON documents(is_trashed, access_level);
+    CREATE INDEX IF NOT EXISTS idx_documents_linked ON documents(linked_type, linked_id);
+    CREATE INDEX IF NOT EXISTS idx_notifications_read_created ON notifications(is_read, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_events_created_at ON audit_events(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_events_entity ON audit_events(entity_type, entity_id);
   `);
 }
 

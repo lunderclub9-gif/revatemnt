@@ -3,7 +3,7 @@ import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { createNotification, getDb, logAudit } from '../db';
 import { requireAuth, requirePermission } from '../auth';
-import { canSeeCompanyFinancials } from '../../src/domain/rbac';
+import { canAccessDocumentLevel, canSeeCompanyFinancials, hasPermission } from '../../src/domain/rbac';
 import { canTransitionProject, canTransitionTask, computeOverallProgress, normalizeActivityKey } from '../../src/domain/workflow';
 import type { ProjectStatus, TaskStatus } from '../../src/types/domain';
 
@@ -445,40 +445,60 @@ coreRouter.get('/search', (req, res) => {
   const like = `%${q}%`;
   const db = getDb();
   const role = req.auth!.user.role;
-  const showFinance = canSeeCompanyFinancials(role);
-  const canSeeHr = ['OWNER', 'ADMIN', 'MANAGER'].includes(role);
+  const userId = req.auth!.user.id;
+  const showFinance = canSeeCompanyFinancials(role) && hasPermission(role, 'finance', 'view');
+  const canSeeHr = hasPermission(role, 'hr', 'view');
   const results: Array<{ id: string; module: string; title: string; subtitle: string }> = [];
 
-  for (const r of db.prepare('SELECT id, reference, name, site_address FROM projects WHERE name LIKE ? OR reference LIKE ? OR site_address LIKE ? LIMIT 5').all(like, like, like)) {
-    results.push({ id: String(r.id), module: 'projects', title: String(r.name), subtitle: `${String(r.reference)} · ${String(r.site_address)}` });
+  if (hasPermission(role, 'projects', 'view')) {
+    for (const r of db.prepare('SELECT id, reference, name, site_address FROM projects WHERE name LIKE ? OR reference LIKE ? OR site_address LIKE ? LIMIT 5').all(like, like, like)) {
+      results.push({ id: String(r.id), module: 'projects', title: String(r.name), subtitle: `${String(r.reference)} · ${String(r.site_address)}` });
+    }
   }
-  for (const r of db.prepare('SELECT id, code, name, kind FROM partners WHERE name LIKE ? OR code LIKE ? LIMIT 5').all(like, like)) {
-    results.push({ id: String(r.id), module: 'crm', title: String(r.name), subtitle: `${String(r.code)} · ${String(r.kind) === 'CUSTOMER' ? 'Client' : 'Fournisseur'}` });
+  if (hasPermission(role, 'crm', 'view')) {
+    for (const r of db.prepare('SELECT id, code, name, kind FROM partners WHERE name LIKE ? OR code LIKE ? LIMIT 5').all(like, like)) {
+      results.push({ id: String(r.id), module: 'crm', title: String(r.name), subtitle: `${String(r.code)} · ${String(r.kind) === 'CUSTOMER' ? 'Client' : 'Fournisseur'}` });
+    }
   }
-  for (const r of db.prepare('SELECT id, reference, title, status, end_date FROM contracts WHERE title LIKE ? OR reference LIKE ? LIMIT 5').all(like, like)) {
-    results.push({ id: String(r.id), module: 'contracts', title: String(r.title), subtitle: `${String(r.reference)} · Échéance ${String(r.end_date)}` });
+  if (hasPermission(role, 'contracts', 'view')) {
+    for (const r of db.prepare('SELECT id, reference, title, status, end_date FROM contracts WHERE title LIKE ? OR reference LIKE ? LIMIT 5').all(like, like)) {
+      results.push({ id: String(r.id), module: 'contracts', title: String(r.title), subtitle: `${String(r.reference)} · Échéance ${String(r.end_date)}` });
+    }
   }
-  for (const r of db.prepare('SELECT id, title, status, due_date FROM tasks WHERE title LIKE ? LIMIT 5').all(like)) {
-    results.push({ id: String(r.id), module: 'planning', title: String(r.title), subtitle: `Tâche · Échéance ${String(r.due_date)}` });
+  if (hasPermission(role, 'planning', 'view')) {
+    const taskRows = role === 'EMPLOYEE'
+      ? db.prepare('SELECT id, title, status, due_date FROM tasks WHERE assignee_id = ? AND title LIKE ? LIMIT 5').all(userId, like)
+      : db.prepare('SELECT id, title, status, due_date FROM tasks WHERE title LIKE ? LIMIT 5').all(like);
+    for (const r of taskRows) {
+      results.push({ id: String(r.id), module: 'planning', title: String(r.title), subtitle: `Tâche · Échéance ${String(r.due_date)}` });
+    }
   }
   if (showFinance) {
     for (const r of db.prepare('SELECT id, number, type, status FROM invoices WHERE number LIKE ? LIMIT 5').all(like)) {
       results.push({ id: String(r.id), module: 'finance', title: String(r.number), subtitle: `${String(r.type) === 'QUOTE' ? 'Devis' : 'Facture'} · ${String(r.status)}` });
     }
   }
-  for (const r of db.prepare('SELECT id, code, name, kind, registration_number FROM assets WHERE name LIKE ? OR code LIKE ? OR registration_number LIKE ? LIMIT 5').all(like, like, like)) {
-    results.push({ id: String(r.id), module: 'assets', title: String(r.name), subtitle: `${String(r.code)} · ${String(r.kind) === 'VEHICLE' ? 'Véhicule' : 'Équipement'}` });
+  if (hasPermission(role, 'assets', 'view')) {
+    for (const r of db.prepare('SELECT id, code, name, kind, registration_number FROM assets WHERE name LIKE ? OR code LIKE ? OR registration_number LIKE ? LIMIT 5').all(like, like, like)) {
+      results.push({ id: String(r.id), module: 'assets', title: String(r.name), subtitle: `${String(r.code)} · ${String(r.kind) === 'VEHICLE' ? 'Véhicule' : 'Équipement'}` });
+    }
   }
   if (canSeeHr) {
     for (const r of db.prepare('SELECT id, employee_code, full_name, role_title FROM employees WHERE full_name LIKE ? OR employee_code LIKE ? OR role_title LIKE ? LIMIT 5').all(like, like, like)) {
       results.push({ id: String(r.id), module: 'hr', title: String(r.full_name), subtitle: `${String(r.employee_code)} · ${String(r.role_title)}` });
     }
   }
-  const docQuery = canSeeHr
-    ? 'SELECT id, title, category, file_name FROM documents WHERE is_trashed = 0 AND (title LIKE ? OR file_name LIKE ? OR tags LIKE ?) LIMIT 5'
-    : "SELECT id, title, category, file_name FROM documents WHERE is_trashed = 0 AND access_level != 'RESTRICTED_HR' AND (title LIKE ? OR file_name LIKE ? OR tags LIKE ?) LIMIT 5";
-  for (const r of db.prepare(docQuery).all(like, like, like)) {
-    results.push({ id: String(r.id), module: 'documents', title: String(r.title), subtitle: `${String(r.category)} · ${String(r.file_name)}` });
+  if (hasPermission(role, 'documents', 'view')) {
+    const docRows = db
+      .prepare('SELECT id, title, category, file_name, access_level FROM documents WHERE is_trashed = 0 AND (title LIKE ? OR file_name LIKE ? OR tags LIKE ?) LIMIT 25')
+      .all(like, like, like);
+    let docCount = 0;
+    for (const r of docRows) {
+      if (!canAccessDocumentLevel(role, String(r.access_level))) continue;
+      results.push({ id: String(r.id), module: 'documents', title: String(r.title), subtitle: `${String(r.category)} · ${String(r.file_name)}` });
+      docCount += 1;
+      if (docCount >= 5) break;
+    }
   }
   res.json({ results });
 });
@@ -764,7 +784,8 @@ coreRouter.post('/projects', requirePermission('projects', 'create'), (req, res)
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur création projet.' });
+    console.error('[REVÊTEMENT] Erreur création projet:', err instanceof Error ? err.message : err);
+    res.status(400).json({ error: 'Impossible de créer le projet. Vérifiez les informations saisies.' });
     return;
   }
 

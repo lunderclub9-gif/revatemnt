@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Briefcase,
@@ -46,6 +46,7 @@ import type {
   OutboxOperation,
   UserProfile,
 } from './types/domain';
+import { AccountModal } from './components/AccountModal';
 import { AuthScreen } from './components/AuthScreen';
 import { ContextPanel, type ContextSelection } from './components/ContextPanel';
 import { GlobalSearch } from './components/GlobalSearch';
@@ -53,18 +54,19 @@ import { QuickCreate } from './components/QuickCreate';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { AccessDeniedState, Button, LoadingRows, Modal } from './components/ui/Primitives';
 import { DashboardModule } from './components/modules/DashboardModule';
-import { ProjectsModule } from './components/modules/ProjectsModule';
-import { CrmModule } from './components/modules/CrmModule';
-import { FinanceModule } from './components/modules/FinanceModule';
-import { StockModule } from './components/modules/StockModule';
-import { PlanningModule } from './components/modules/PlanningModule';
-import { HrModule } from './components/modules/HrModule';
-import { AssetsModule } from './components/modules/AssetsModule';
-import { DocumentsModule } from './components/modules/DocumentsModule';
-import { ReportsModule } from './components/modules/ReportsModule';
-import { AdminModule } from './components/modules/AdminModule';
-import { ContractsModule } from './components/modules/ContractsModule';
-import { NotificationsModule } from './components/modules/NotificationsModule';
+
+const ProjectsModule = lazy(() => import('./components/modules/ProjectsModule').then((m) => ({ default: m.ProjectsModule })));
+const CrmModule = lazy(() => import('./components/modules/CrmModule').then((m) => ({ default: m.CrmModule })));
+const FinanceModule = lazy(() => import('./components/modules/FinanceModule').then((m) => ({ default: m.FinanceModule })));
+const StockModule = lazy(() => import('./components/modules/StockModule').then((m) => ({ default: m.StockModule })));
+const PlanningModule = lazy(() => import('./components/modules/PlanningModule').then((m) => ({ default: m.PlanningModule })));
+const HrModule = lazy(() => import('./components/modules/HrModule').then((m) => ({ default: m.HrModule })));
+const AssetsModule = lazy(() => import('./components/modules/AssetsModule').then((m) => ({ default: m.AssetsModule })));
+const DocumentsModule = lazy(() => import('./components/modules/DocumentsModule').then((m) => ({ default: m.DocumentsModule })));
+const ReportsModule = lazy(() => import('./components/modules/ReportsModule').then((m) => ({ default: m.ReportsModule })));
+const AdminModule = lazy(() => import('./components/modules/AdminModule').then((m) => ({ default: m.AdminModule })));
+const ContractsModule = lazy(() => import('./components/modules/ContractsModule').then((m) => ({ default: m.ContractsModule })));
+const NotificationsModule = lazy(() => import('./components/modules/NotificationsModule').then((m) => ({ default: m.NotificationsModule })));
 
 type NavModule =
   | 'dashboard'
@@ -89,21 +91,13 @@ function readStoredTheme(): 'dark' | 'light' {
   }
 }
 
-function readStoredLang(): LanguageCode {
-  try {
-    return localStorage.getItem('revetement_lang') === 'en' ? 'en' : 'fr';
-  } catch {
-    return 'fr';
-  }
-}
-
 export default function App() {
   const [bootState, setBootState] = useState<'checking' | 'ready' | 'offline'>('checking');
   const [bootError, setBootError] = useState<string | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [setupRequired, setSetupRequired] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [lang, setLang] = useState<LanguageCode>(readStoredLang);
+  const [lang] = useState<LanguageCode>('fr');
   const [theme, setTheme] = useState<'dark' | 'light'>(readStoredTheme);
 
   const [activeModule, setActiveModule] = useState<NavModule>('dashboard');
@@ -115,7 +109,9 @@ export default function App() {
   const [createOpen, setCreateOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [pendingDismissKey, setPendingDismissKey] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -687,22 +683,25 @@ export default function App() {
                 </div>
                 <button
                   type="button"
+                  onClick={() => {
+                    setProfileOpen(false);
+                    setAccountOpen(true);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                >
+                  <Settings className="h-3.5 w-3.5 text-[var(--accent-text)]" />
+                  <span>Mon compte &amp; mot de passe</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
                   className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
                 >
                   <span className="flex items-center gap-2">
                     {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                    <span>Thème</span>
+                    <span>Apparence</span>
                   </span>
                   <span className="text-[var(--text-muted)]">{theme === 'dark' ? 'Sombre' : 'Clair'}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLang((prev) => (prev === 'fr' ? 'en' : 'fr'))}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                >
-                  <span>Langue</span>
-                  <span className="font-mono-tabular text-[var(--text-muted)]">{lang.toUpperCase()}</span>
                 </button>
                 {hasPermission(user.role, 'admin', 'view') && (
                   <button
@@ -715,7 +714,7 @@ export default function App() {
                     className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
                   >
                     <Settings className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                    <span>Diagnostics &amp; Administration</span>
+                    <span>Administration</span>
                   </button>
                 )}
                 <div className="border-t border-[var(--border-subtle)] pt-1">
@@ -815,7 +814,9 @@ export default function App() {
         </aside>
 
         {/* Primary Work Surface */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-8">{renderModule()}</main>
+        <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-8">
+          <Suspense fallback={<LoadingRows count={5} />}>{renderModule()}</Suspense>
+        </main>
 
         {/* Right Contextual Detail Panel */}
         <ContextPanel selection={contextSel} onClose={() => setContextSel(null)} />
@@ -871,9 +872,27 @@ export default function App() {
                         {op.state} · {op.attempts} tentative(s){op.errorMessage ? ` · ${op.errorMessage}` : ''}
                       </p>
                     </div>
-                    <Button size="sm" variant="ghost" onClick={() => handleDismissOp(op.idempotencyKey)}>
-                      Retirer
-                    </Button>
+                    {pendingDismissKey === op.idempotencyKey ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => {
+                            handleDismissOp(op.idempotencyKey);
+                            setPendingDismissKey(null);
+                          }}
+                        >
+                          Confirmer
+                        </Button>
+                        <Button size="sm" variant="ghost" onClick={() => setPendingDismissKey(null)}>
+                          Annuler
+                        </Button>
+                      </div>
+                    ) : (
+                      <Button size="sm" variant="ghost" onClick={() => setPendingDismissKey(op.idempotencyKey)}>
+                        Retirer
+                      </Button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -888,6 +907,7 @@ export default function App() {
         </div>
       </Modal>
 
+      <AccountModal open={accountOpen} user={user} onClose={() => setAccountOpen(false)} />
       <GlobalSearch open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={navigateTo} />
       <QuickCreate
         open={createOpen}

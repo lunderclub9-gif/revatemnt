@@ -21,7 +21,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' https: data: blob:; script-src 'self' https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' http: https: data: blob:; connect-src 'self' http: https:; base-uri 'self'; form-action 'self' https: http:"
+      "csp": "default-src 'self' https://revetement-dz.shares.zrok.io data: blob:; script-src 'self' https://revetement-dz.shares.zrok.io; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://revetement-dz.shares.zrok.io; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https://revetement-dz.shares.zrok.io data: blob:; connect-src 'self' https://revetement-dz.shares.zrok.io https: http://127.0.0.1:* http://localhost:*; base-uri 'self'; form-action 'self' https://revetement-dz.shares.zrok.io; object-src 'none'"
     }
   },
   "bundle": {
@@ -29,7 +29,7 @@
     "targets": ["nsis"],
     "icon": ["icons/icon.ico", "../public/pwa-512x512.png"],
     "shortDescription": "ERP REVÊTEMENT — Traitement de surfaces et revêtements industriels",
-    "longDescription": "Client bureau léger Windows 11 connecté au serveur central REVÊTEMENT ERP (SQLite / Supabase).",
+    "longDescription": "Client bureau léger Windows 11 connecté au serveur central REVÊTEMENT ERP.",
     "windows": {
       "webviewInstallMode": {
         "type": "embedBootstrapper"

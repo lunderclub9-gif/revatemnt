@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldCheck, ArrowRight, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { apiRequest, setMemoryCsrfToken, setMemoryToken } from '../api/client';
 import type { UserProfile } from '../types/domain';
 import { Button, Field, inputCls } from './ui/Primitives';
+import authHeroImg from '../assets/images/auth_coating_atelier_1797956978731.jpg';
 
 interface AuthScreenProps {
   setupRequired: boolean;
@@ -17,10 +18,18 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [deviceName, setDeviceName] = useState('Poste Windows ERP');
+  const [deviceName] = useState('Poste Windows ERP');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(initialNotice || null);
+
+  useEffect(() => {
+    setMode(setupRequired ? 'setup' : 'login');
+  }, [setupRequired]);
+
+  useEffect(() => {
+    setNotice(initialNotice || null);
+  }, [initialNotice]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -106,7 +115,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
       {/* Visual brand panel — burgundy & charcoal editorial overlay */}
       <div className="relative hidden lg:flex lg:col-span-6 overflow-hidden bg-[#120D10]">
         <img
-          src="/src/assets/images/auth_coating_atelier_1797956978731.jpg"
+          src={authHeroImg}
           alt="Atelier industriel de revêtements, peinture et protection de surfaces"
           referrerPolicy="no-referrer"
           className="absolute inset-0 h-full w-full object-cover opacity-55"
@@ -225,7 +234,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
             {mode === 'setup' && (
               <Field label="Confirmer le mot de passe">
                 <input
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   required
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
@@ -236,15 +245,10 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
               </Field>
             )}
 
-            {mode !== 'recover' && (
-              <Field label="Nom de ce poste">
-                <input
-                  type="text"
-                  value={deviceName}
-                  onChange={(e) => setDeviceName(e.target.value)}
-                  className={inputCls}
-                />
-              </Field>
+            {mode === 'login' && (
+              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                Les comptes collaborateurs sont créés par l’administrateur de votre entreprise.
+              </p>
             )}
 
             {error && (
@@ -276,7 +280,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
               ) : mode === 'recover' ? (
                 <>
                   <KeyRound className="h-4 w-4" />
-                  <span>Signaler à l’administrateur</span>
+                  <span>Voir la procédure</span>
                 </>
               ) : (
                 <>

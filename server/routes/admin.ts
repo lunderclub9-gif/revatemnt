@@ -451,7 +451,8 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
     res.end();
     logAudit(req.auth!.user.fullName, req.auth!.user.role, 'REPORT_XLSX_EXPORTED', 'reports', fileName, 'Export Excel multi-onglets généré.');
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur export Excel.' });
+    console.error('[REVÊTEMENT] Erreur export Excel:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible de générer l’export Excel pour le moment.' });
   }
 });
 
@@ -583,9 +584,15 @@ adminRouter.patch('/admin/users/:id/toggle', requirePermission('admin', 'manage'
     return;
   }
   const db = getDb();
-  const user = db.prepare('SELECT is_active, full_name FROM users WHERE id = ?').get(id) as { is_active: number; full_name: string } | undefined;
+  const user = db.prepare('SELECT role, is_active, full_name FROM users WHERE id = ?').get(id) as
+    | { role: string; is_active: number; full_name: string }
+    | undefined;
   if (!user) {
     res.status(404).json({ error: 'Utilisateur introuvable.' });
+    return;
+  }
+  if (user.role === 'OWNER' && req.auth!.user.role !== 'OWNER') {
+    res.status(403).json({ error: 'Seul le Propriétaire peut gérer son propre compte.' });
     return;
   }
   const nextActive = Number(user.is_active) === 1 ? 0 : 1;
@@ -671,7 +678,8 @@ adminRouter.post('/admin/backups', requirePermission('admin', 'manage'), async (
     );
     res.status(201).json(entry);
   } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Erreur lors de la sauvegarde.' });
+    console.error('[REVÊTEMENT] Erreur sauvegarde:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible de créer la sauvegarde pour le moment.' });
   }
 });
 
@@ -680,7 +688,8 @@ adminRouter.post('/admin/backups/:fileName/verify', requirePermission('admin', '
     const result = verifyBackupIntegrity(String(req.params.fileName));
     res.json(result);
   } catch (err) {
-    res.status(404).json({ error: err instanceof Error ? err.message : 'Sauvegarde introuvable.' });
+    console.error('[REVÊTEMENT] Erreur vérification sauvegarde:', err instanceof Error ? err.message : err);
+    res.status(404).json({ error: 'Sauvegarde introuvable ou illisible.' });
   }
 });
 
@@ -711,7 +720,8 @@ adminRouter.post('/admin/backups/:fileName/restore', requirePermission('admin', 
     );
     res.json(result);
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Erreur de restauration.' });
+    console.error('[REVÊTEMENT] Erreur restauration:', err instanceof Error ? err.message : err);
+    res.status(400).json({ error: 'La restauration de cette sauvegarde a échoué. Vérifiez son intégrité et réessayez.' });
   }
 });
 
@@ -721,8 +731,13 @@ adminRouter.delete('/admin/backups/:fileName', requirePermission('admin', 'manag
     logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_DELETED', 'backup', result.fileName, `Suppression de la sauvegarde ${result.fileName}.`);
     res.json(result);
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Suppression impossible.';
-    res.status(msg.includes('dernière') ? 409 : 404).json({ error: msg });
+    const raw = err instanceof Error ? err.message : '';
+    console.error('[REVÊTEMENT] Erreur suppression sauvegarde:', raw || err);
+    if (raw.includes('dernière')) {
+      res.status(409).json({ error: 'Impossible de supprimer la dernière sauvegarde valide.' });
+      return;
+    }
+    res.status(404).json({ error: 'Sauvegarde introuvable.' });
   }
 });
 
