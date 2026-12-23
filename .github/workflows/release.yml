@@ -195,7 +195,6 @@ jobs:
           missing=""
           [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] && missing="$missing ANDROID_KEYSTORE_BASE64"
           [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] && missing="$missing ANDROID_KEYSTORE_PASSWORD"
-          [ -z "${ANDROID_KEY_ALIAS:-}" ] && missing="$missing ANDROID_KEY_ALIAS"
           [ -z "${ANDROID_KEY_PASSWORD:-}" ] && missing="$missing ANDROID_KEY_PASSWORD"
           if [ -n "$missing" ]; then
             echo "::error::Missing required Android signing secrets:$missing"
@@ -209,29 +208,59 @@ jobs:
           set -euo pipefail
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/release.keystore
           test -s android/release.keystore
-      - name: Verify Android PKCS12 password and alias
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-        run: |
-          set -euo pipefail
-          if ! keytool -list -keystore android/release.keystore -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD" >/dev/null; then
-            echo "::error::ANDROID_KEYSTORE_PASSWORD does not unlock the uploaded keystore, or ANDROID_KEY_ALIAS is incorrect."
-            exit 1
-          fi
-          echo "Android keystore password and alias verified."
-      - name: Verify Android keystore key password and approved certificate
+      - name: Verify Android keystore password, resolve alias and approve certificate
+        id: verify-android-key
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
         run: |
           set -euo pipefail
+
+          # First prove that the store password opens the file, without assuming an alias.
+          if ! all_entries="$(keytool -list -v -keystore android/release.keystore -storepass "$ANDROID_KEYSTORE_PASSWORD" 2>&1)"; then
+            echo "::error::ANDROID_KEYSTORE_PASSWORD cannot unlock android/release.keystore. Update that GitHub Actions secret with the store password used when the keystore was created."
+            exit 1
+          fi
+
+          # Enumerate private-key entries. Prefer the configured alias when it is valid;
+          # otherwise use the only private-key entry if the keystore contains exactly one.
+          mapfile -t private_key_aliases < <(printf '%s\n' "$all_entries" | awk '
+            /^Alias name: / { current=$0; sub(/^Alias name: /, "", current) }
+            /^Entry type: PrivateKeyEntry/ { if (current != "") print current }
+          ')
+          if [ "${#private_key_aliases[@]}" -eq 0 ]; then
+            echo "::error::The decoded keystore has no PrivateKeyEntry; Android release signing requires a private-key entry."
+            exit 1
+          fi
+
+          selected_alias=""
+          if [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+            for candidate in "${private_key_aliases[@]}"; do
+              if [ "$candidate" = "$ANDROID_KEY_ALIAS" ]; then
+                selected_alias="$candidate"
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$selected_alias" ]; then
+            if [ "${#private_key_aliases[@]}" -eq 1 ]; then
+              selected_alias="${private_key_aliases[0]}"
+              echo "::warning::ANDROID_KEY_ALIAS is absent or does not match the keystore; using its only PrivateKeyEntry alias: $selected_alias"
+            else
+              printf 'Available private-key aliases: %s\n' "${private_key_aliases[*]}"
+              echo "::error::ANDROID_KEY_ALIAS does not match a private-key entry and the keystore contains multiple private-key aliases. Correct the secret to one of the listed aliases."
+              exit 1
+            fi
+          fi
+
           expected_cert_sha256="3b429a0aa7be37d6a6c390c2025cbe60c8ddc6ad5d570b99ec7a5e7f76236d9c"
-          certificate_info="$(keytool -list -v -keystore android/release.keystore -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD")"
+          certificate_info="$(keytool -list -v -keystore android/release.keystore -alias "$selected_alias" -storepass "$ANDROID_KEYSTORE_PASSWORD")"
           actual_cert_sha256="$(printf '%s\n' "$certificate_info" | awk -F': ' '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')"
           if [ "$actual_cert_sha256" != "$expected_cert_sha256" ]; then
-            echo "::error::Configured Android keystore certificate does not match the documented REVÊTEMENT release certificate."
+            echo "::error::The selected private-key entry is not the approved REVÊTEMENT release certificate."
             echo "::error::Expected SHA-256: $expected_cert_sha256"
             echo "::error::Actual SHA-256: ${actual_cert_sha256:-missing}"
             exit 1
@@ -240,13 +269,15 @@ jobs:
           # Generate a temporary CSR solely to prove that the separate private-key password
           # unlocks this alias. The CSR is deleted and is never uploaded.
           csr_path="$RUNNER_TEMP/revetement-key-password-check.csr"
-          if ! keytool -certreq -rfc -alias "$ANDROID_KEY_ALIAS" -keystore android/release.keystore \
+          trap 'rm -f "$csr_path"' EXIT
+          if ! keytool -certreq -rfc -alias "$selected_alias" -keystore android/release.keystore \
               -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" -file "$csr_path" >/dev/null 2>&1; then
-            echo "::error::ANDROID_KEY_PASSWORD does not unlock the release private key. Update that GitHub Actions secret; do not replace it with the keystore password unless both are identical."
+            echo "::error::ANDROID_KEY_PASSWORD does not unlock the approved release private key. Update this GitHub Actions secret; do not replace it with the keystore password unless both are identical."
             exit 1
           fi
-          rm -f "$csr_path"
-          echo "Android keystore certificate and separate private-key password verified."
+
+          echo "key_alias=$selected_alias" >> "$GITHUB_OUTPUT"
+          echo "Approved Android release certificate and separate private-key password verified."
 
       - name: Build and verify signed release APK
         working-directory: android
@@ -255,7 +286,7 @@ jobs:
           ANDROID_VERSION_CODE: ${{ needs.verify-version.outputs.android_code }}
           KEYSTORE_PATH: release.keystore
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_ALIAS: ${{ steps.verify-android-key.outputs.key_alias }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
