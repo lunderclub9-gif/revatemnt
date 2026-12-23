@@ -336,7 +336,7 @@ jobs:
             exit 1
           fi
           RESOURCE_TABLE="$("$BUILD_TOOLS/aapt2" dump resources revetement-companion-release.apk)"
-          if ! printf '%s\n' "$RESOURCE_TABLE" | grep -Fq "ic_stat_revetement"; then
+          if ! grep -Fq "ic_stat_revetement" <<< "$RESOURCE_TABLE"; then
             echo "::error::Release APK is missing the branded notification icon resource (ic_stat_revetement)."
             exit 1
           fi
