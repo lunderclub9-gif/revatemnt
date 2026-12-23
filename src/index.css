@@ -157,6 +157,91 @@
   background: radial-gradient(ellipse at 85% 0%, rgba(145, 35, 91, .07), transparent 38%);
 }
 
+
+/* Application-wide Futuristic Glass component system */
+.dark .surface-card {
+  position: relative;
+  overflow: hidden;
+  box-shadow: 0 1px 0 rgba(255,255,255,.045) inset, 0 16px 44px -30px rgba(0,0,0,.9), 0 0 26px -20px rgba(199,53,125,.42);
+  transition: border-color .2s ease, box-shadow .2s ease, transform .2s ease, background .2s ease;
+}
+.dark .surface-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(242,194,220,.18), transparent);
+}
+.dark .surface-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 18px 48px -28px rgba(0,0,0,.95), 0 0 0 1px rgba(219,92,151,.32), 0 0 32px -18px rgba(194,49,119,.48);
+}
+.dark main table thead {
+  background: linear-gradient(90deg, rgba(117,34,76,.18), rgba(75,39,88,.10));
+}
+.dark main table thead th {
+  letter-spacing: .035em;
+  text-transform: uppercase;
+  font-size: 10px;
+}
+.dark main table tbody tr {
+  transition: background-color .16s ease;
+}
+.dark main table tbody tr:hover {
+  background: linear-gradient(90deg, rgba(153,42,91,.10), rgba(88,43,105,.06));
+}
+.dark input:not([type="checkbox"]):not([type="radio"]),
+.dark select,
+.dark textarea {
+  border-color: rgba(220,177,202,.15);
+  background: linear-gradient(145deg, rgba(17,12,21,.88), rgba(28,17,30,.82));
+  box-shadow: 0 1px 0 rgba(255,255,255,.035) inset;
+}
+.dark input:focus, .dark select:focus, .dark textarea:focus {
+  outline: none;
+  border-color: rgba(218,91,151,.72);
+  box-shadow: 0 0 0 3px rgba(177,44,105,.14), 0 0 22px -14px rgba(224,82,151,.7);
+}
+.dark button:focus-visible, .dark a:focus-visible {
+  outline: 2px solid rgba(232,139,184,.88);
+  outline-offset: 3px;
+}
+.dark [role="dialog"] > div {
+  background: linear-gradient(145deg, rgba(35,23,39,.97), rgba(14,11,18,.98));
+  box-shadow: 0 28px 90px -28px rgba(0,0,0,.96), 0 0 48px -30px rgba(199,53,125,.42);
+  backdrop-filter: blur(24px);
+}
+.dark .recharts-cartesian-grid line {
+  stroke: rgba(223,190,211,.10);
+}
+.dark .recharts-text {
+  fill: rgba(231,218,229,.68);
+}
+.dark ::-webkit-scrollbar {
+  width: 9px;
+  height: 9px;
+}
+.dark ::-webkit-scrollbar-track {
+  background: rgba(10,8,14,.45);
+}
+.dark ::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(153,91,126,.38);
+  background-clip: padding-box;
+}
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(199,88,145,.58);
+  background-clip: padding-box;
+}
+@media (prefers-reduced-motion: reduce) {
+  .dark .surface-card, .dark .surface-card-interactive:hover, .dark main table tbody tr {
+    transition: none;
+    transform: none;
+  }
+}
+
 /* Smooth panel depth utility */
 .surface-card {
   box-shadow: var(--shadow-card);
