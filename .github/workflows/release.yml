@@ -15,9 +15,11 @@ jobs:
   verify-version:
     name: Verify release version consistency
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.value }}
       android_code: ${{ steps.version.outputs.android_code }}
+      should_release: ${{ steps.version.outputs.should_release }}
     steps:
       - uses: actions/checkout@v4
       - name: Check package, Tauri, Rust and Android versions
@@ -66,11 +68,42 @@ jobs:
           echo "value=$package_version" >> "$GITHUB_OUTPUT"
           echo "android_code=$android_code" >> "$GITHUB_OUTPUT"
 
+          # Publish the first release for a version automatically after it reaches main.
+          # Once its vX.Y.Z tag exists, later main pushes are validation-only and cannot
+          # accidentally attempt to overwrite an already published version.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            should_release=true
+          elif [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+              echo "::error::Manual releases must be dispatched from main."
+              exit 1
+            fi
+            should_release=true
+          elif [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF" == "refs/heads/main" ]]; then
+            if ! existing_tag="$(git ls-remote --tags origin "refs/tags/v${package_version}")"; then
+              echo "::error::Unable to check whether release tag v${package_version} already exists."
+              exit 1
+            fi
+            if [ -n "$existing_tag" ]; then
+              should_release=false
+              echo "Release v${package_version} already exists; this main push will not republish it."
+            else
+              should_release=true
+              echo "No v${package_version} tag exists; preparing the first official release."
+            fi
+          else
+            should_release=false
+          fi
+
+          echo "should_release=$should_release" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_DECISION=$should_release" >> "$GITHUB_STEP_SUMMARY"
+
   build-windows:
     name: Build Windows NSIS installer
     needs: [verify-version]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
+    if: needs.verify-version.outputs.should_release == 'true'
     runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -110,8 +143,9 @@ jobs:
   build-android:
     name: Build signed Android release APK
     needs: [verify-version]
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
+    if: needs.verify-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -239,8 +273,9 @@ jobs:
   publish-release:
     name: Publish one GitHub Release with both apps
     needs: [verify-version, build-windows, build-android]
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
+    if: needs.verify-version.outputs.should_release == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -285,5 +320,7 @@ jobs:
           body_path: "docs/releases/RELEASE_NOTES_v${{ needs.verify-version.outputs.version }}_FR.md"
           files: release-files/*
           fail_on_unmatched_files: true
+          overwrite_files: true
+          make_latest: true
           draft: false
           prerelease: false
