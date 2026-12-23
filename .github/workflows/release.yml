@@ -15,6 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.versions.outputs.version }}
+      android_code: ${{ steps.versions.outputs.android_code }}
     steps:
       - uses: actions/checkout@v4
       - name: Verify package, Tauri, Cargo, Android and tag versions match
@@ -27,12 +28,22 @@ jobs:
           android=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' android/app/build.gradle.kts | head -n 1)
           android_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' android/app/build.gradle.kts | head -n 1)
           echo "package.json=$pkg tauri.conf.json=$tauri Cargo.toml=$cargo android.versionName=$android android.versionCode=$android_code"
+          if [ -z "$android_code" ] || ! [[ "$android_code" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unable to read a numeric versionCode from android/app/build.gradle.kts."
+            exit 1
+          fi
           for v in "$tauri" "$cargo" "$android"; do
             if [ "$v" != "$pkg" ]; then
               echo "::error::Version mismatch: package.json=$pkg but another manifest reports '$v'."
               exit 1
             fi
           done
+          IFS=. read -r major minor patch <<< "$pkg"
+          expected_code=$((10#$major * 100 + 10#$minor * 10 + 10#$patch))
+          if [ "$android_code" != "$expected_code" ]; then
+            echo "::error::Android versionCode=$android_code does not match versionName=$pkg (expected $expected_code)."
+            exit 1
+          fi
           if [ "${GITHUB_REF}" != "" ] && [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
             tag_version="${GITHUB_REF_NAME#v}"
             if [ "$tag_version" != "$pkg" ]; then
@@ -41,6 +52,7 @@ jobs:
             fi
           fi
           echo "version=$pkg" >> "$GITHUB_OUTPUT"
+          echo "android_code=$android_code" >> "$GITHUB_OUTPUT"
 
   build-windows:
     name: Build Windows Installer (.exe)
@@ -173,7 +185,7 @@ jobs:
           BADGING=$("$BUILD_TOOLS/aapt2" dump badging revetement-companion-release.apk)
           echo "$BADGING" | head -n 1
           echo "$BADGING" | grep -q "name='dz.revetement.companion'"
-          echo "$BADGING" | grep -q "versionCode='120'"
+          echo "$BADGING" | grep -q "versionCode='${{ needs.verify-version.outputs.android_code }}'"
           echo "$BADGING" | grep -q "versionName='${APP_VERSION}'"
           if echo "$BADGING" | grep -q "application-debuggable"; then
             echo "::error::Release APK must not be debuggable."
