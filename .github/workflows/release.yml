@@ -218,11 +218,29 @@ jobs:
         run: |
           set -euo pipefail
 
-          # First prove that the store password opens the file, without assuming an alias.
-          if ! all_entries="$(keytool -list -v -keystore android/release.keystore -storepass "$ANDROID_KEYSTORE_PASSWORD" 2>&1)"; then
-            echo "::error::ANDROID_KEYSTORE_PASSWORD cannot unlock android/release.keystore. Update that GitHub Actions secret with the store password used when the keystore was created."
+          # The repository may have either the store password or the shared password
+          # configured in the two existing secrets. Test both without printing either value.
+          all_entries=""
+          selected_store_password=""
+          for password_name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
+            candidate_password="${!password_name:-}"
+            [ -n "$candidate_password" ] || continue
+            if candidate_entries="$(keytool -list -v -keystore android/release.keystore -storepass "$candidate_password" 2>/dev/null)"; then
+              all_entries="$candidate_entries"
+              selected_store_password="$candidate_password"
+              echo "Verified Android keystore store password using configured secret: $password_name"
+              break
+            fi
+          done
+
+          if [ -z "$selected_store_password" ]; then
+            echo "::error::Neither ANDROID_KEYSTORE_PASSWORD nor ANDROID_KEY_PASSWORD opens android/release.keystore. The uploaded keystore and configured password secrets do not match."
             exit 1
           fi
+
+          # Keep the selected credential masked and available only to later steps in this job.
+          echo "::add-mask::$selected_store_password"
+          printf 'REVETEMENT_ANDROID_STORE_PASSWORD=%s\n' "$selected_store_password" >> "$GITHUB_ENV"
 
           # Enumerate private-key entries. Prefer the configured alias when it is valid;
           # otherwise use the only private-key entry if the keystore contains exactly one.
@@ -257,7 +275,7 @@ jobs:
           fi
 
           expected_cert_sha256="3b429a0aa7be37d6a6c390c2025cbe60c8ddc6ad5d570b99ec7a5e7f76236d9c"
-          certificate_info="$(keytool -list -v -keystore android/release.keystore -alias "$selected_alias" -storepass "$ANDROID_KEYSTORE_PASSWORD")"
+          certificate_info="$(keytool -list -v -keystore android/release.keystore -alias "$selected_alias" -storepass "$selected_store_password")"
           actual_cert_sha256="$(printf '%s\n' "$certificate_info" | awk -F': ' '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')"
           if [ "$actual_cert_sha256" != "$expected_cert_sha256" ]; then
             echo "::error::The selected private-key entry is not the approved REVÊTEMENT release certificate."
@@ -271,7 +289,7 @@ jobs:
           csr_path="$RUNNER_TEMP/revetement-key-password-check.csr"
           trap 'rm -f "$csr_path"' EXIT
           if ! keytool -certreq -rfc -alias "$selected_alias" -keystore android/release.keystore \
-              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" -file "$csr_path" >/dev/null 2>&1; then
+              -storepass "$selected_store_password" -keypass "$ANDROID_KEY_PASSWORD" -file "$csr_path" >/dev/null 2>&1; then
             echo "::error::ANDROID_KEY_PASSWORD does not unlock the approved release private key. Update this GitHub Actions secret; do not replace it with the keystore password unless both are identical."
             exit 1
           fi
@@ -285,7 +303,6 @@ jobs:
           APP_VERSION: ${{ needs.verify-version.outputs.version }}
           ANDROID_VERSION_CODE: ${{ needs.verify-version.outputs.android_code }}
           KEYSTORE_PATH: release.keystore
-          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ steps.verify-android-key.outputs.key_alias }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
@@ -294,6 +311,7 @@ jobs:
             echo "::error::android/release.keystore is missing or empty."
             exit 1
           fi
+          export KEYSTORE_PASSWORD="${REVETEMENT_ANDROID_STORE_PASSWORD:?Verified Android store password was not provided by preflight.}"
           gradle assembleRelease --no-daemon --max-workers=2
           APK_SRC=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*unsigned*' -print -quit)
           if [ -z "${APK_SRC:-}" ]; then
