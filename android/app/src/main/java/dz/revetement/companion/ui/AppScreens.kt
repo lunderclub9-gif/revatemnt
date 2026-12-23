@@ -1,14 +1,20 @@
 package dz.revetement.companion.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import dz.revetement.companion.data.ApiClient
 import dz.revetement.companion.data.OfflineOutbox
 import dz.revetement.companion.data.SessionCheckResult
@@ -19,10 +25,24 @@ import org.json.JSONObject
 @Composable
 fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineOutbox) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
     var serverConfigured by remember { mutableStateOf(store.serverUrl.isNotBlank()) }
     var loggedIn by remember { mutableStateOf(store.sessionToken.isNotBlank()) }
     var statusMsg by remember { mutableStateOf("") }
     var offlineBanner by remember { mutableStateOf("") }
+
+    // Android 13+ requires the runtime POST_NOTIFICATIONS grant for ReminderWorker alerts.
+    LaunchedEffect(serverConfigured, loggedIn) {
+        if (serverConfigured && loggedIn &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(serverConfigured, loggedIn) {
         if (serverConfigured && loggedIn) {
@@ -46,7 +66,6 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
         Surface(modifier = Modifier.fillMaxSize()) {
             when {
                 !serverConfigured -> ServerSetupScreen(
-                    // Pre-fill the current production endpoint; users can change it if needed.
                     initialUrl = store.serverUrl.ifBlank { "https://revetement-dz.shares.zrok.io" },
                     statusMsg = statusMsg,
                     onSave = { url ->
@@ -187,11 +206,24 @@ private fun CompanionHomeScreen(
     var tasks by remember { mutableStateOf<List<String>>(emptyList()) }
     var unread by remember { mutableStateOf(0) }
     var noteText by remember { mutableStateOf("") }
-    var feedback by remember { mutableStateOf("") }
+    var outboxPending by remember { mutableStateOf(outbox.pendingCount) }
+    var feedback by remember {
+        mutableStateOf(
+            if (outbox.pendingCount > 0) "${outbox.pendingCount} note(s) en attente de synchronisation." else ""
+        )
+    }
 
     fun refresh() {
         scope.launch {
             runCatching {
+                // Retry queued notes first (including items restored from disk after an app restart).
+                val synced = outbox.flush { item ->
+                    api.postWithIdempotency(item.path, item.payloadJson, item.idempotencyKey)
+                }
+                outboxPending = outbox.pendingCount
+                if (synced > 0 || outbox.pendingCount > 0) {
+                    feedback = "$synced note(s) synchronisée(s), ${outbox.pendingCount} en file."
+                }
                 tasks = api.fetchTasksSummary()
                 unread = api.fetchUnreadNotificationsCount()
             }.onFailure { err ->
@@ -211,7 +243,11 @@ private fun CompanionHomeScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Column {
                 Text(userName.ifBlank { "Utilisateur" }, style = MaterialTheme.typography.titleMedium)
-                Text("Rôle : $userRole • $unread alerte(s)", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "Rôle : $userRole • $unread alerte(s)" +
+                        if (outboxPending > 0) " • $outboxPending note(s) en file" else "",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
             TextButton(onClick = onLogout) { Text("Déconnexion") }
         }
@@ -249,14 +285,9 @@ private fun CompanionHomeScreen(
                         .put("visibility", "SHARED")
                         .toString()
                     outbox.enqueue("/api/notes", payload)
+                    outboxPending = outbox.pendingCount
                     noteText = ""
-                    scope.launch {
-                        val synced = outbox.flush { item ->
-                            api.postWithIdempotency(item.path, item.payloadJson, item.idempotencyKey)
-                        }
-                        feedback = "$synced note(s) synchronisée(s), ${outbox.pendingCount} en file."
-                        if (synced > 0) refresh()
-                    }
+                    refresh()
                 }
             }) { Text("Enregistrer note") }
             OutlinedButton(onClick = { refresh() }) { Text("Actualiser") }

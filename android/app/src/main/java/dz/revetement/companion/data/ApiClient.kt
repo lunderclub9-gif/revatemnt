@@ -203,7 +203,7 @@ class ApiClient(private val sessionStore: SessionStore) {
                         sessionStore.clearSession()
                         return@use false
                     }
-                    res.isSuccessful || res.code == 409
+                    res.isSuccessful
                 }
             } catch (_: Exception) {
                 false
