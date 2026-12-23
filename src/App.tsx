@@ -543,9 +543,9 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col">
+    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col relative isolate">
       {/* Global ERP Command Header — Clean, single-row, desktop-focused */}
-      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-nav-glass)] backdrop-blur-md px-4 lg:px-6 no-print">
+      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-nav-glass)]/90 backdrop-blur-2xl shadow-[0_10px_40px_-28px_rgba(218,75,142,.35)] px-4 lg:px-6 no-print">
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
@@ -747,7 +747,7 @@ export default function App() {
             sidebarOpen ? 'fixed inset-y-16 left-0 z-40 flex shadow-2xl' : 'hidden lg:flex'
           } ${
             sidebarCollapsed ? 'lg:w-[72px]' : 'w-64'
-          } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-nav)] overflow-y-auto px-3 py-4 transition-[width] duration-200 no-print`}
+          } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-nav)]/90 shadow-[12px_0_40px_-32px_rgba(210,65,130,.4)] overflow-y-auto px-3 py-4 transition-[width] duration-200 no-print`}
         >
           {!sidebarCollapsed && (
             <div className="mb-4 px-3 pb-3 border-b border-[var(--border-subtle)]">
@@ -789,7 +789,7 @@ export default function App() {
                           sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
                         } rounded-xl py-2.5 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
                           active
-                            ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            ? 'bg-gradient-to-r from-[var(--accent-soft)] to-fuchsia-500/5 text-[var(--accent-text)] ring-1 ring-inset ring-[var(--accent-hover)]/25 shadow-[0_0_24px_-14px_rgba(220,65,135,.65)]'
                             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]'
                         }`}
                       >
@@ -820,7 +820,7 @@ export default function App() {
         </aside>
 
         {/* Primary Work Surface */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-8">
+        <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-8 xl:p-9">
           <Suspense fallback={<LoadingRows count={5} />}>{renderModule()}</Suspense>
         </main>
 
@@ -829,7 +829,7 @@ export default function App() {
       </div>
 
       {/* Concise Status Footer (real connection & outbox state only) */}
-      <footer className="flex h-9 items-center justify-between gap-4 border-t border-[var(--border-subtle)] bg-[var(--bg-nav)] px-4 lg:px-6 text-xs text-[var(--text-secondary)] no-print">
+      <footer className="flex h-9 items-center justify-between gap-4 border-t border-[var(--border-subtle)] bg-[var(--bg-nav-glass)]/90 backdrop-blur-xl px-4 lg:px-6 text-xs text-[var(--text-secondary)] no-print">
         <div className="flex items-center gap-4">
           <button
             type="button"
