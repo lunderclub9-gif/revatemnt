@@ -142,101 +142,10 @@
       <div id="status" role="status" aria-live="polite"></div>
 
       <p class="hint">
-        Client bureau léger (WebView2 / Tauri v2) — aucune donnée sensible ni clé serveur n’est embarquée localement.
+        Client bureau léger (WebView2 / Tauri v2) — les sessions sécurisées (cookies HttpOnly) sont conservées entre les redémarrages. Utilisez HTTPS pour tout accès distant.
       </p>
     </main>
 
-    <script>
-      const KEY_URL = 'revetement_server_url';
-      const KEY_AUTO = 'revetement_auto_connect';
-      const urlInput = document.getElementById('serverUrl');
-      const autoBox = document.getElementById('autoConnect');
-      const testBtn = document.getElementById('testBtn');
-      const connectBtn = document.getElementById('connectBtn');
-      const statusEl = document.getElementById('status');
-
-      function normalizeUrl(raw) {
-        const trimmed = (raw || '').trim().replace(/\/+$/, '');
-        if (!trimmed) return null;
-        try {
-          const parsed = new URL(trimmed);
-          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-          return parsed.origin + (parsed.pathname === '/' ? '' : parsed.pathname);
-        } catch {
-          return null;
-        }
-      }
-
-      function setStatus(text, kind) {
-        statusEl.textContent = text;
-        statusEl.className = kind || '';
-      }
-
-      async function probeServer(baseUrl) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
-        try {
-          const res = await fetch(baseUrl + '/api/health', { signal: controller.signal, cache: 'no-store' });
-          if (!res.ok) return { ok: false, error: 'Réponse HTTP ' + res.status };
-          const data = await res.json();
-          if (data && data.service === 'revetement-erp' && data.status === 'ok') {
-            return { ok: true, mode: data.mode || 'production' };
-          }
-          return { ok: false, error: 'Ce serveur ne correspond pas à REVÊTEMENT ERP.' };
-        } catch {
-          return { ok: false, error: 'Serveur injoignable. Vérifiez le réseau ou le pare-feu Windows.' };
-        } finally {
-          clearTimeout(timer);
-        }
-      }
-
-      async function handleConnect() {
-        const normalized = normalizeUrl(urlInput.value);
-        if (!normalized) {
-          setStatus('Veuillez saisir une adresse valide commençant par http:// ou https://.', 'err');
-          return;
-        }
-        connectBtn.disabled = true;
-        testBtn.disabled = true;
-        setStatus('Connexion au serveur en cours…', '');
-        const check = await probeServer(normalized);
-        if (!check.ok) {
-          setStatus(check.error, 'err');
-          connectBtn.disabled = false;
-          testBtn.disabled = false;
-          return;
-        }
-        localStorage.setItem(KEY_URL, normalized);
-        localStorage.setItem(KEY_AUTO, autoBox.checked ? '1' : '0');
-        setStatus('Serveur joignable (' + check.mode + '). Ouverture…', 'ok');
-        window.location.href = normalized;
-      }
-
-      testBtn.addEventListener('click', async () => {
-        const normalized = normalizeUrl(urlInput.value);
-        if (!normalized) {
-          setStatus('Adresse invalide (utilisez http:// ou https://).', 'err');
-          return;
-        }
-        testBtn.disabled = true;
-        setStatus('Vérification en cours…', '');
-        const check = await probeServer(normalized);
-        setStatus(check.ok ? 'Connexion réussie (' + check.mode + ').' : check.error, check.ok ? 'ok' : 'err');
-        testBtn.disabled = false;
-      });
-
-      connectBtn.addEventListener('click', handleConnect);
-      urlInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleConnect(); });
-
-      const savedUrl = localStorage.getItem(KEY_URL);
-      const savedAuto = localStorage.getItem(KEY_AUTO) !== '0';
-      urlInput.value = savedUrl || 'http://127.0.0.1:3000';
-      autoBox.checked = savedAuto;
-
-      // Auto-reconnect gracefully if configured
-      if (savedUrl && savedAuto && !window.location.search.includes('configure=1')) {
-        handleConnect();
-      }
-    </script>
+    <script src="./launcher.js"></script>
   </body>
 </html>

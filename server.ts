@@ -12,9 +12,15 @@ import { documentsRouter } from './server/routes/documents';
 import { contractsRouter } from './server/routes/contracts';
 import { adminRouter } from './server/routes/admin';
 import { startMonitoringScheduler } from './server/monitor';
-import { createCorsMiddleware, createRateLimiter } from './server/security';
+import {
+  createCorsMiddleware,
+  createRateLimiter,
+  isSecureRequest,
+  resolveTrustProxyConfig,
+} from './server/security';
 
 const PORT = Number(process.env.REVETEMENT_PORT || process.env.PORT || 3000);
+const HOST = (process.env.REVETEMENT_HOST || '0.0.0.0').trim() || '0.0.0.0';
 const isProduction = process.env.NODE_ENV === 'production';
 
 // Initialize database and deterministic reminder scheduler eagerly on boot
@@ -22,18 +28,19 @@ getDb();
 startMonitoringScheduler();
 
 const app = express();
-app.set('trust proxy', true);
+const trustProxyConfig = resolveTrustProxyConfig();
+app.set('trust proxy', trustProxyConfig);
 app.disable('x-powered-by');
 app.use(createCorsMiddleware());
 app.use(express.json({ limit: '15mb' }));
 
-// Security headers safe for iframe preview, Tauri desktop, and HTTPS deployments
+// Security headers safe for iframe preview, Tauri desktop, and HTTPS deployments.
+// HSTS is emitted ONLY when HTTPS is verified via TLS socket or a trusted local proxy.
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http');
-  if (proto.includes('https')) {
+  if (isSecureRequest(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
   next();
@@ -122,8 +129,14 @@ async function start(): Promise<void> {
   } else {
     const distDir = path.resolve('./dist');
     if (fs.existsSync(distDir)) {
+      // Cache fingerprinted static bundles aggressively to spare ADSL upload bandwidth
+      const assetsDir = path.join(distDir, 'assets');
+      if (fs.existsSync(assetsDir)) {
+        app.use('/assets', express.static(assetsDir, { maxAge: '7d', immutable: true }));
+      }
       app.use(express.static(distDir, { maxAge: '1h', index: false }));
       app.get(/^\/(?!api\/).*/, (_req, res) => {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(path.join(distDir, 'index.html'));
       });
     }
@@ -137,8 +150,10 @@ async function start(): Promise<void> {
     }
   });
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`REVÊTEMENT ERP serveur prêt sur http://0.0.0.0:${PORT} (${isProduction ? 'production' : 'development'})`);
+  const server = app.listen(PORT, HOST, () => {
+    console.log(
+      `REVÊTEMENT ERP serveur prêt sur http://${HOST}:${PORT} (${isProduction ? 'production' : 'development'}, trust proxy: ${JSON.stringify(trustProxyConfig)})`
+    );
   });
 
   const shutdown = (signal: string) => {

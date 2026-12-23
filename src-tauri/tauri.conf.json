@@ -7,7 +7,7 @@
     "frontendDist": "./launcher"
   },
   "app": {
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "windows": [
       {
         "title": "REVÊTEMENT — ERP Bureau",
@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' http: https: data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' http: https: data: blob:; connect-src 'self' http: https:"
+      "csp": "default-src 'self' https: data: blob:; script-src 'self' https:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' http: https: data: blob:; connect-src 'self' http: https:; base-uri 'self'; form-action 'self' https: http:"
     }
   },
   "bundle": {

@@ -5,14 +5,16 @@ import { getDb, logAudit } from '../db';
 import {
   clearSessionCookie,
   createSession,
+  deriveCsrfToken,
   hashPassword,
   isSetupCompleted,
   mapUserRow,
   requireAuth,
   setSessionCookie,
+  validateCookieCsrf,
   verifyPassword,
 } from '../auth';
-import { createRateLimiter, timingSafeStringEqual } from '../security';
+import { createRateLimiter, getTrustedClientIp, timingSafeStringEqual } from '../security';
 
 export const authRouter = Router();
 
@@ -29,11 +31,16 @@ const recoverLimiter = createRateLimiter({
 });
 
 authRouter.get('/status', (req, res) => {
+  if (!req.auth && req.hadSessionCookie) {
+    clearSessionCookie(req, res);
+  }
   res.json({
     setupRequired: !isSetupCompleted(),
     authenticated: Boolean(req.auth),
+    sessionExpired: Boolean(!req.auth && req.sessionExpired),
     user: req.auth?.user || null,
     sessionId: req.auth?.sessionId || null,
+    csrfToken: req.auth ? deriveCsrfToken(req.auth.sessionId) : null,
   });
 });
 
@@ -95,11 +102,17 @@ authRouter.post('/setup', authStrictLimiter, (req, res) => {
     ownerId,
     parsed.data.deviceName || 'Poste Windows ERP',
     parsed.data.platform || 'WINDOWS_ERP',
-    req.ip || 'local'
+    getTrustedClientIp(req)
   );
   setSessionCookie(req, res, rawToken);
   logAudit(fullName, 'OWNER', 'OWNER_CLAIMED', 'user', ownerId, 'Activation initiale du compte Propriétaire.');
-  res.json({ token: rawToken, sessionId, expiresAt, user: mapUserRow(userRow) });
+  res.json({
+    token: rawToken,
+    sessionId,
+    expiresAt,
+    csrfToken: deriveCsrfToken(sessionId),
+    user: mapUserRow(userRow),
+  });
 });
 
 authRouter.post('/login', authStrictLimiter, (req, res) => {
@@ -144,12 +157,18 @@ authRouter.post('/login', authStrictLimiter, (req, res) => {
     String(row.id),
     parsed.data.deviceName || (parsed.data.platform === 'ANDROID_COMPANION' ? 'Compagnon Android' : 'Poste Windows ERP'),
     parsed.data.platform || 'WINDOWS_ERP',
-    req.ip || 'local'
+    getTrustedClientIp(req)
   );
   setSessionCookie(req, res, rawToken);
   const user = mapUserRow(row);
   logAudit(user.fullName, user.role, 'LOGIN', 'session', sessionId, `Connexion réussie depuis ${parsed.data.platform || 'WINDOWS_ERP'}.`);
-  res.json({ token: rawToken, sessionId, expiresAt, user });
+  res.json({
+    token: rawToken,
+    sessionId,
+    expiresAt,
+    csrfToken: deriveCsrfToken(sessionId),
+    user,
+  });
 });
 
 authRouter.post('/change-password', requireAuth, (req, res) => {
@@ -215,6 +234,11 @@ authRouter.post('/recover', recoverLimiter, (req, res) => {
 
 authRouter.post('/logout', (req, res) => {
   if (req.auth) {
+    const csrf = validateCookieCsrf(req);
+    if (!csrf.ok) {
+      res.status(403).json({ error: csrf.error || 'Déconnexion refusée (protection CSRF).' });
+      return;
+    }
     const db = getDb();
     db.prepare('UPDATE sessions SET revoked_at = ? WHERE id = ?').run(new Date().toISOString(), req.auth.sessionId);
     logAudit(req.auth.user.fullName, req.auth.user.role, 'LOGOUT', 'session', req.auth.sessionId, 'Déconnexion utilisateur.');
@@ -224,7 +248,11 @@ authRouter.post('/logout', (req, res) => {
 });
 
 authRouter.get('/me', requireAuth, (req, res) => {
-  res.json({ user: req.auth!.user, sessionId: req.auth!.sessionId });
+  res.json({
+    user: req.auth!.user,
+    sessionId: req.auth!.sessionId,
+    csrfToken: deriveCsrfToken(req.auth!.sessionId),
+  });
 });
 
 authRouter.get('/sessions', requireAuth, (req, res) => {

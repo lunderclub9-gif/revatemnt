@@ -21,22 +21,141 @@ export function sanitizeFileName(raw: string): string {
   return safe || 'document';
 }
 
+export type TrustProxySetting = false | 'loopback' | number | string[];
+
+/**
+ * Resolves the explicit Express `trust proxy` configuration from REVETEMENT_TRUST_PROXY.
+ *
+ * Security model:
+ * - Default is `false` (do NOT trust any X-Forwarded-* headers on direct connections).
+ * - Recommended behind a local reverse proxy (e.g. Caddy on the same Windows PC):
+ *   `REVETEMENT_TRUST_PROXY=loopback` (trusts 127.0.0.1 / ::1 only).
+ * - Explicit comma-separated IPs/CIDRs or a bounded hop count (1..3) are allowed.
+ * - Blanket values (`true`, `*`, `all`) are explicitly rejected and fall back to `false`
+ *   so forged client headers can never spoof IP addresses, hosts, or HTTPS status.
+ */
+export function resolveTrustProxyConfig(raw = process.env.REVETEMENT_TRUST_PROXY): TrustProxySetting {
+  const val = String(raw ?? '').trim();
+  if (!val || val.toLowerCase() === 'false' || val === '0') {
+    return false;
+  }
+  const lower = val.toLowerCase();
+  if (lower === 'true' || lower === '*' || lower === 'all') {
+    console.warn(
+      '[REVÊTEMENT] REVETEMENT_TRUST_PROXY=' +
+        val +
+        ' refusé (confiance globale dangereuse). Retour sécurisé à false. Utilisez "loopback" ou des IP explicites.'
+    );
+    return false;
+  }
+  if (lower === 'loopback') {
+    return 'loopback';
+  }
+  if (/^[1-3]$/.test(val)) {
+    return Number(val);
+  }
+  const entries = val
+    .split(',')
+    .map((e) => e.trim())
+    .filter(Boolean);
+  // Allow only IPv4/IPv6 addresses or CIDR blocks, rejecting wildcards
+  const safeIpOrCidr = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/;
+  if (entries.length > 0 && entries.every((e) => safeIpOrCidr.test(e))) {
+    return entries;
+  }
+  console.warn(
+    `[REVÊTEMENT] REVETEMENT_TRUST_PROXY invalide ("${val}"). Retour sécurisé à false.`
+  );
+  return false;
+}
+
+/**
+ * Returns true ONLY when the direct TCP peer matches Express's configured trust proxy rule.
+ */
+export function isFromTrustedProxy(req: Request): boolean {
+  const remoteAddr = req.socket?.remoteAddress || '';
+  if (!remoteAddr) return false;
+  const appRef = req.app;
+  if (!appRef || typeof appRef.get !== 'function') return false;
+  const trustFn = appRef.get('trust proxy fn') as ((addr: string, hop: number) => boolean) | undefined;
+  if (typeof trustFn !== 'function') return false;
+  try {
+    return Boolean(trustFn(remoteAddr, 0));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Derives the client IP safely from Express's `trust proxy` resolution.
+ * Never reads raw `X-Forwarded-For` directly, preventing rate-limit bypasses
+ * and forged audit/session IP entries from direct clients.
+ */
+export function getTrustedClientIp(req: Request): string {
+  const ip = typeof req.ip === 'string' && req.ip.trim() ? req.ip.trim() : '';
+  const fallback = req.socket?.remoteAddress || 'unknown';
+  const raw = ip || fallback;
+  return raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+}
+
+/**
+ * Detects HTTPS safely:
+ * - True when the underlying socket is TLS (`req.socket.encrypted`).
+ * - True when Express marks `req.secure === true` (which checks `X-Forwarded-Proto`
+ *   ONLY if the peer matches the configured `trust proxy` rule).
+ * Never trusts raw `X-Forwarded-Proto` from untrusted direct clients.
+ */
+export function isSecureRequest(req: Request): boolean {
+  if (Boolean((req.socket as { encrypted?: boolean } | undefined)?.encrypted)) {
+    return true;
+  }
+  if (!isFromTrustedProxy(req)) {
+    return false;
+  }
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return forwardedProto === 'https';
+}
+
+/**
+ * Returns the canonical request host (host[:port]), honoring `X-Forwarded-Host`
+ * ONLY when received from a configured trusted proxy.
+ */
+export function getTrustedHost(req: Request): string {
+  if (isFromTrustedProxy(req)) {
+    const fwd = String(req.headers['x-forwarded-host'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    if (fwd && /^[a-z0-9.\-:\[\]]+$/.test(fwd)) {
+      return fwd;
+    }
+  }
+  const host = String(req.headers.host || '').trim().toLowerCase();
+  return /^[a-z0-9.\-:\[\]]+$/.test(host) ? host : '';
+}
+
 interface RateBucket {
   count: number;
   resetAt: number;
 }
 
 /**
- * Lightweight in-memory sliding/fixed-window rate limiter designed for
+ * Lightweight in-memory fixed-window rate limiter designed for
  * low-RAM single-node deployments (e.g., Windows 11 PC with 4 GB RAM).
+ * Uses trusted client IP derivation and caps bucket cardinality to prevent memory exhaustion.
  */
 export function createRateLimiter(options: {
   windowMs: number;
   maxRequests: number;
   message: string;
   keyFn?: (req: Request) => string;
+  maxBuckets?: number;
 }) {
   const buckets = new Map<string, RateBucket>();
+  const maxBuckets = options.maxBuckets ?? 10_000;
 
   // Periodically prune expired entries to keep memory bounded
   const cleanup = setInterval(() => {
@@ -53,12 +172,17 @@ export function createRateLimiter(options: {
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now();
-    const key = options.keyFn
-      ? options.keyFn(req)
-      : String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+    const key = options.keyFn ? options.keyFn(req) : getTrustedClientIp(req);
 
     let bucket = buckets.get(key);
     if (!bucket || bucket.resetAt <= now) {
+      if (!bucket && buckets.size >= maxBuckets) {
+        // Evict oldest entries first to keep heap strictly bounded on 4 GB RAM hosts
+        const firstKey = buckets.keys().next().value;
+        if (firstKey !== undefined) {
+          buckets.delete(firstKey);
+        }
+      }
       bucket = { count: 0, resetAt: now + options.windowMs };
       buckets.set(key, bucket);
     }
@@ -80,48 +204,82 @@ export function createRateLimiter(options: {
 }
 
 /**
- * Configure explicit origin allowlist CORS for desktop (Tauri) and LAN clients.
- * Never returns wildcard '*' when credentials are allowed.
+ * Normalizes and parses REVETEMENT_ALLOWED_ORIGINS plus Tauri desktop origins.
  */
-export function createCorsMiddleware() {
-  const envOrigins = (process.env.REVETEMENT_ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
-
-  const defaultDesktopOrigins = new Set([
+export function getAllowedOrigins(): Set<string> {
+  const defaultDesktopOrigins = [
     'tauri://localhost',
     'http://tauri.localhost',
     'https://tauri.localhost',
-  ]);
+  ];
+  const envOrigins = (process.env.REVETEMENT_ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean)
+    .flatMap((raw) => {
+      try {
+        const u = new URL(raw);
+        if (u.protocol === 'http:' || u.protocol === 'https:') {
+          return [u.origin.toLowerCase()];
+        }
+      } catch {
+        // ignore invalid origin entries
+      }
+      return [];
+    });
 
-  const allowedSet = new Set([...defaultDesktopOrigins, ...envOrigins]);
+  return new Set([...defaultDesktopOrigins, ...envOrigins]);
+}
+
+/**
+ * Checks whether a supplied Origin (or Referer) matches either the trusted request
+ * host or the explicit allowlist.
+ */
+export function isAllowedOrigin(req: Request, rawOrigin: string, allowedSet = getAllowedOrigins()): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawOrigin);
+  } catch {
+    return false;
+  }
+  const normalizedOrigin = parsed.origin.toLowerCase();
+  if (allowedSet.has(normalizedOrigin)) {
+    return true;
+  }
+  const expectedHost = getTrustedHost(req);
+  if (!expectedHost) {
+    return false;
+  }
+  return parsed.host.toLowerCase() === expectedHost;
+}
+
+/**
+ * Configure explicit origin allowlist CORS for desktop (Tauri) and LAN/HTTPS clients.
+ * Never returns wildcard '*' when credentials are allowed.
+ * Never trusts spoofed X-Forwarded-Host headers from untrusted peers.
+ */
+export function createCorsMiddleware() {
+  const allowedSet = getAllowedOrigins();
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const origin = req.headers.origin;
+    let allowed = false;
     if (origin) {
-      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
-      let sameHost = false;
-      try {
-        sameHost = Boolean(expectedHost && new URL(origin).host === expectedHost);
-      } catch {
-        sameHost = false;
-      }
-
-      if (sameHost || allowedSet.has(origin)) {
+      allowed = isAllowedOrigin(req, origin, allowedSet);
+      if (allowed) {
         res.setHeader('Access-Control-Allow-Origin', origin);
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type,Authorization,X-Requested-With,Idempotency-Key'
+          'Content-Type,Authorization,X-CSRF-Token,X-Requested-With,Idempotency-Key'
         );
       }
     }
 
     if (req.method === 'OPTIONS') {
-      res.status(204).end();
+      res.status(origin && !allowed ? 403 : 204).end();
       return;
     }
     next();

@@ -27,7 +27,14 @@ import {
   PanelLeftOpen,
   FileSignature,
 } from 'lucide-react';
-import { apiRequest, flushOutboxOperation, setMemoryToken } from './api/client';
+import {
+  ApiError,
+  apiRequest,
+  flushOutboxOperation,
+  setMemoryCsrfToken,
+  setMemoryToken,
+  setUnauthorizedHandler,
+} from './api/client';
 import { hasPermission } from './domain/rbac';
 import { enqueueUniqueOperation } from './domain/sync';
 import { ROLE_LABELS, UI_LABELS } from './i18n/strings';
@@ -75,7 +82,9 @@ type NavModule =
   | 'admin';
 
 export default function App() {
-  const [booting, setBooting] = useState(true);
+  const [bootState, setBootState] = useState<'checking' | 'ready' | 'offline'>('checking');
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [setupRequired, setSetupRequired] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [lang, setLang] = useState<LanguageCode>('fr');
@@ -119,21 +128,55 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  async function checkServerStatus() {
+    setBootState('checking');
+    setBootError(null);
+    try {
+      const res = await apiRequest<{
+        setupRequired: boolean;
+        authenticated: boolean;
+        sessionExpired?: boolean;
+        user: UserProfile | null;
+        csrfToken?: string | null;
+      }>('/api/auth/status', { timeoutMs: 10_000 });
+      setSetupRequired(res.setupRequired);
+      setMemoryCsrfToken(res.csrfToken ?? null);
+      if (res.authenticated && res.user) {
+        setUser(res.user);
+        setSessionNotice(null);
+      } else {
+        setUser(null);
+        setSessionNotice(
+          res.sessionExpired
+            ? 'Votre session a expiré ou a été révoquée. Veuillez vous reconnecter.'
+            : null
+        );
+      }
+      setIsOffline(false);
+      setBootState('ready');
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : 'Impossible de joindre le serveur REVÊTEMENT.';
+      setBootError(msg);
+      setIsOffline(true);
+      setBootState('offline');
+    }
+  }
+
   useEffect(() => {
     // Automatically choose Companion UX on narrow phone screens initially
     if (window.innerWidth < 640) {
       setMode('mobile');
     }
-    apiRequest<{ setupRequired: boolean; authenticated: boolean; user: UserProfile | null }>(
-      '/api/auth/status'
-    )
-      .then((res) => {
-        setSetupRequired(res.setupRequired);
-        if (res.authenticated && res.user) {
-          setUser(res.user);
-        }
-      })
-      .finally(() => setBooting(false));
+    setUnauthorizedHandler(() => {
+      setUser(null);
+      setSessionNotice('Votre session a expiré ou a été révoquée. Veuillez vous reconnecter.');
+      setContextSel(null);
+    });
+    void checkServerStatus();
+    return () => setUnauthorizedHandler(null);
   }, []);
 
   useEffect(() => {
@@ -146,7 +189,9 @@ export default function App() {
   async function handleLogout() {
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setMemoryToken(null);
+    setMemoryCsrfToken(null);
     setUser(null);
+    setSessionNotice(null);
     setContextSel(null);
     setActiveModule('dashboard');
   }
@@ -195,11 +240,46 @@ export default function App() {
     setSidebarOpen(false);
   }
 
-  if (booting) {
+  if (bootState === 'checking') {
     return (
       <div className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center p-8">
-        <div className="w-full max-w-md">
+        <div className="w-full max-w-md space-y-4 text-center">
           <LoadingRows count={4} />
+          <p className="text-xs text-[var(--text-secondary)]">
+            Connexion au serveur REVÊTEMENT…
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (bootState === 'offline') {
+    return (
+      <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-8 shadow-xl space-y-5 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--warning-soft)] text-[var(--warning)]">
+            <WifiOff className="h-6 w-6" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="font-display text-xl font-semibold">
+              Serveur inaccessible
+            </h1>
+            <p className="text-sm text-[var(--text-secondary)] leading-relaxed">
+              {bootError ||
+                'Impossible d’établir une connexion sécurisée avec le serveur central.'}
+            </p>
+            <p className="text-xs text-[var(--text-muted)]">
+              Vérifiez que votre connexion Wi-Fi/4G est active, que le PC serveur est allumé et que l’adresse HTTPS est joignable.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void checkServerStatus()}
+            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[#06101D] hover:bg-[var(--accent-hover)] cursor-pointer transition-colors"
+          >
+            <RefreshCw className="h-4 w-4" />
+            <span>Réessayer la connexion</span>
+          </button>
         </div>
       </div>
     );
@@ -209,9 +289,11 @@ export default function App() {
     return (
       <AuthScreen
         setupRequired={setupRequired}
+        initialNotice={sessionNotice}
         onAuthenticated={(authenticatedUser) => {
           setUser(authenticatedUser);
           setSetupRequired(false);
+          setSessionNotice(null);
           setLastSyncAt(new Date().toISOString());
         }}
       />

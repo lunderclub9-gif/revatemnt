@@ -11,6 +11,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import dz.revetement.companion.data.ApiClient
 import dz.revetement.companion.data.OfflineOutbox
+import dz.revetement.companion.data.SessionCheckResult
 import dz.revetement.companion.data.SessionStore
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -21,6 +22,25 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
     var serverConfigured by remember { mutableStateOf(store.serverUrl.isNotBlank()) }
     var loggedIn by remember { mutableStateOf(store.sessionToken.isNotBlank()) }
     var statusMsg by remember { mutableStateOf("") }
+    var offlineBanner by remember { mutableStateOf("") }
+
+    LaunchedEffect(serverConfigured, loggedIn) {
+        if (serverConfigured && loggedIn) {
+            when (val check = api.verifySession()) {
+                is SessionCheckResult.Valid -> {
+                    offlineBanner = ""
+                }
+                is SessionCheckResult.Unauthorized -> {
+                    loggedIn = false
+                    offlineBanner = ""
+                    statusMsg = "Votre session a expiré ou a été révoquée. Veuillez vous reconnecter."
+                }
+                is SessionCheckResult.NetworkError -> {
+                    offlineBanner = check.message
+                }
+            }
+        }
+    }
 
     MaterialTheme(colorScheme = darkColorScheme()) {
         Surface(modifier = Modifier.fillMaxSize()) {
@@ -57,6 +77,7 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                             }.onSuccess {
                                 loggedIn = true
                                 statusMsg = ""
+                                offlineBanner = ""
                             }.onFailure {
                                 statusMsg = it.message ?: "Échec de connexion."
                             }
@@ -66,12 +87,20 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                 else -> CompanionHomeScreen(
                     userName = store.userName,
                     userRole = store.userRole,
+                    offlineBanner = offlineBanner,
                     api = api,
                     outbox = outbox,
+                    onSessionExpired = {
+                        loggedIn = false
+                        offlineBanner = ""
+                        statusMsg = "Votre session a expiré. Veuillez vous reconnecter."
+                    },
                     onLogout = {
                         scope.launch {
                             api.logout()
                             loggedIn = false
+                            offlineBanner = ""
+                            statusMsg = ""
                         }
                     }
                 )
@@ -147,8 +176,10 @@ private fun LoginScreen(
 private fun CompanionHomeScreen(
     userName: String,
     userRole: String,
+    offlineBanner: String,
     api: ApiClient,
     outbox: OfflineOutbox,
+    onSessionExpired: () -> Unit,
     onLogout: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -162,8 +193,13 @@ private fun CompanionHomeScreen(
             runCatching {
                 tasks = api.fetchTasksSummary()
                 unread = api.fetchUnreadNotificationsCount()
-            }.onFailure {
-                feedback = it.message ?: "Mode hors ligne."
+            }.onFailure { err ->
+                val msg = err.message ?: "Mode hors ligne."
+                if (msg.contains("Session expirée", ignoreCase = true)) {
+                    onSessionExpired()
+                } else {
+                    feedback = msg
+                }
             }
         }
     }
@@ -177,6 +213,23 @@ private fun CompanionHomeScreen(
                 Text("Rôle : $userRole • $unread alerte(s)", style = MaterialTheme.typography.bodySmall)
             }
             TextButton(onClick = onLogout) { Text("Déconnexion") }
+        }
+        if (offlineBanner.isNotBlank()) {
+            Spacer(Modifier.height(8.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        offlineBanner,
+                        modifier = Modifier.weight(1f),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    TextButton(onClick = { refresh() }) { Text("Réessayer") }
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         OutlinedTextField(

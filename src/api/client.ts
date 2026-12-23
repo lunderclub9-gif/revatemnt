@@ -1,40 +1,101 @@
 import type { OutboxOperation } from '../types/domain';
 
 let inMemoryToken: string | null = null;
+let inMemoryCsrfToken: string | null = null;
+let onUnauthorizedHandler: (() => void) | null = null;
 
 export function setMemoryToken(token: string | null): void {
   inMemoryToken = token;
 }
 
+export function setMemoryCsrfToken(token: string | null): void {
+  inMemoryCsrfToken = token;
+}
+
+export function setUnauthorizedHandler(handler: (() => void) | null): void {
+  onUnauthorizedHandler = handler;
+}
+
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  isNetworkError: boolean;
+  isTimeout: boolean;
+
+  constructor(status: number, message: string, opts?: { isNetworkError?: boolean; isTimeout?: boolean }) {
     super(message);
     this.status = status;
+    this.isNetworkError = Boolean(opts?.isNetworkError);
+    this.isTimeout = Boolean(opts?.isTimeout);
   }
+}
+
+const MUTATION_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+function isAuthEntryRoute(path: string): boolean {
+  return (
+    path.startsWith('/api/auth/login') ||
+    path.startsWith('/api/auth/setup') ||
+    path.startsWith('/api/auth/recover') ||
+    path.startsWith('/api/auth/status')
+  );
 }
 
 export async function apiRequest<T>(
   path: string,
-  options: RequestInit & { idempotencyKey?: string } = {}
+  options: RequestInit & { idempotencyKey?: string; timeoutMs?: number } = {}
 ): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (options.body && !headers.has('Content-Type')) {
+  const { idempotencyKey, timeoutMs = 15_000, ...fetchOptions } = options;
+  const method = String(fetchOptions.method || 'GET').toUpperCase();
+  const headers = new Headers(fetchOptions.headers || {});
+  if (fetchOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  headers.set('X-Requested-With', 'REVETEMENT-WebClient');
   if (inMemoryToken) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
-  if (options.idempotencyKey) {
-    headers.set('Idempotency-Key', options.idempotencyKey);
+  if (inMemoryCsrfToken && MUTATION_METHODS.has(method)) {
+    headers.set('X-CSRF-Token', inMemoryCsrfToken);
+  }
+  if (idempotencyKey) {
+    headers.set('Idempotency-Key', idempotencyKey);
   }
 
-  const res = await fetch(path, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  const controller = new AbortController();
+  const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  if (fetchOptions.signal) {
+    if (fetchOptions.signal.aborted) controller.abort();
+    else fetchOptions.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...fetchOptions,
+      method,
+      headers,
+      credentials: 'include',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    const aborted = err instanceof DOMException && err.name === 'AbortError';
+    throw new ApiError(
+      0,
+      aborted
+        ? 'Le serveur met trop de temps à répondre. Vérifiez votre connexion et réessayez.'
+        : 'Impossible de joindre le serveur REVÊTEMENT. Vérifiez votre réseau (Wi-Fi/4G) ou l’état du serveur.',
+      { isNetworkError: true, isTimeout: aborted }
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+
+  if (res.status === 401 && !isAuthEntryRoute(path)) {
+    inMemoryToken = null;
+    inMemoryCsrfToken = null;
+    if (onUnauthorizedHandler) {
+      onUnauthorizedHandler();
+    }
+  }
 
   if (res.headers.get('Content-Type')?.includes('application/json')) {
     const data = await res.json();

@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
 import { ShieldCheck, ArrowRight, KeyRound } from 'lucide-react';
-import { apiRequest, setMemoryToken } from '../api/client';
+import { apiRequest, setMemoryCsrfToken, setMemoryToken } from '../api/client';
 import type { UserProfile } from '../types/domain';
 import { Button, Field, inputCls } from './ui/Primitives';
 
 interface AuthScreenProps {
   setupRequired: boolean;
+  initialNotice?: string | null;
   onAuthenticated: (user: UserProfile, sessionId: string) => void;
 }
 
-export function AuthScreen({ setupRequired, onAuthenticated }: AuthScreenProps) {
+export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: AuthScreenProps) {
   const [mode, setMode] = useState<'setup' | 'login' | 'recover'>(setupRequired ? 'setup' : 'login');
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -18,7 +19,7 @@ export function AuthScreen({ setupRequired, onAuthenticated }: AuthScreenProps) 
   const [deviceName, setDeviceName] = useState('Poste Windows ERP');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(initialNotice || null);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -36,7 +37,12 @@ export function AuthScreen({ setupRequired, onAuthenticated }: AuthScreenProps) 
       }
       setLoading(true);
       try {
-        const res = await apiRequest<{ token: string; sessionId: string; user: UserProfile }>(
+        const res = await apiRequest<{
+          token: string;
+          csrfToken?: string | null;
+          sessionId: string;
+          user: UserProfile;
+        }>(
           '/api/auth/setup',
           {
             method: 'POST',
@@ -44,6 +50,7 @@ export function AuthScreen({ setupRequired, onAuthenticated }: AuthScreenProps) 
           }
         );
         setMemoryToken(res.token);
+        setMemoryCsrfToken(res.csrfToken ?? null);
         onAuthenticated(res.user, res.sessionId);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Erreur d’activation.');
@@ -71,7 +78,12 @@ export function AuthScreen({ setupRequired, onAuthenticated }: AuthScreenProps) 
 
     setLoading(true);
     try {
-      const res = await apiRequest<{ token: string; sessionId: string; user: UserProfile }>(
+      const res = await apiRequest<{
+        token: string;
+        csrfToken?: string | null;
+        sessionId: string;
+        user: UserProfile;
+      }>(
         '/api/auth/login',
         {
           method: 'POST',
@@ -79,6 +91,7 @@ export function AuthScreen({ setupRequired, onAuthenticated }: AuthScreenProps) 
         }
       );
       setMemoryToken(res.token);
+      setMemoryCsrfToken(res.csrfToken ?? null);
       onAuthenticated(res.user, res.sessionId);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Connexion impossible.');

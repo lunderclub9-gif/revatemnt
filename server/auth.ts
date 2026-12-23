@@ -1,11 +1,34 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { getDb } from './db';
+import {
+  getAllowedOrigins,
+  isAllowedOrigin,
+  isSecureRequest,
+  timingSafeStringEqual,
+} from './security';
 import { hasPermission } from '../src/domain/rbac';
 import type { ModuleResource, PermissionAction, RoleKey, UserProfile } from '../src/types/domain';
 
 export const SESSION_COOKIE_NAME = 'revetement_session';
-const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+export const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const EPHEMERAL_CSRF_SECRET = crypto.randomBytes(32).toString('hex');
+
+function getCsrfSecret(): string {
+  const configured = process.env.REVETEMENT_SESSION_SECRET?.trim();
+  return configured && configured.length >= 16 ? configured : EPHEMERAL_CSRF_SECRET;
+}
+
+/**
+ * Derives a deterministic per-session HMAC-SHA256 CSRF token.
+ * No extra database columns or migrations are required.
+ */
+export function deriveCsrfToken(sessionId: string): string {
+  return crypto
+    .createHmac('sha256', getCsrfSecret())
+    .update(`revetement-csrf:${sessionId}`, 'utf8')
+    .digest('base64url');
+}
 
 export function hashPassword(password: string): { salt: string; hash: string } {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -45,6 +68,8 @@ declare global {
     interface Request {
       auth?: AuthSession;
       authViaCookie?: boolean;
+      hadSessionCookie?: boolean;
+      sessionExpired?: boolean;
     }
   }
 }
@@ -71,33 +96,38 @@ export function createSession(
   return { rawToken, sessionId, expiresAt };
 }
 
-export function setSessionCookie(req: Request, res: Response, rawToken: string): void {
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http');
-  const isHttps = proto.includes('https');
+function buildCookieAttrs(req: Request, rawToken: string, maxAgeSeconds: number): string {
+  const isHttps = isSecureRequest(req);
+  const isProd = process.env.NODE_ENV === 'production';
+  const sameSitePref = String(process.env.REVETEMENT_COOKIE_SAMESITE || '').trim().toLowerCase();
   const attrs = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawToken)}`,
     'Path=/',
     'HttpOnly',
-    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+    `Max-Age=${maxAgeSeconds}`,
   ];
   if (isHttps) {
-    attrs.push('Secure', 'SameSite=None', 'Partitioned');
+    // Standalone production HTTPS defaults to SameSite=Lax for strong CSRF isolation
+    // while persisting reliably in Windows WebView2 and browsers.
+    // Non-production preview / explicit iframe mode emits SameSite=None; Partitioned.
+    const useNone = sameSitePref === 'none' || (!isProd && sameSitePref !== 'lax');
+    if (useNone) {
+      attrs.push('Secure', 'SameSite=None', 'Partitioned');
+    } else {
+      attrs.push('Secure', 'SameSite=Lax');
+    }
   } else {
     attrs.push('SameSite=Lax');
   }
-  res.setHeader('Set-Cookie', attrs.join('; '));
+  return attrs.join('; ');
+}
+
+export function setSessionCookie(req: Request, res: Response, rawToken: string): void {
+  res.setHeader('Set-Cookie', buildCookieAttrs(req, rawToken, Math.floor(SESSION_TTL_MS / 1000)));
 }
 
 export function clearSessionCookie(req: Request, res: Response): void {
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http');
-  const isHttps = proto.includes('https');
-  const attrs = [`${SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly', 'Max-Age=0'];
-  if (isHttps) {
-    attrs.push('Secure', 'SameSite=None', 'Partitioned');
-  } else {
-    attrs.push('SameSite=Lax');
-  }
-  res.setHeader('Set-Cookie', attrs.join('; '));
+  res.setHeader('Set-Cookie', buildCookieAttrs(req, '', 0));
 }
 
 function parseCookieHeader(cookieHeader: string | undefined): Record<string, string> {
@@ -108,7 +138,12 @@ function parseCookieHeader(cookieHeader: string | undefined): Record<string, str
     if (idx === -1) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      // Safely ignore malformed percent-encoded cookie values instead of throwing 500
+    }
   }
   return out;
 }
@@ -134,12 +169,22 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
   let viaCookie = false;
 
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    rawToken = authHeader.slice(7).trim();
+    const candidate = authHeader.slice(7).trim();
+    if (candidate) {
+      rawToken = candidate;
+    }
   } else {
     const cookies = parseCookieHeader(req.headers.cookie);
-    if (cookies[SESSION_COOKIE_NAME]) {
-      rawToken = cookies[SESSION_COOKIE_NAME];
-      viaCookie = true;
+    if (Object.prototype.hasOwnProperty.call(cookies, SESSION_COOKIE_NAME)) {
+      req.hadSessionCookie = true;
+      const candidate = cookies[SESSION_COOKIE_NAME];
+      // Reject obviously malformed tokens (empty, control chars, absurd length)
+      if (candidate && candidate.length >= 16 && candidate.length <= 256 && !/[\s;]/.test(candidate)) {
+        rawToken = candidate;
+        viaCookie = true;
+      }
+    } else if (req.headers.cookie && req.headers.cookie.includes(`${SESSION_COOKIE_NAME}=`)) {
+      req.hadSessionCookie = true;
     }
   }
 
@@ -156,10 +201,14 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
     )
     .get(tokenHash) as Record<string, unknown> | undefined;
 
-  if (!row) return next();
-  if (row.revoked_at) return next();
-  if (Number(row.is_active) !== 1) return next();
-  if (String(row.expires_at) < new Date().toISOString()) return next();
+  if (!row) {
+    if (viaCookie) req.sessionExpired = true;
+    return next();
+  }
+  if (row.revoked_at || Number(row.is_active) !== 1 || String(row.expires_at) < new Date().toISOString()) {
+    if (viaCookie) req.sessionExpired = true;
+    return next();
+  }
 
   db.prepare('UPDATE sessions SET last_active_at = ? WHERE id = ?').run(new Date().toISOString(), String(row.session_id));
 
@@ -171,28 +220,56 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
   next();
 }
 
+/**
+ * Validates dual-layer CSRF protection for cookie-authenticated mutations:
+ * 1. Origin / Referer host check (and Sec-Fetch-Site rejection for cross-site requests)
+ *    against the trusted host or explicit allowlist — never bypassed by X-Requested-With.
+ * 2. Per-session HMAC-SHA256 CSRF token check (`X-CSRF-Token`) compared in constant time.
+ *
+ * Requests authenticated exclusively via `Authorization: Bearer` (Android native client)
+ * are exempt because browsers never send Bearer headers automatically.
+ */
+export function validateCookieCsrf(req: Request): { ok: boolean; error?: string } {
+  if (!req.authViaCookie) return { ok: true };
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return { ok: true };
+
+  const allowedOrigins = getAllowedOrigins();
+  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+  const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer.trim() : '';
+  const fetchSite = String(req.headers['sec-fetch-site'] || '').trim().toLowerCase();
+
+  if (originHeader) {
+    if (!isAllowedOrigin(req, originHeader, allowedOrigins)) {
+      return { ok: false, error: 'Origine de requête non autorisée (protection CSRF).' };
+    }
+  } else if (refererHeader) {
+    if (!isAllowedOrigin(req, refererHeader, allowedOrigins)) {
+      return { ok: false, error: 'Référent de requête non autorisé (protection CSRF).' };
+    }
+  } else if (fetchSite === 'cross-site') {
+    return { ok: false, error: 'Requête inter-sites refusée (protection CSRF).' };
+  }
+
+  if (!req.auth?.sessionId) {
+    return { ok: false, error: 'Session invalide (protection CSRF).' };
+  }
+  const csrfHeader = typeof req.headers['x-csrf-token'] === 'string' ? req.headers['x-csrf-token'].trim() : '';
+  if (!csrfHeader || !timingSafeStringEqual(csrfHeader, deriveCsrfToken(req.auth.sessionId))) {
+    return { ok: false, error: 'Jeton CSRF manquant ou invalide. Rechargez la page et réessayez.' };
+  }
+
+  return { ok: true };
+}
+
 export function requireAuth(req: Request, res: Response, next: NextFunction): void {
   if (!req.auth) {
     res.status(401).json({ error: 'Authentification requise. Veuillez vous connecter.' });
     return;
   }
-  // CSRF check on cookie-authenticated mutations
-  if (req.authViaCookie && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
-    const origin = req.headers.origin;
-    const xReq = req.headers['x-requested-with'];
-    if (origin) {
-      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
-      try {
-        const originHost = new URL(origin).host;
-        if (expectedHost && originHost !== expectedHost && !xReq) {
-          res.status(403).json({ error: 'Origine de requête non autorisée.' });
-          return;
-        }
-      } catch {
-        res.status(403).json({ error: 'Origine de requête invalide.' });
-        return;
-      }
-    }
+  const csrf = validateCookieCsrf(req);
+  if (!csrf.ok) {
+    res.status(403).json({ error: csrf.error || 'Requête refusée (protection CSRF).' });
+    return;
   }
   next();
 }
