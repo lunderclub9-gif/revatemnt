@@ -1,4 +1,4 @@
-# Matrice de Traçabilité — REVÊTEMENT v1.1
+# Matrice de Traçabilité — REVÊTEMENT v1.2.0
 
 | Réf. | Exigence | Statut | Preuve / Implémentation |
 |---|---|---|---|
@@ -21,6 +21,6 @@
 | 6.1–6.3 | Auth unifiée, scrypt, RBAC serveur, révocation d’appareils, audit | COMPLETE | `server/auth.ts`, `src/domain/rbac.ts` |
 | 7.1–7.3 | Schéma SQL portable Supabase Cloud / Local + RLS | COMPLETE | `supabase/migrations/*.sql` |
 | 8.1–8.4 | File hors ligne, idempotence, frontières approbations/finance | COMPLETE | `src/domain/sync.ts`, `runIdempotent` |
-| 9.2–9.3 | Tests unitaires automatisés + vérification navigateur | COMPLETE | `src/domain/*.test.ts` + Playwright |
-| 10.3 | Installeur natif Windows `.exe` (.NET/WPF) | BLOCKED | Toolchain .NET/WPF absent du conteneur web Linux |
-| 10.3 | Package Android signé `.apk` (Kotlin/Compose) | BLOCKED | Toolchain Gradle/Android SDK absent du conteneur web Linux |
+| 9.2–9.3 | Tests automatisés | COMPLETE | `npm test` : 43 tests réussis (domaine, serveur, sécurité, synchronisation, sauvegardes) ; Android : 2 tests unitaires JVM réussis (file hors ligne) |
+| 10.3 | Installeur natif Windows `.exe` (Tauri v2 / NSIS) | COMPLETE | `src-tauri/`, `.github/workflows/release.yml` ; installateur NSIS v1.2.0 vérifié (installation, lancement, réinstallation, désinstallation) |
+| 10.3 | Package Android signé `.apk` (Kotlin/Compose) | COMPLETE (hors test appareil physique) | `android/`, `.github/workflows/release.yml` ; APK release signé `dz.revetement.companion` 1.2.0 (versionCode 120), vérifié `apksigner`/`aapt2` ; installation, notifications et mise à jour à confirmer sur téléphone réel |

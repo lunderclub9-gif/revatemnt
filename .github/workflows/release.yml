@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v*'
   workflow_dispatch:
 
 permissions:
@@ -15,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.value }}
+      android_code: ${{ steps.version.outputs.android_code }}
     steps:
       - uses: actions/checkout@v4
       - name: Check package, Tauri, Rust and Android versions
@@ -33,6 +36,11 @@ jobs:
           echo "Cargo: $cargo_version"
           echo "Android: $android_version (code $android_code)"
 
+          if [ -z "$android_code" ] || ! [[ "$android_code" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unable to read a numeric versionCode from android/app/build.gradle.kts."
+            exit 1
+          fi
+
           for value in "$tauri_version" "$cargo_version" "$android_version"; do
             if [ "$value" != "$package_version" ]; then
               echo "::error::Version mismatch: package.json=$package_version, other manifest=$value"
@@ -40,8 +48,10 @@ jobs:
             fi
           done
 
-          if [ "$android_code" != "120" ]; then
-            echo "::error::Unexpected Android versionCode: $android_code (expected 120 for v1.2.0)"
+          IFS=. read -r major minor patch <<< "$package_version"
+          expected_code=$((10#$major * 100 + 10#$minor * 10 + 10#$patch))
+          if [ "$android_code" != "$expected_code" ]; then
+            echo "::error::Android versionCode=$android_code does not match versionName=$package_version (expected $expected_code)."
             exit 1
           fi
 
@@ -54,11 +64,12 @@ jobs:
           fi
 
           echo "value=$package_version" >> "$GITHUB_OUTPUT"
+          echo "android_code=$android_code" >> "$GITHUB_OUTPUT"
 
   build-windows:
     name: Build Windows NSIS installer
     needs: [verify-version]
-    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -85,6 +96,7 @@ jobs:
             Where-Object { $_.Name -like "*$version*x64-setup.exe" } |
             Select-Object -First 1
           if (-not $exe) { throw "Aucun installeur NSIS x64 correspondant à la version $version." }
+          if ($exe.Length -le 1MB) { throw "L'installateur généré paraît anormalement petit ($($exe.Length) octets)." }
           $hash = Get-FileHash -Path $exe.FullName -Algorithm SHA256
           Write-Host "Installer: $($exe.Name) ($([math]::Round($exe.Length / 1MB, 2)) Mo)"
           Write-Host "$($hash.Hash)  $($exe.Name)"
@@ -98,7 +110,7 @@ jobs:
   build-android:
     name: Build signed Android release APK
     needs: [verify-version]
-    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -176,12 +188,17 @@ jobs:
         working-directory: android
         env:
           APP_VERSION: ${{ needs.verify-version.outputs.version }}
+          ANDROID_VERSION_CODE: ${{ needs.verify-version.outputs.android_code }}
           KEYSTORE_PATH: release.keystore
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
+          if [ ! -s release.keystore ]; then
+            echo "::error::android/release.keystore is missing or empty."
+            exit 1
+          fi
           gradle assembleRelease --no-daemon --max-workers=2
           APK_SRC=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' ! -name '*unsigned*' -print -quit)
           if [ -z "${APK_SRC:-}" ]; then
@@ -192,7 +209,8 @@ jobs:
 
           BUILD_TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
           BADGING=$("$BUILD_TOOLS/aapt2" dump badging revetement-companion-release.apk)
-          echo "$BADGING" | grep -Fq "name='dz.revetement.companion' versionCode='120' versionName='$APP_VERSION'"
+          echo "$BADGING" | head -n 1
+          echo "$BADGING" | grep -Fq "name='dz.revetement.companion' versionCode='$ANDROID_VERSION_CODE' versionName='$APP_VERSION'"
           if echo "$BADGING" | grep -q "application-debuggable"; then
             echo "::error::Release APK must not be debuggable."
             exit 1
@@ -202,7 +220,7 @@ jobs:
           EXPECTED_CERT_SHA256="3b429a0aa7be37d6a6c390c2025cbe60c8ddc6ad5d570b99ec7a5e7f76236d9c"
           ACTUAL_CERT_SHA256="$(printf '%s\n' "$SIGNATURE_INFO" | awk -F': ' '/certificate SHA-256 digest:/ {gsub(/[[:space:]]/, "", $2); print tolower($2); exit}')"
           if [ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
-            echo "::error::APK signing certificate does not match the locally verified REVETEMENT release key."
+            echo "::error::APK signing certificate does not match the REVETEMENT release key."
             echo "::error::Expected SHA-256: $EXPECTED_CERT_SHA256"
             echo "::error::Actual SHA-256:   ${ACTUAL_CERT_SHA256:-missing}"
             exit 1
@@ -221,7 +239,7 @@ jobs:
   publish-release:
     name: Publish one GitHub Release with both apps
     needs: [verify-version, build-windows, build-android]
-    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-release-v1.2.0]'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
