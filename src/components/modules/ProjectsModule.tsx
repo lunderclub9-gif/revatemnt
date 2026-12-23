@@ -1,10 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, ArrowLeft, CheckCircle2, XCircle, Clock, Trash2, Paperclip, Search, Briefcase, PlayCircle, ShieldCheck } from 'lucide-react';
+import {
+  Plus,
+  ArrowLeft,
+  CheckCircle2,
+  XCircle,
+  Clock,
+  Trash2,
+  Paperclip,
+  Search,
+  Briefcase,
+  PlayCircle,
+  ShieldCheck,
+  Calculator,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+} from 'lucide-react';
 import { apiRequest } from '../../api/client';
+import { computeCoatingEstimate } from '../../domain/finance';
 import { PROJECT_STATUS_LABELS } from '../../i18n/strings';
 import { getAllowedNextProjectStatuses } from '../../domain/workflow';
 import { hasPermission } from '../../domain/rbac';
-import type { Activity, LanguageCode, Partner, Project, ProjectStatus, RoleKey } from '../../types/domain';
+import type { Activity, LanguageCode, Partner, Project, ProjectStatus, RoleKey, StockProduct } from '../../types/domain';
 import { EntityDocumentsDrawer } from '../EntityDocumentsDrawer';
 import {
   Button,
@@ -26,6 +43,35 @@ function addDaysIso(days: number): string {
   const d = new Date();
   d.setDate(d.getDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+interface ProjectProfitability {
+  projectId: string;
+  reference: string;
+  surfaceM2: number;
+  budgetMinor: number;
+  plannedRevenueHtMinor: number;
+  quotedHtMinor: number;
+  quotedTtcMinor: number;
+  invoicedHtMinor: number;
+  invoicedTtcMinor: number;
+  collectedTtcMinor: number;
+  unpaidTtcMinor: number;
+  materialsCostMinor: number;
+  materialsMovementCount: number;
+  expensesHtMinor: number;
+  expensesTtcMinor: number;
+  recordedProjectCostMinor: number;
+  trackedCostMinor: number;
+  effectiveCostMinor: number;
+  effectiveRevenueHtMinor: number;
+  hasConfirmedRevenue: boolean;
+  laborHours: number;
+  marginMinor: number;
+  marginPercent: number;
+  budgetVarianceMinor: number;
+  isOverBudget: boolean;
+  isLossMaking: boolean;
 }
 
 const DETAIL_TABS = [
@@ -85,6 +131,25 @@ export function ProjectsModule({
   const [deleting, setDeleting] = useState(false);
   const [docsOpen, setDocsOpen] = useState(false);
 
+  // Profitability & coating cost calculator state
+  const [profitability, setProfitability] = useState<ProjectProfitability | null>(null);
+  const [profitLoading, setProfitLoading] = useState(false);
+  const [stockProducts, setStockProducts] = useState<StockProduct[]>([]);
+  const [calcOpen, setCalcOpen] = useState(false);
+  const [calcProductId, setCalcProductId] = useState('');
+  const [calcSurface, setCalcSurface] = useState('');
+  const [calcConsumption, setCalcConsumption] = useState('0.35');
+  const [calcCoats, setCalcCoats] = useState('2');
+  const [calcWastePct, setCalcWastePct] = useState('5');
+  const [calcContainerSize, setCalcContainerSize] = useState('20');
+  const [calcUnitCostDzd, setCalcUnitCostDzd] = useState('0');
+  const [calcLaborPerM2Dzd, setCalcLaborPerM2Dzd] = useState('0');
+  const [calcEquipmentDzd, setCalcEquipmentDzd] = useState('0');
+  const [calcTransportDzd, setCalcTransportDzd] = useState('0');
+  const [calcDiscountPct, setCalcDiscountPct] = useState('0');
+
+  const canSeeFinancials = ['OWNER', 'ADMIN', 'MANAGER', 'ACCOUNTANT'].includes(role);
+
   async function loadList() {
     setLoading(true);
     try {
@@ -112,7 +177,24 @@ export function ProjectsModule({
     try {
       const full = await apiRequest<Project>(`/api/projects/${id}`);
       setSelected(full);
+      setCalcSurface(full.surfaceM2 > 0 ? String(full.surfaceM2) : '');
       setTab('overview');
+      setProfitability(null);
+      if (canSeeFinancials) {
+        setProfitLoading(true);
+        apiRequest<ProjectProfitability>(`/api/projects/${id}/profitability`)
+          .then((res) => setProfitability(res))
+          .catch(() => setProfitability(null))
+          .finally(() => setProfitLoading(false));
+      }
+      if (hasPermission(role, 'stock', 'view') && stockProducts.length === 0) {
+        apiRequest<{ products?: StockProduct[] } | StockProduct[]>('/api/stock')
+          .then((res) => {
+            const list = Array.isArray(res) ? res : res.products || [];
+            setStockProducts(list);
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossible d’ouvrir le chantier.');
     }
@@ -567,28 +649,267 @@ export function ProjectsModule({
         )}
 
         {tab === 'finance' && (
-          <Panel className="p-6 grid gap-6 sm:grid-cols-3">
-            {selected.revenueMinor > 0 || selected.budgetMinor > 0 ? (
-              <>
-                <div>
-                  <p className="text-xs text-[var(--text-secondary)]">Budget prévu</p>
-                  <CurrencyText minorUnits={selected.budgetMinor} className="mt-1 block text-xl font-semibold" />
-                </div>
-                <div>
-                  <p className="text-xs text-[var(--text-secondary)]">Coût réel engagé</p>
-                  <CurrencyText minorUnits={selected.actualCostMinor} className="mt-1 block text-xl font-semibold text-[var(--warning)]" />
-                </div>
-                <div>
-                  <p className="text-xs text-[var(--text-secondary)]">Chiffre d’affaires HT</p>
-                  <CurrencyText minorUnits={selected.revenueMinor} className="mt-1 block text-xl font-semibold text-[var(--success)]" />
-                </div>
-              </>
+          <div className="space-y-6">
+            {!canSeeFinancials ? (
+              <Panel className="p-6">
+                <p className="text-sm text-[var(--text-secondary)]">
+                  Les données financières détaillées sont réservées aux rôles autorisés.
+                </p>
+              </Panel>
+            ) : profitLoading ? (
+              <LoadingRows count={3} />
             ) : (
-              <p className="sm:col-span-3 text-sm text-[var(--text-secondary)]">
-                Les données financières détaillées sont réservées aux rôles autorisés.
-              </p>
+              <>
+                {profitability && (profitability.isLossMaking || profitability.isOverBudget) && (
+                  <div className="flex items-start gap-3 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-semibold">
+                        {profitability.isLossMaking ? 'Alerte rentabilité : marge négative' : 'Alerte budget : coût réel supérieur au budget'}
+                      </p>
+                      <p className="text-xs opacity-90">
+                        Vérifiez les sorties de stock, dépenses engagées et avenants à facturer.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <Panel className="p-6 space-y-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
+                    <div>
+                      <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">
+                        Rentabilité du chantier
+                      </h3>
+                      <p className="text-xs text-[var(--text-secondary)]">
+                        Consolidation temps réel des factures, devis, sorties de stock, dépenses et heures terrain.
+                      </p>
+                    </div>
+                    {profitability && (
+                      <StatusText
+                        label={profitability.hasConfirmedRevenue ? 'CA facturé confirmé' : 'Estimation (budget / devis)'}
+                        tone={profitability.hasConfirmedRevenue ? 'success' : 'warning'}
+                      />
+                    )}
+                  </div>
+
+                  {profitability ? (
+                    <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Budget prévu (HT)</p>
+                        <CurrencyText minorUnits={profitability.budgetMinor} className="mt-1 block text-lg font-semibold" />
+                      </div>
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          {profitability.hasConfirmedRevenue ? 'Facturé (HT)' : 'Devis / CA prévu (HT)'}
+                        </p>
+                        <CurrencyText minorUnits={profitability.effectiveRevenueHtMinor} className="mt-1 block text-lg font-semibold text-[var(--success)]" />
+                        <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          Encaissé TTC : <CurrencyText minorUnits={profitability.collectedTtcMinor} />
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Coût effectif (HT)</p>
+                        <CurrencyText minorUnits={profitability.effectiveCostMinor} className="mt-1 block text-lg font-semibold text-[var(--warning)]" />
+                        <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                          Stock : <CurrencyText minorUnits={profitability.materialsCostMinor} /> · Dép. : <CurrencyText minorUnits={profitability.expensesHtMinor} />
+                        </p>
+                      </div>
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Marge brute estimée</p>
+                        <CurrencyText
+                          minorUnits={profitability.marginMinor}
+                          className={`mt-1 block text-lg font-semibold ${
+                            profitability.marginMinor < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
+                          }`}
+                        />
+                        <p className="mt-0.5 text-[11px] text-[var(--text-muted)] font-mono-tabular">
+                          {profitability.marginPercent}% · {profitability.laborHours} h terrain
+                        </p>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="grid gap-6 sm:grid-cols-3">
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Budget prévu</p>
+                        <CurrencyText minorUnits={selected.budgetMinor} className="mt-1 block text-xl font-semibold" />
+                      </div>
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Coût réel engagé</p>
+                        <CurrencyText minorUnits={selected.actualCostMinor} className="mt-1 block text-xl font-semibold text-[var(--warning)]" />
+                      </div>
+                      <div>
+                        <p className="text-xs text-[var(--text-secondary)]">Chiffre d’affaires HT</p>
+                        <CurrencyText minorUnits={selected.revenueMinor} className="mt-1 block text-xl font-semibold text-[var(--success)]" />
+                      </div>
+                    </div>
+                  )}
+
+                  {profitability && (
+                    <div className="grid gap-3 border-t border-[var(--border-subtle)] pt-4 text-xs sm:grid-cols-3 text-[var(--text-secondary)]">
+                      <div className="flex items-center justify-between sm:block">
+                        <span>Reste à encaisser (TTC)</span>
+                        <CurrencyText minorUnits={profitability.unpaidTtcMinor} className="sm:mt-0.5 sm:block font-semibold text-[var(--text-primary)]" />
+                      </div>
+                      <div className="flex items-center justify-between sm:block">
+                        <span>Écart vs budget</span>
+                        <CurrencyText
+                          minorUnits={profitability.budgetVarianceMinor}
+                          className={`sm:mt-0.5 sm:block font-semibold ${
+                            profitability.budgetVarianceMinor < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
+                          }`}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between sm:block">
+                        <span>Sorties de stock rattachées</span>
+                        <p className="sm:mt-0.5 font-mono-tabular font-semibold text-[var(--text-primary)]">
+                          {profitability.materialsMovementCount} mouvement(s)
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </Panel>
+
+                {/* Collapsible Industrial Coating Material & Cost Calculator */}
+                {(() => {
+                  const estimate = computeCoatingEstimate({
+                    surfaceM2: Number(calcSurface) || 0,
+                    consumptionPerM2: Number(calcConsumption) || 0,
+                    coats: Number(calcCoats) || 0,
+                    wastePercent: Number(calcWastePct) || 0,
+                    containerSize: Number(calcContainerSize) || 0,
+                    unitCostMinor: Math.round((Number(calcUnitCostDzd) || 0) * 100),
+                    laborCostPerM2Minor: Math.round((Number(calcLaborPerM2Dzd) || 0) * 100),
+                    equipmentCostMinor: Math.round((Number(calcEquipmentDzd) || 0) * 100),
+                    transportCostMinor: Math.round((Number(calcTransportDzd) || 0) * 100),
+                    discountPercent: Number(calcDiscountPct) || 0,
+                  });
+                  const selectedProd = stockProducts.find((p) => p.id === calcProductId);
+                  return (
+                    <Panel className="overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setCalcOpen((v) => !v)}
+                        className="flex w-full items-center justify-between gap-3 px-6 py-4 text-left hover:bg-[var(--bg-panel-elevated)]/40 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3">
+                          <Calculator className="h-4 w-4 text-[var(--accent-text)]" />
+                          <div>
+                            <p className="text-sm font-semibold text-[var(--text-primary)]">
+                              Calculateur de consommation &amp; coût chantier
+                            </p>
+                            <p className="text-xs text-[var(--text-secondary)]">
+                              Estimation précise en fonction de la surface, des couches, du conditionnement et de la marge de perte.
+                            </p>
+                          </div>
+                        </div>
+                        {calcOpen ? (
+                          <ChevronUp className="h-4 w-4 text-[var(--text-muted)]" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-[var(--text-muted)]" />
+                        )}
+                      </button>
+                      {calcOpen && (
+                        <div className="border-t border-[var(--border-subtle)] p-6 space-y-5">
+                          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                            <Field label="Produit du stock (optionnel)">
+                              <select
+                                value={calcProductId}
+                                onChange={(e) => {
+                                  const pid = e.target.value;
+                                  setCalcProductId(pid);
+                                  const prod = stockProducts.find((p) => p.id === pid);
+                                  if (prod) {
+                                    if (prod.consumptionPerM2 > 0) setCalcConsumption(String(prod.consumptionPerM2));
+                                    if (prod.coatsDefault > 0) setCalcCoats(String(prod.coatsDefault));
+                                    setCalcContainerSize('0');
+                                    setCalcUnitCostDzd(String((prod.unitCostMinor / 100).toFixed(2)));
+                                  }
+                                }}
+                                className={inputCls}
+                              >
+                                <option value="">Saisie manuelle</option>
+                                {stockProducts.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.sku} — {p.name}
+                                  </option>
+                                ))}
+                              </select>
+                            </Field>
+                            <Field label="Surface (m²)">
+                              <input type="number" min="0" step="0.1" value={calcSurface} onChange={(e) => setCalcSurface(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label={`Consommation (${selectedProd?.unit || 'kg/L'} / m²)`}>
+                              <input type="number" min="0" step="0.01" value={calcConsumption} onChange={(e) => setCalcConsumption(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label="Nombre de couches">
+                              <input type="number" min="1" step="1" value={calcCoats} onChange={(e) => setCalcCoats(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label="Perte / marge (%)">
+                              <input type="number" min="0" max="100" step="0.5" value={calcWastePct} onChange={(e) => setCalcWastePct(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label="Contenance seau (0 = au kg/L)">
+                              <input type="number" min="0" step="0.5" value={calcContainerSize} onChange={(e) => setCalcContainerSize(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label={Number(calcContainerSize) > 0 ? 'Prix / seau (DA HT)' : 'Prix unitaire (DA HT)'}>
+                              <input type="number" min="0" step="0.01" value={calcUnitCostDzd} onChange={(e) => setCalcUnitCostDzd(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label="Main d’œuvre (DA / m²)">
+                              <input type="number" min="0" step="0.01" value={calcLaborPerM2Dzd} onChange={(e) => setCalcLaborPerM2Dzd(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label="Matériel / échafaudage (DA HT)">
+                              <input type="number" min="0" step="0.01" value={calcEquipmentDzd} onChange={(e) => setCalcEquipmentDzd(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label="Transport / logistique (DA HT)">
+                              <input type="number" min="0" step="0.01" value={calcTransportDzd} onChange={(e) => setCalcTransportDzd(e.target.value)} className={inputCls} />
+                            </Field>
+                            <Field label="Remise commerciale (%)">
+                              <input type="number" min="0" max="100" step="0.5" value={calcDiscountPct} onChange={(e) => setCalcDiscountPct(e.target.value)} className={inputCls} />
+                            </Field>
+                          </div>
+
+                          <div className="grid gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/70 p-4 sm:grid-cols-2 lg:grid-cols-4">
+                            <div>
+                              <p className="text-[11px] text-[var(--text-secondary)]">Quantité nette / avec perte</p>
+                              <p className="mt-1 font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">
+                                {estimate.netQuantity} / {estimate.grossQuantityWithWaste} {selectedProd?.unit || 'u'}
+                              </p>
+                              {estimate.containersNeeded > 0 && (
+                                <p className="text-[11px] text-[var(--accent-text)] font-medium">
+                                  {estimate.containersNeeded} contenant(s) à commander
+                                </p>
+                              )}
+                            </div>
+                            <div>
+                              <p className="text-[11px] text-[var(--text-secondary)]">Matières + Main d’œuvre</p>
+                              <p className="mt-1 text-sm font-semibold text-[var(--text-primary)]">
+                                <CurrencyText minorUnits={estimate.materialCostMinor + estimate.laborCostMinor} />
+                              </p>
+                              <p className="text-[11px] text-[var(--text-muted)]">
+                                Mat. : <CurrencyText minorUnits={estimate.materialCostMinor} />
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-[11px] text-[var(--text-secondary)]">Coût estimé / m² (HT)</p>
+                              <CurrencyText minorUnits={estimate.costPerM2Minor} className="mt-1 block text-sm font-semibold text-[var(--text-primary)]" />
+                              {estimate.discountMinor > 0 && (
+                                <p className="text-[11px] text-[var(--text-muted)]">
+                                  Remise : -<CurrencyText minorUnits={estimate.discountMinor} />
+                                </p>
+                              )}
+                            </div>
+                            <div>
+                              <p className="text-[11px] text-[var(--text-secondary)]">Total estimé chantier (HT)</p>
+                              <CurrencyText minorUnits={estimate.totalHtMinor} className="mt-1 block text-lg font-semibold text-[var(--success)]" />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </Panel>
+                  );
+                })()}
+              </>
             )}
-          </Panel>
+          </div>
         )}
 
         <ConfirmDeleteModal

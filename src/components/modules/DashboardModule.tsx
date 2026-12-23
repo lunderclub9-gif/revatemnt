@@ -42,6 +42,7 @@ import {
   CurrencyText,
   EmptyState,
   ErrorState,
+  FilterTabs,
   LoadingRows,
   MetricTile,
   Panel,
@@ -73,6 +74,7 @@ interface DashboardData {
     unpaidInvoicesMinor: number;
     overdueInvoicesCount: number;
     expensesMinor: number;
+    netProfitMinor?: number;
     cashBalanceMinor: number;
   };
   alertsSummary?: {
@@ -150,6 +152,42 @@ function getRoleDefaultWidgets(role: RoleKey): WidgetPref[] {
   return DEFAULT_WIDGETS;
 }
 
+type PeriodKey = 'ALL' | 'TODAY' | 'WEEK' | 'MONTH' | 'QUARTER' | 'YEAR';
+
+const PERIOD_TABS: Array<{ key: PeriodKey; label: string }> = [
+  { key: 'ALL', label: 'Tout' },
+  { key: 'TODAY', label: "Aujourd'hui" },
+  { key: 'WEEK', label: 'Semaine' },
+  { key: 'MONTH', label: 'Ce mois' },
+  { key: 'QUARTER', label: 'Trimestre' },
+  { key: 'YEAR', label: 'Cette année' },
+];
+
+function computePeriodRange(period: PeriodKey): { from?: string; to?: string } {
+  if (period === 'ALL') return {};
+  const now = new Date();
+  const toIso = (d: Date) => d.toISOString().slice(0, 10);
+  const today = toIso(now);
+  if (period === 'TODAY') return { from: today, to: today };
+  if (period === 'WEEK') {
+    const day = now.getUTCDay();
+    const diffToMon = (day + 6) % 7;
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - diffToMon));
+    return { from: toIso(start), to: today };
+  }
+  if (period === 'MONTH') {
+    const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+    return { from: toIso(start), to: today };
+  }
+  if (period === 'QUARTER') {
+    const qStartMonth = Math.floor(now.getUTCMonth() / 3) * 3;
+    const start = new Date(Date.UTC(now.getUTCFullYear(), qStartMonth, 1));
+    return { from: toIso(start), to: today };
+  }
+  const start = new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+  return { from: toIso(start), to: today };
+}
+
 export function DashboardModule({
   userFirstName,
   userFullName,
@@ -175,14 +213,17 @@ export function DashboardModule({
   const [widgets, setWidgets] = useState<WidgetPref[]>(() => getRoleDefaultWidgets(role));
   const [customizing, setCustomizing] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
+  const [period, setPeriod] = useState<PeriodKey>('ALL');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadDashboard = () => {
+  const loadDashboard = (targetPeriod: PeriodKey = period) => {
     setLoading(true);
     setError(null);
+    const range = computePeriodRange(targetPeriod);
+    const qs = range.from && range.to ? `?from=${range.from}&to=${range.to}` : '';
     Promise.all([
-      apiRequest<DashboardData>('/api/dashboard'),
+      apiRequest<DashboardData>(`/api/dashboard${qs}`),
       apiRequest<{ dashboardWidgets: WidgetPref[] }>('/api/preferences').catch(() => ({
         dashboardWidgets: [],
       })),
@@ -208,8 +249,8 @@ export function DashboardModule({
   };
 
   useEffect(() => {
-    loadDashboard();
-  }, []);
+    loadDashboard(period);
+  }, [period]);
 
   const persistWidgets = async (next: WidgetPref[]) => {
     const normalized = next.map((w, idx) => ({ ...w, order: idx }));
@@ -250,7 +291,7 @@ export function DashboardModule({
     return (
       <ErrorState
         message={error || 'Impossible de charger le tableau de bord.'}
-        onRetry={loadDashboard}
+        onRetry={() => loadDashboard()}
       />
     );
   }
@@ -352,8 +393,8 @@ export function DashboardModule({
                   label="Trésorerie disponible"
                   value={formatMoney(data.kpis.cashBalanceMinor, data.currency)}
                   Icon={Wallet}
-                  meta={`Dépenses : ${formatMoney(data.kpis.expensesMinor, data.currency)}`}
-                  tone="accent"
+                  meta={`Résultat net : ${formatMoney(data.kpis.netProfitMinor ?? (data.kpis.revenueMinor - data.kpis.expensesMinor), data.currency)}`}
+                  tone={(data.kpis.netProfitMinor ?? (data.kpis.revenueMinor - data.kpis.expensesMinor)) < 0 ? 'danger' : 'accent'}
                   onClick={() => onNavigate('finance')}
                 />
                 <MetricTile
@@ -885,6 +926,21 @@ export function DashboardModule({
           </Button>
         </div>
       </div>
+
+      {data.showFinance && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <FilterTabs
+            items={PERIOD_TABS}
+            active={period}
+            onChange={(key) => setPeriod(key as PeriodKey)}
+          />
+          {period !== 'ALL' && (
+            <span className="text-xs text-[var(--text-muted)]">
+              Revenus, encaissements, dépenses et résultat filtrés sur la période sélectionnée
+            </span>
+          )}
+        </div>
+      )}
 
       {customizing && (
         <Panel className="p-4 space-y-3 border-[var(--accent-hover)]/40">

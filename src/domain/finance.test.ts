@@ -8,6 +8,7 @@ import {
   resolvePaymentStatus,
   allocateProjectMetricsByActivity,
   estimateMaterialQuantity,
+  computeCoatingEstimate,
 } from './finance';
 
 test('roundHalfUp rounds exact halves away from zero', () => {
@@ -67,4 +68,53 @@ test('allocateProjectMetricsByActivity never double-counts multi-activity projec
 
 test('estimateMaterialQuantity computes configurable consumption per m2 with waste', () => {
   assert.equal(estimateMaterialQuantity(200, 0.35, 2, 5), 147);
+});
+
+test('computeCoatingEstimate rounds up whole containers and calculates exact centime breakdown', () => {
+  // 200 m² × 0.35 kg/m² × 2 coats = 140 kg; +5% waste = 147 kg; 20 kg containers -> 8 seaux
+  const res = computeCoatingEstimate({
+    surfaceM2: 200,
+    consumptionPerM2: 0.35,
+    coats: 2,
+    wastePercent: 5,
+    containerSize: 20,
+    unitCostMinor: 2500000, // 25 000.00 DA / seau
+    laborCostPerM2Minor: 80000, // 800.00 DA / m²
+    equipmentCostMinor: 1500000, // 15 000.00 DA
+    transportCostMinor: 1000000, // 10 000.00 DA
+    discountPercent: 10,
+  });
+  assert.equal(res.netQuantity, 140);
+  assert.equal(res.grossQuantityWithWaste, 147);
+  assert.equal(res.containersNeeded, 8);
+  assert.equal(res.materialCostMinor, 20000000);
+  assert.equal(res.laborCostMinor, 16000000);
+  assert.equal(res.subtotalHtMinor, 38500000);
+  assert.equal(res.discountMinor, 3850000);
+  assert.equal(res.totalHtMinor, 34650000);
+  assert.equal(res.costPerM2Minor, 173250);
+});
+
+test('computeCoatingEstimate supports continuous unit pricing and handles zero surface safely', () => {
+  const continuous = computeCoatingEstimate({
+    surfaceM2: 100,
+    consumptionPerM2: 0.5,
+    coats: 2,
+    wastePercent: 10,
+    containerSize: 0,
+    unitCostMinor: 100000, // 1 000.00 DA / kg
+  });
+  assert.equal(continuous.grossQuantityWithWaste, 110);
+  assert.equal(continuous.containersNeeded, 0);
+  assert.equal(continuous.materialCostMinor, 11000000);
+  assert.equal(continuous.costPerM2Minor, 110000);
+
+  const empty = computeCoatingEstimate({
+    surfaceM2: 0,
+    consumptionPerM2: 0.4,
+    coats: 2,
+    unitCostMinor: 100000,
+  });
+  assert.equal(empty.totalHtMinor, 0);
+  assert.equal(empty.costPerM2Minor, 0);
 });

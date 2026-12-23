@@ -91,6 +91,16 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   const showFinance = canSeeCompanyFinancials(role);
   const todayIso = new Date().toISOString().slice(0, 10);
 
+  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const rawFrom = typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : null;
+  const rawTo = typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : null;
+  if ((rawFrom && !isoDateRe.test(rawFrom)) || (rawTo && !isoDateRe.test(rawTo))) {
+    res.status(400).json({ error: 'Format de date invalide (attendu AAAA-MM-JJ).' });
+    return;
+  }
+  const fromDate = rawFrom;
+  const toDate = rawTo;
+
   const projectRows = db
     .prepare(
       `SELECT p.*, c.name AS customer_name, u.full_name AS manager_name
@@ -131,12 +141,42 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   let unpaidInvoices: unknown[] = [];
 
   if (showFinance) {
+    const invClauses = ["type = 'INVOICE'", "status != 'CANCELLED'"];
+    const invParams: string[] = [];
+    if (fromDate) {
+      invClauses.push('issue_date >= ?');
+      invParams.push(fromDate);
+    }
+    if (toDate) {
+      invClauses.push('issue_date <= ?');
+      invParams.push(toDate);
+    }
     const invSummary = db
-      .prepare("SELECT COALESCE(SUM(total_ttc_minor), 0) AS rev, COALESCE(SUM(paid_minor), 0) AS paid, COALESCE(SUM(total_ttc_minor - paid_minor), 0) AS unpaid FROM invoices WHERE type = 'INVOICE' AND status != 'CANCELLED'")
-      .get() as { rev: number; paid: number; unpaid: number };
+      .prepare(
+        `SELECT COALESCE(SUM(total_ttc_minor), 0) AS rev, COALESCE(SUM(paid_minor), 0) AS paid, COALESCE(SUM(total_ttc_minor - paid_minor), 0) AS unpaid FROM invoices WHERE ${invClauses.join(' AND ')}`
+      )
+      .get(...invParams) as { rev: number; paid: number; unpaid: number };
     revenueMinor = Number(invSummary.rev);
-    paymentsReceivedMinor = Number(invSummary.paid);
     unpaidInvoicesMinor = Number(invSummary.unpaid);
+
+    if (fromDate || toDate) {
+      const payClauses: string[] = [];
+      const payParams: string[] = [];
+      if (fromDate) {
+        payClauses.push('payment_date >= ?');
+        payParams.push(fromDate);
+      }
+      if (toDate) {
+        payClauses.push('payment_date <= ?');
+        payParams.push(toDate);
+      }
+      paymentsReceivedMinor = Number(
+        (db.prepare(`SELECT COALESCE(SUM(amount_minor), 0) AS s FROM payments WHERE ${payClauses.join(' AND ')}`).get(...payParams) as { s: number }).s
+      );
+    } else {
+      paymentsReceivedMinor = Number(invSummary.paid);
+    }
+
     overdueInvoicesCount = Number(
       (
         db
@@ -144,8 +184,23 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
           .get(todayIso) as { cnt: number }
       ).cnt
     );
+
+    const expClauses: string[] = [];
+    const expParams: string[] = [];
+    if (fromDate) {
+      expClauses.push('expense_date >= ?');
+      expParams.push(fromDate);
+    }
+    if (toDate) {
+      expClauses.push('expense_date <= ?');
+      expParams.push(toDate);
+    }
     expensesMinor = Number(
-      (db.prepare('SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses').get() as { s: number }).s
+      (
+        db
+          .prepare(`SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses${expClauses.length ? ` WHERE ${expClauses.join(' AND ')}` : ''}`)
+          .get(...expParams) as { s: number }
+      ).s
     );
     cashBalanceMinor = Number(
       (db.prepare('SELECT COALESCE(SUM(balance_minor), 0) AS s FROM bank_accounts').get() as { s: number }).s
@@ -398,6 +453,7 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
     companyName: company.company_name,
     currency: company.currency,
     showFinance,
+    period: { from: fromDate, to: toDate },
     kpis: {
       activeProjects: activeProjects.length,
       completedProjects,
@@ -412,6 +468,7 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
       unpaidInvoicesMinor,
       overdueInvoicesCount,
       expensesMinor,
+      netProfitMinor: revenueMinor - expensesMinor,
       cashBalanceMinor,
     },
     alertsSummary: {
@@ -699,6 +756,103 @@ coreRouter.get('/projects/:id', requirePermission('projects', 'view'), (req, res
     }));
 
   res.json({ ...hydrated, phases, workLogs, inspections });
+});
+
+coreRouter.get('/projects/:id/profitability', requirePermission('projects', 'view'), (req, res) => {
+  if (!canSeeCompanyFinancials(req.auth!.user.role)) {
+    res.status(403).json({ error: 'Accès réservé aux rôles autorisés.' });
+    return;
+  }
+  const db = getDb();
+  const id = String(req.params.id);
+  const project = db
+    .prepare('SELECT id, reference, name, surface_m2, budget_minor, actual_cost_minor, revenue_minor FROM projects WHERE id = ?')
+    .get(id) as
+    | {
+        id: string;
+        reference: string;
+        name: string;
+        surface_m2: number;
+        budget_minor: number;
+        actual_cost_minor: number;
+        revenue_minor: number;
+      }
+    | undefined;
+  if (!project) {
+    res.status(404).json({ error: 'Projet introuvable.' });
+    return;
+  }
+
+  const quotedRow = db
+    .prepare("SELECT COALESCE(SUM(total_ht_minor), 0) AS ht, COALESCE(SUM(total_ttc_minor), 0) AS ttc FROM invoices WHERE project_id = ? AND type = 'QUOTE' AND status != 'CANCELLED'")
+    .get(id) as { ht: number; ttc: number };
+  const invoicedRow = db
+    .prepare("SELECT COALESCE(SUM(total_ht_minor), 0) AS ht, COALESCE(SUM(total_ttc_minor), 0) AS ttc, COALESCE(SUM(paid_minor), 0) AS paid FROM invoices WHERE project_id = ? AND type = 'INVOICE' AND status != 'CANCELLED'")
+    .get(id) as { ht: number; ttc: number; paid: number };
+  const expensesRow = db
+    .prepare('SELECT COALESCE(SUM(amount_ht_minor), 0) AS ht, COALESCE(SUM(amount_ttc_minor), 0) AS ttc FROM expenses WHERE project_id = ?')
+    .get(id) as { ht: number; ttc: number };
+  const stockCostRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(ROUND(m.quantity * p.unit_cost_minor)), 0) AS cost_minor, COALESCE(COUNT(*), 0) AS movement_count
+       FROM stock_movements m
+       JOIN stock_products p ON p.id = m.product_id
+       WHERE m.project_id = ? AND m.kind = 'OUT'`
+    )
+    .get(id) as { cost_minor: number; movement_count: number };
+  const workHoursRow = db
+    .prepare('SELECT COALESCE(SUM(hours_worked), 0) AS hours FROM work_logs WHERE project_id = ?')
+    .get(id) as { hours: number };
+
+  const budgetMinor = Number(project.budget_minor);
+  const recordedProjectCostMinor = Number(project.actual_cost_minor);
+  const plannedRevenueHtMinor = Number(project.revenue_minor);
+  const quotedHtMinor = Number(quotedRow.ht);
+  const quotedTtcMinor = Number(quotedRow.ttc);
+  const invoicedHtMinor = Number(invoicedRow.ht);
+  const invoicedTtcMinor = Number(invoicedRow.ttc);
+  const collectedTtcMinor = Number(invoicedRow.paid);
+  const expensesHtMinor = Number(expensesRow.ht);
+  const expensesTtcMinor = Number(expensesRow.ttc);
+  const materialsCostMinor = Math.trunc(Number(stockCostRow.cost_minor));
+  const trackedCostMinor = materialsCostMinor + expensesHtMinor;
+  const effectiveCostMinor = Math.max(trackedCostMinor, recordedProjectCostMinor);
+  const effectiveRevenueHtMinor = invoicedHtMinor > 0 ? invoicedHtMinor : plannedRevenueHtMinor > 0 ? plannedRevenueHtMinor : quotedHtMinor;
+  const marginMinor = effectiveRevenueHtMinor - effectiveCostMinor;
+  const marginPercent = effectiveRevenueHtMinor > 0 ? Math.round((marginMinor / effectiveRevenueHtMinor) * 1000) / 10 : 0;
+  const budgetVarianceMinor = budgetMinor - effectiveCostMinor;
+  const hasConfirmedRevenue = invoicedHtMinor > 0;
+  const isOverBudget = budgetMinor > 0 && effectiveCostMinor > budgetMinor;
+  const isLossMaking = effectiveRevenueHtMinor > 0 && marginMinor < 0;
+
+  res.json({
+    projectId: project.id,
+    reference: project.reference,
+    surfaceM2: Number(project.surface_m2),
+    budgetMinor,
+    plannedRevenueHtMinor,
+    quotedHtMinor,
+    quotedTtcMinor,
+    invoicedHtMinor,
+    invoicedTtcMinor,
+    collectedTtcMinor,
+    unpaidTtcMinor: Math.max(0, invoicedTtcMinor - collectedTtcMinor),
+    materialsCostMinor,
+    materialsMovementCount: Number(stockCostRow.movement_count),
+    expensesHtMinor,
+    expensesTtcMinor,
+    recordedProjectCostMinor,
+    trackedCostMinor,
+    effectiveCostMinor,
+    effectiveRevenueHtMinor,
+    hasConfirmedRevenue,
+    laborHours: Math.round(Number(workHoursRow.hours) * 100) / 100,
+    marginMinor,
+    marginPercent,
+    budgetVarianceMinor,
+    isOverBudget,
+    isLossMaking,
+  });
 });
 
 coreRouter.post('/projects', requirePermission('projects', 'create'), (req, res) => {

@@ -5,6 +5,7 @@ import { createNotification, getDb, logAudit } from '../db';
 import { requireAuth, requirePermission } from '../auth';
 import { runMonitoringChecks } from '../monitor';
 import { computeInvoiceTotals, computeLineAmounts, resolvePaymentStatus } from '../../src/domain/finance';
+import { hasPermission } from '../../src/domain/rbac';
 
 export const operationsRouter = Router();
 operationsRouter.use(requireAuth);
@@ -184,16 +185,17 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
   const id = `inv-${crypto.randomUUID().slice(0, 8)}`;
   const year = new Date().getUTCFullYear();
   const prefix = parsed.data.type === 'QUOTE' ? 'DEV' : 'FAC';
-  let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE type = ?').get(parsed.data.type) as { cnt: number }).cnt) + 1;
-  let number = '';
-  do {
-    number = `${prefix}-${year}-${String(seq).padStart(3, '0')}`;
-    seq += 1;
-  } while (db.prepare('SELECT 1 FROM invoices WHERE number = ?').get(number));
   const now = new Date().toISOString();
+  let number = '';
 
   db.exec('BEGIN IMMEDIATE;');
   try {
+    let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE type = ?').get(parsed.data.type) as { cnt: number }).cnt) + 1;
+    do {
+      number = `${prefix}-${year}-${String(seq).padStart(3, '0')}`;
+      seq += 1;
+    } while (db.prepare('SELECT 1 FROM invoices WHERE number = ?').get(number));
+
     db.prepare(
       `INSERT INTO invoices (id, type, number, customer_id, project_id, status, issue_date, due_date, currency, total_ht_minor, total_tva_minor, total_ttc_minor, paid_minor, notes, updated_at)
        VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?, 'DZD', ?, ?, ?, 0, ?, ?)`
@@ -217,6 +219,203 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'INVOICE_CREATED', 'finance', id, `Création ${number} — TTC ${(computed.totalTtcMinor / 100).toFixed(2)} DA.`);
   if (parsed.data.type === 'INVOICE') runMonitoringChecks();
   res.status(201).json({ id, number, ...computed });
+});
+
+operationsRouter.post('/finance/invoices/:id/convert', requirePermission('finance', 'create'), (req, res) => {
+  const schema = z.object({
+    target: z.enum(['INVOICE', 'PROJECT']),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Cible de conversion invalide.' });
+    return;
+  }
+  if (parsed.data.target === 'PROJECT' && !hasPermission(req.auth!.user.role, 'projects', 'create')) {
+    res.status(403).json({ error: 'Permission insuffisante pour créer un chantier.' });
+    return;
+  }
+
+  const quoteId = String(req.params.id);
+  const db = getDb();
+  const now = new Date().toISOString();
+  const todayIso = now.slice(0, 10);
+  const dueDateIso = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+  const year = new Date().getUTCFullYear();
+
+  let responsePayload: Record<string, unknown> | null = null;
+  let auditSummary = '';
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const quote = db.prepare('SELECT * FROM invoices WHERE id = ?').get(quoteId) as Record<string, unknown> | undefined;
+    if (!quote) {
+      db.exec('ROLLBACK;');
+      res.status(404).json({ error: 'Devis introuvable.' });
+      return;
+    }
+    if (String(quote.type) !== 'QUOTE') {
+      db.exec('ROLLBACK;');
+      res.status(400).json({ error: 'Seul un devis peut être converti.' });
+      return;
+    }
+    if (String(quote.status) === 'CONVERTED') {
+      db.exec('ROLLBACK;');
+      res.status(409).json({ error: 'Ce devis a déjà été converti.' });
+      return;
+    }
+    if (String(quote.status) === 'CANCELLED') {
+      db.exec('ROLLBACK;');
+      res.status(400).json({ error: 'Impossible de convertir un devis annulé.' });
+      return;
+    }
+
+    if (parsed.data.target === 'INVOICE') {
+      const linesRaw = db.prepare('SELECT * FROM invoice_lines WHERE invoice_id = ?').all(quoteId) as Array<Record<string, unknown>>;
+      if (linesRaw.length === 0) {
+        db.exec('ROLLBACK;');
+        res.status(400).json({ error: 'Le devis ne contient aucune ligne à facturer.' });
+        return;
+      }
+      const computed = computeInvoiceTotals(
+        linesRaw.map((l) => ({
+          description: String(l.description),
+          quantity: Number(l.quantity),
+          unit: String(l.unit),
+          unitPriceMinor: Number(l.unit_price_minor),
+          tvaRateBps: Number(l.tva_rate_bps),
+        }))
+      );
+      const newInvId = `inv-${crypto.randomUUID().slice(0, 8)}`;
+      let seq = Number((db.prepare("SELECT COUNT(*) AS cnt FROM invoices WHERE type = 'INVOICE'").get() as { cnt: number }).cnt) + 1;
+      let invNumber = '';
+      do {
+        invNumber = `FAC-${year}-${String(seq).padStart(3, '0')}`;
+        seq += 1;
+      } while (db.prepare('SELECT 1 FROM invoices WHERE number = ?').get(invNumber));
+
+      const noteText = [String(quote.notes || '').trim(), `Converti depuis le devis ${String(quote.number)}`]
+        .filter(Boolean)
+        .join(' · ');
+
+      db.prepare(
+        `INSERT INTO invoices (id, type, number, customer_id, project_id, status, issue_date, due_date, currency, total_ht_minor, total_tva_minor, total_ttc_minor, paid_minor, notes, updated_at)
+         VALUES (?, 'INVOICE', ?, ?, ?, 'SENT', ?, ?, 'DZD', ?, ?, ?, 0, ?, ?)`
+      ).run(
+        newInvId,
+        invNumber,
+        String(quote.customer_id),
+        quote.project_id ? String(quote.project_id) : null,
+        todayIso,
+        dueDateIso,
+        computed.totalHtMinor,
+        computed.totalTvaMinor,
+        computed.totalTtcMinor,
+        noteText,
+        now
+      );
+
+      const insLine = db.prepare(
+        `INSERT INTO invoice_lines (id, invoice_id, description, quantity, unit, unit_price_minor, tva_rate_bps, line_ht_minor, line_tva_minor, line_ttc_minor)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const line of computed.lines) {
+        insLine.run(`il-${crypto.randomUUID().slice(0, 8)}`, newInvId, line.description, line.quantity, line.unit, line.unitPriceMinor, line.tvaRateBps, line.lineHtMinor, line.lineTvaMinor, line.lineTtcMinor);
+      }
+      db.prepare("UPDATE invoices SET status = 'CONVERTED', updated_at = ? WHERE id = ?").run(now, quoteId);
+
+      responsePayload = { target: 'INVOICE', id: newInvId, number: invNumber, quoteId, quoteNumber: String(quote.number), ...computed };
+      auditSummary = `Devis ${String(quote.number)} converti en facture ${invNumber} (${(computed.totalTtcMinor / 100).toFixed(2)} DA TTC).`;
+    } else {
+      const customer = db.prepare('SELECT id, name, address FROM partners WHERE id = ?').get(String(quote.customer_id)) as
+        | { id: string; name: string; address: string }
+        | undefined;
+      if (!customer) {
+        db.exec('ROLLBACK;');
+        res.status(400).json({ error: 'Client du devis introuvable.' });
+        return;
+      }
+      const newProjectId = `prj-${crypto.randomUUID().slice(0, 8)}`;
+      let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number }).cnt) + 1;
+      let reference = '';
+      do {
+        reference = `CH-${year}-${String(seq).padStart(3, '0')}`;
+        seq += 1;
+      } while (db.prepare('SELECT 1 FROM projects WHERE reference = ?').get(reference));
+
+      const firstLine = db.prepare('SELECT description FROM invoice_lines WHERE invoice_id = ? LIMIT 1').get(quoteId) as
+        | { description: string }
+        | undefined;
+      const projectName = `Chantier ${customer.name} (${String(quote.number)})`.slice(0, 120);
+      const notes = [
+        `Créé depuis le devis ${String(quote.number)}`,
+        firstLine?.description ? `Prestation : ${firstLine.description}` : '',
+        String(quote.notes || '').trim(),
+      ]
+        .filter(Boolean)
+        .join(' · ');
+
+      db.prepare(
+        `INSERT INTO projects (id, reference, name, customer_id, site_address, substrate, surface_m2, manager_id, status, progress_percent, budget_minor, actual_cost_minor, revenue_minor, start_date, due_date, cover_image, notes, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'Béton industriel', 0, ?, 'PLANNED', 0, 0, 0, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        newProjectId,
+        reference,
+        projectName,
+        customer.id,
+        customer.address?.trim() || 'Adresse à préciser',
+        req.auth!.user.id,
+        Number(quote.total_ht_minor),
+        todayIso,
+        dueDateIso,
+        '/src/assets/images/site_epoxy_floor_1797956979166.jpg',
+        notes,
+        now
+      );
+
+      const defaultActivity = db
+        .prepare('SELECT id FROM activities WHERE is_archived = 0 AND is_active = 1 ORDER BY sort_order ASC LIMIT 1')
+        .get() as { id: string } | undefined;
+      if (defaultActivity) {
+        db.prepare(
+          `INSERT INTO project_activities (id, project_id, activity_id, sequence_order, allocation_percent, surface_m2, estimated_cost_minor, actual_cost_minor, status)
+           VALUES (?, ?, ?, 1, 100, 0, 0, 0, 'PENDING')`
+        ).run(`pa-${crypto.randomUUID().slice(0, 8)}`, newProjectId, defaultActivity.id);
+        db.prepare(
+          `INSERT INTO project_phases (id, project_id, activity_id, title, sequence_order, start_date, end_date, progress_percent, status)
+           VALUES (?, ?, ?, 'Phase 1 — Préparation & exécution', 1, ?, ?, 0, 'TODO')`
+        ).run(`ph-${crypto.randomUUID().slice(0, 8)}`, newProjectId, defaultActivity.id, todayIso, dueDateIso);
+      }
+
+      const defaultChecks = [
+        ['SUBSTRATE', 'État du support vérifié selon fiche technique fabricant'],
+        ['PREPARATION', 'Préparation mécanique et dépoussiérage complétés'],
+        ['ENVIRONMENT', 'Température, humidité et point de rosée consignés'],
+        ['FINAL', 'Inspection finale et validation qualité client'],
+      ];
+      for (const [cat, label] of defaultChecks) {
+        db.prepare(
+          `INSERT INTO inspections (id, project_id, category, label, status, notes, inspector_name)
+           VALUES (?, ?, ?, ?, 'PENDING', '', ?)`
+        ).run(`ins-${crypto.randomUUID().slice(0, 8)}`, newProjectId, cat, label, req.auth!.user.fullName);
+      }
+
+      db.prepare("UPDATE invoices SET status = 'CONVERTED', project_id = COALESCE(project_id, ?), updated_at = ? WHERE id = ?").run(newProjectId, now, quoteId);
+
+      responsePayload = { target: 'PROJECT', id: newProjectId, reference, quoteId, quoteNumber: String(quote.number) };
+      auditSummary = `Devis ${String(quote.number)} converti en chantier ${reference}.`;
+    }
+
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    console.error('[REVÊTEMENT] Erreur conversion devis:', err instanceof Error ? err.message : err);
+    res.status(400).json({ error: 'Impossible de convertir ce devis.' });
+    return;
+  }
+
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'QUOTE_CONVERTED', 'finance', quoteId, auditSummary);
+  if (parsed.data.target === 'INVOICE') runMonitoringChecks();
+  res.status(201).json(responsePayload);
 });
 
 operationsRouter.post('/finance/payments', requirePermission('finance', 'create'), (req, res) => {
@@ -246,6 +445,16 @@ operationsRouter.post('/finance/payments', requirePermission('finance', 'create'
     if (!inv) {
       db.exec('ROLLBACK;');
       res.status(404).json({ error: 'Facture introuvable.' });
+      return;
+    }
+    if (String(inv.type) !== 'INVOICE') {
+      db.exec('ROLLBACK;');
+      res.status(400).json({ error: 'Impossible d’enregistrer un paiement sur un devis. Convertissez-le d’abord en facture.' });
+      return;
+    }
+    if (String(inv.status) === 'CANCELLED') {
+      db.exec('ROLLBACK;');
+      res.status(400).json({ error: 'Impossible d’enregistrer un paiement sur une facture annulée.' });
       return;
     }
     const remaining = Number(inv.total_ttc_minor) - Number(inv.paid_minor);

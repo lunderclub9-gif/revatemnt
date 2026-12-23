@@ -220,6 +220,84 @@ export function estimateMaterialQuantity(
   return Math.round(withWaste * 100) / 100;
 }
 
+export interface CoatingEstimateInput {
+  surfaceM2: number;
+  consumptionPerM2: number;
+  coats: number;
+  wastePercent?: number;
+  containerSize?: number; // e.g. 20 kg or 25 L per bucket/drum; 0/omitted means continuous unit pricing
+  unitCostMinor: number; // cost per unit (kg/L/m²) OR per container if containerSize > 0
+  laborCostPerM2Minor?: number;
+  equipmentCostMinor?: number;
+  transportCostMinor?: number;
+  discountPercent?: number;
+}
+
+export interface CoatingEstimateResult {
+  netQuantity: number;
+  grossQuantityWithWaste: number;
+  containersNeeded: number;
+  materialCostMinor: number;
+  laborCostMinor: number;
+  equipmentCostMinor: number;
+  transportCostMinor: number;
+  subtotalHtMinor: number;
+  discountMinor: number;
+  totalHtMinor: number;
+  costPerM2Minor: number;
+}
+
+/**
+ * Computes industrial coating material consumption and exact integer-centime cost estimate
+ * (supports whole-container rounding up, waste %, labor/m², equipment, transport, and discount %).
+ */
+export function computeCoatingEstimate(input: CoatingEstimateInput): CoatingEstimateResult {
+  const surface = Math.max(0, Number(input.surfaceM2) || 0);
+  const consumption = Math.max(0, Number(input.consumptionPerM2) || 0);
+  const coats = Math.max(0, Number(input.coats) || 0);
+  const wastePct = Math.max(0, Math.min(100, Number(input.wastePercent) || 0));
+  const containerSize = Math.max(0, Number(input.containerSize) || 0);
+  const unitCostMinor = Math.max(0, Math.trunc(Number(input.unitCostMinor) || 0));
+  const laborRateMinor = Math.max(0, Math.trunc(Number(input.laborCostPerM2Minor) || 0));
+  const equipmentCostMinor = Math.max(0, Math.trunc(Number(input.equipmentCostMinor) || 0));
+  const transportCostMinor = Math.max(0, Math.trunc(Number(input.transportCostMinor) || 0));
+  const discountPct = Math.max(0, Math.min(100, Number(input.discountPercent) || 0));
+
+  const netQuantity = Math.round(surface * consumption * coats * 100) / 100;
+  const grossQuantityWithWaste = estimateMaterialQuantity(surface, consumption, coats, wastePct);
+  const containersNeeded =
+    containerSize > 0 && grossQuantityWithWaste > 0
+      ? Math.ceil(grossQuantityWithWaste / containerSize)
+      : 0;
+
+  const materialCostMinor =
+    containerSize > 0
+      ? containersNeeded * unitCostMinor
+      : roundHalfUp(Math.round(grossQuantityWithWaste * 1000) * unitCostMinor, 1000);
+
+  const laborCostMinor = roundHalfUp(Math.round(surface * 1000) * laborRateMinor, 1000);
+  const subtotalHtMinor = materialCostMinor + laborCostMinor + equipmentCostMinor + transportCostMinor;
+  const discountBps = Math.round(discountPct * 100);
+  const discountMinor = roundHalfUp(subtotalHtMinor * discountBps, 10000);
+  const totalHtMinor = Math.max(0, subtotalHtMinor - discountMinor);
+  const costPerM2Minor =
+    surface > 0 ? roundHalfUp(totalHtMinor * 1000, Math.round(surface * 1000)) : 0;
+
+  return {
+    netQuantity,
+    grossQuantityWithWaste,
+    containersNeeded,
+    materialCostMinor,
+    laborCostMinor,
+    equipmentCostMinor,
+    transportCostMinor,
+    subtotalHtMinor,
+    discountMinor,
+    totalHtMinor,
+    costPerM2Minor,
+  };
+}
+
 export function formatMoney(minorUnits: number, currency = 'DZD', locale = 'fr-DZ'): string {
   const value = minorUnits / 100;
   const formatted = new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'fr-FR', {

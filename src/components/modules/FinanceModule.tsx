@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Trash2, CreditCard, Download, Printer, Receipt, Paperclip } from 'lucide-react';
+import { Plus, Trash2, CreditCard, Download, Printer, Receipt, Paperclip, ArrowRightLeft, Briefcase } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../../api/client';
 import { computeInvoiceTotals, computeLineAmounts, formatMoney } from '../../domain/finance';
 import { INVOICE_STATUS_LABELS } from '../../i18n/strings';
@@ -85,6 +85,7 @@ export function FinanceModule({
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const [docsInvoice, setDocsInvoice] = useState<Invoice | null>(null);
+  const [convertingId, setConvertingId] = useState<string | null>(null);
 
   async function load() {
     setLoading(true);
@@ -250,6 +251,31 @@ export function FinanceModule({
       setDeleteError(err instanceof Error ? err.message : 'Suppression impossible.');
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function handleConvertQuote(inv: Invoice, target: 'INVOICE' | 'PROJECT') {
+    setConvertingId(`${inv.id}-${target}`);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ target: 'INVOICE' | 'PROJECT'; number?: string; reference?: string }>(
+        `/api/finance/invoices/${inv.id}/convert`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ target }),
+        }
+      );
+      if (res.target === 'INVOICE') {
+        setNotice(`Devis ${inv.number} converti en facture ${res.number}.`);
+      } else {
+        setNotice(`Devis ${inv.number} converti en chantier ${res.reference}.`);
+      }
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de convertir ce devis.');
+    } finally {
+      setConvertingId(null);
     }
   }
 
@@ -434,7 +460,35 @@ export function FinanceModule({
                           <Printer className="h-3.5 w-3.5" />
                           <span className="hidden xl:inline">Imprimer</span>
                         </Button>
-                        {inv.type === 'INVOICE' && remaining > 0 && hasPermission(role, 'finance', 'create') && (
+                        {inv.type === 'QUOTE' &&
+                          inv.status !== 'CONVERTED' &&
+                          inv.status !== 'CANCELLED' &&
+                          hasPermission(role, 'finance', 'create') && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={convertingId !== null}
+                                onClick={() => handleConvertQuote(inv, 'INVOICE')}
+                              >
+                                <ArrowRightLeft className="h-3.5 w-3.5" />
+                                <span>{convertingId === `${inv.id}-INVOICE` ? 'Conversion…' : 'Facturer'}</span>
+                              </Button>
+                              {hasPermission(role, 'projects', 'create') && (
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={convertingId !== null}
+                                  aria-label={`Créer un chantier depuis ${inv.number}`}
+                                  onClick={() => handleConvertQuote(inv, 'PROJECT')}
+                                >
+                                  <Briefcase className="h-3.5 w-3.5" />
+                                  <span className="hidden xl:inline">Chantier</span>
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        {inv.type === 'INVOICE' && remaining > 0 && inv.status !== 'CANCELLED' && hasPermission(role, 'finance', 'create') && (
                           <Button
                             size="sm"
                             variant="secondary"
@@ -447,7 +501,7 @@ export function FinanceModule({
                             <span>Encaisser</span>
                           </Button>
                         )}
-                        {hasPermission(role, 'finance', 'delete') && inv.paidMinor === 0 && inv.status !== 'PAID' && (
+                        {hasPermission(role, 'finance', 'delete') && inv.paidMinor === 0 && inv.status !== 'PAID' && inv.status !== 'CONVERTED' && (
                           <Button
                             size="sm"
                             variant="ghost"
