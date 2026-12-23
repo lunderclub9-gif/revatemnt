@@ -111,7 +111,10 @@ jobs:
           node-version: '22'
           cache: 'npm'
       - uses: dtolnay/rust-toolchain@stable
-      - run: npm ci
+      - run: npx.cmd --yes npm@10.9.9 ci
+      - name: Restore Windows native optional dependencies omitted from the cross-platform lockfile
+        shell: pwsh
+        run: npx.cmd --yes npm@10.9.9 install --no-save --include=optional --no-audit --no-fund @rolldown/binding-win32-x64-msvc@1.5.1 @tailwindcss/oxide-win32-x64-msvc@4.3.5 lightningcss-win32-x64-msvc@1.33.0 @rollup/rollup-win32-x64-msvc@4.71.1 @typescript/typescript-win32-x64@7.1.2
       - run: npm run lint
       - run: npm test
       - run: npm run build

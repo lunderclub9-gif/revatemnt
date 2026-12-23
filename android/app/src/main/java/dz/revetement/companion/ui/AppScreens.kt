@@ -361,7 +361,7 @@ private fun ServerSetupDialog(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
             ) {
-                Text(if (testing) "Vérification…" : "Vérifier et enregistrer")
+                Text(if (testing) "Vérification…" else "Vérifier et enregistrer")
             }
         },
         dismissButton = {
@@ -1218,7 +1218,7 @@ private fun ProjectDetailScreen(
                             tint = RvtAccentText
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text(if (uploadingPhoto) "Envoi de la photo…" : "Joindre une photo de chantier")
+                        Text(if (uploadingPhoto) "Envoi de la photo…" else "Joindre une photo de chantier")
                     }
                 }
             }

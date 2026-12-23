@@ -112,10 +112,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '26.13.1'
+          node-version: '22'
       - name: Install dependencies with pinned npm
         shell: pwsh
         run: npx.cmd --yes npm@10.9.9 ci
+      - name: Restore Windows native optional dependencies omitted from the cross-platform lockfile
+        shell: pwsh
+        run: npx.cmd --yes npm@10.9.9 install --no-save --include=optional --no-audit --no-fund @rolldown/binding-win32-x64-msvc@1.5.1 @tailwindcss/oxide-win32-x64-msvc@4.3.5 lightningcss-win32-x64-msvc@1.33.0 @rollup/rollup-win32-x64-msvc@4.71.1 @typescript/typescript-win32-x64@7.1.2
       - name: Verify Windows native build dependencies
         shell: pwsh
         run: |
