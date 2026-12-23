@@ -174,7 +174,7 @@ export function NotificationsModule({
           onClick={() => setTab('inbox')}
           className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium cursor-pointer transition-colors ${
             tab === 'inbox'
-              ? 'bg-[var(--accent)] text-[#06101D]'
+              ? 'bg-[var(--accent)] text-[var(--accent-on)]'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]'
           }`}
         >
@@ -186,7 +186,7 @@ export function NotificationsModule({
           onClick={() => setTab('rules')}
           className={`inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium cursor-pointer transition-colors ${
             tab === 'rules'
-              ? 'bg-[var(--accent)] text-[#06101D]'
+              ? 'bg-[var(--accent)] text-[var(--accent-on)]'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]'
           }`}
         >

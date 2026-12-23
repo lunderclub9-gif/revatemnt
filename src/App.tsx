@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   Briefcase,
@@ -14,7 +14,6 @@ import {
   Search,
   Plus,
   Bell,
-  Smartphone,
   Sun,
   Moon,
   LogOut,
@@ -26,6 +25,9 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   FileSignature,
+  AlertTriangle,
+  ChevronDown,
+  RotateCcw,
 } from 'lucide-react';
 import {
   ApiError,
@@ -36,7 +38,6 @@ import {
   setUnauthorizedHandler,
 } from './api/client';
 import { hasPermission } from './domain/rbac';
-import { enqueueUniqueOperation } from './domain/sync';
 import { ROLE_LABELS, UI_LABELS } from './i18n/strings';
 import type {
   LanguageCode,
@@ -50,7 +51,7 @@ import { ContextPanel, type ContextSelection } from './components/ContextPanel';
 import { GlobalSearch } from './components/GlobalSearch';
 import { QuickCreate } from './components/QuickCreate';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import { AccessDeniedState, LoadingRows } from './components/ui/Primitives';
+import { AccessDeniedState, Button, LoadingRows, Modal } from './components/ui/Primitives';
 import { DashboardModule } from './components/modules/DashboardModule';
 import { ProjectsModule } from './components/modules/ProjectsModule';
 import { CrmModule } from './components/modules/CrmModule';
@@ -64,7 +65,6 @@ import { ReportsModule } from './components/modules/ReportsModule';
 import { AdminModule } from './components/modules/AdminModule';
 import { ContractsModule } from './components/modules/ContractsModule';
 import { NotificationsModule } from './components/modules/NotificationsModule';
-import { MobileCompanion } from './components/companion/MobileCompanion';
 
 type NavModule =
   | 'dashboard'
@@ -81,29 +81,49 @@ type NavModule =
   | 'reports'
   | 'admin';
 
+function readStoredTheme(): 'dark' | 'light' {
+  try {
+    return localStorage.getItem('revetement_theme') === 'light' ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function readStoredLang(): LanguageCode {
+  try {
+    return localStorage.getItem('revetement_lang') === 'en' ? 'en' : 'fr';
+  } catch {
+    return 'fr';
+  }
+}
+
 export default function App() {
   const [bootState, setBootState] = useState<'checking' | 'ready' | 'offline'>('checking');
   const [bootError, setBootError] = useState<string | null>(null);
   const [sessionNotice, setSessionNotice] = useState<string | null>(null);
   const [setupRequired, setSetupRequired] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
-  const [lang, setLang] = useState<LanguageCode>('fr');
-  const [theme, setTheme] = useState<'dark' | 'light'>('dark');
-  const [mode, setMode] = useState<'desktop' | 'mobile'>('desktop');
+  const [lang, setLang] = useState<LanguageCode>(readStoredLang);
+  const [theme, setTheme] = useState<'dark' | 'light'>(readStoredTheme);
 
   const [activeModule, setActiveModule] = useState<NavModule>('dashboard');
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
-  const [adminInitialTab, setAdminInitialTab] = useState<'approvals' | 'activities' | undefined>(undefined);
+  const [adminInitialTab, setAdminInitialTab] = useState<'approvals' | 'activities' | 'diagnostics' | undefined>(undefined);
   const [quickTrigger, setQuickTrigger] = useState<string | null>(null);
   const [contextSel, setContextSel] = useState<ContextSelection | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
-  // Real sync / offline outbox state
+  const notifRef = useRef<HTMLDivElement>(null);
+  const profileRef = useRef<HTMLDivElement>(null);
+
+  // Explicit sync state tracking
   const [isOffline, setIsOffline] = useState(false);
   const [outbox, setOutbox] = useState<OutboxOperation[]>([]);
   const [syncing, setSyncing] = useState(false);
@@ -111,10 +131,27 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('revetement_theme', theme);
+    } catch {
+      // ignore storage quota errors
+    }
   }, [theme]);
 
-  // Global keyboard shortcuts (Ctrl+K search, Ctrl+B collapse sidebar)
   useEffect(() => {
+    try {
+      localStorage.setItem('revetement_lang', lang);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [lang]);
+
+  // Close popovers on outside click / Escape
+  useEffect(() => {
+    const onPointerDown = (e: MouseEvent) => {
+      if (notifRef.current && !notifRef.current.contains(e.target as Node)) setNotifOpen(false);
+      if (profileRef.current && !profileRef.current.contains(e.target as Node)) setProfileOpen(false);
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -122,10 +159,29 @@ export default function App() {
       } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault();
         setSidebarCollapsed((v) => !v);
+      } else if (e.key === 'Escape') {
+        setNotifOpen(false);
+        setProfileOpen(false);
       }
     };
+    document.addEventListener('mousedown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
+
+  // Track real browser connectivity
+  useEffect(() => {
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
   }, []);
 
   async function checkServerStatus() {
@@ -166,10 +222,6 @@ export default function App() {
   }
 
   useEffect(() => {
-    // Automatically choose Companion UX on narrow phone screens initially
-    if (window.innerWidth < 640) {
-      setMode('mobile');
-    }
     setUnauthorizedHandler(() => {
       setUser(null);
       setSessionNotice('Votre session a expiré ou a été révoquée. Veuillez vous reconnecter.');
@@ -187,6 +239,7 @@ export default function App() {
   }, [user, activeModule, isOffline]);
 
   async function handleLogout() {
+    setProfileOpen(false);
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setMemoryToken(null);
     setMemoryCsrfToken(null);
@@ -196,13 +249,19 @@ export default function App() {
     setActiveModule('dashboard');
   }
 
-  function handleEnqueue(op: OutboxOperation) {
-    setOutbox((prev) => enqueueUniqueOperation(prev, op));
-  }
-
   async function handleFlushOutbox() {
-    if (isOffline || outbox.length === 0) {
-      setLastSyncAt(new Date().toISOString());
+    if (isOffline) return;
+    if (outbox.length === 0) {
+      setSyncing(true);
+      try {
+        const list = await apiRequest<NotificationItem[]>('/api/notifications');
+        setNotifications(list);
+        setLastSyncAt(new Date().toISOString());
+      } catch {
+        setIsOffline(true);
+      } finally {
+        setSyncing(false);
+      }
       return;
     }
     setSyncing(true);
@@ -211,11 +270,12 @@ export default function App() {
       try {
         await flushOutboxOperation(op);
       } catch (err) {
+        const status = err instanceof ApiError ? err.status : 0;
         remaining.push({
           ...op,
-          state: 'FAILED',
+          state: status === 409 ? 'CONFLICT' : 'FAILED',
           attempts: op.attempts + 1,
-          errorMessage: err instanceof Error ? err.message : 'Erreur sync',
+          errorMessage: err instanceof Error ? err.message : 'Erreur de synchronisation',
         });
       }
     }
@@ -224,14 +284,21 @@ export default function App() {
     setSyncing(false);
   }
 
+  function handleDismissOp(idempotencyKey: string) {
+    setOutbox((prev) => prev.filter((o) => o.idempotencyKey !== idempotencyKey));
+  }
+
   function navigateTo(module: ModuleResource, recordId?: string) {
     if (module === 'approvals') {
       setAdminInitialTab('approvals');
       setActiveModule('admin');
+      setSidebarOpen(false);
       return;
     }
     if (module === 'calendar' || module === 'notes') {
-      setMode('mobile');
+      setActiveModule('planning');
+      setSelectedRecordId(null);
+      setSidebarOpen(false);
       return;
     }
     setAdminInitialTab(undefined);
@@ -243,10 +310,16 @@ export default function App() {
   if (bootState === 'checking') {
     return (
       <div className="min-h-screen bg-[var(--bg-canvas)] flex items-center justify-center p-8">
-        <div className="w-full max-w-md space-y-4 text-center">
-          <LoadingRows count={4} />
+        <div className="w-full max-w-md space-y-5 text-center">
+          <div className="flex flex-col items-center gap-2">
+            <img src="/icon.svg" alt="REVÊTEMENT" className="h-12 w-12 rounded-2xl shadow-lg" />
+            <span className="font-display text-lg font-bold tracking-[0.18em] text-[var(--accent-text)]">
+              REVÊTEMENT
+            </span>
+          </div>
+          <LoadingRows count={3} />
           <p className="text-xs text-[var(--text-secondary)]">
-            Connexion au serveur REVÊTEMENT…
+            Vérification de la connexion au serveur…
           </p>
         </div>
       </div>
@@ -256,8 +329,8 @@ export default function App() {
   if (bootState === 'offline') {
     return (
       <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-8 shadow-xl space-y-5 text-center">
-          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-[var(--warning-soft)] text-[var(--warning)]">
+        <div className="w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-panel)] p-8 shadow-2xl space-y-5 text-center">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--warning-soft)] text-[var(--warning)]">
             <WifiOff className="h-6 w-6" />
           </div>
           <div className="space-y-2">
@@ -269,17 +342,17 @@ export default function App() {
                 'Impossible d’établir une connexion sécurisée avec le serveur central.'}
             </p>
             <p className="text-xs text-[var(--text-muted)]">
-              Vérifiez que votre connexion Wi-Fi/4G est active, que le PC serveur est allumé et que l’adresse HTTPS est joignable.
+              Vérifiez votre connexion réseau (Wi-Fi / 4G) et assurez-vous que le serveur de l’entreprise est en ligne.
             </p>
           </div>
-          <button
-            type="button"
+          <Button
+            variant="primary"
             onClick={() => void checkServerStatus()}
-            className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-[#06101D] hover:bg-[var(--accent-hover)] cursor-pointer transition-colors"
+            className="w-full"
           >
             <RefreshCw className="h-4 w-4" />
             <span>Réessayer la connexion</span>
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -300,25 +373,25 @@ export default function App() {
     );
   }
 
-  if (mode === 'mobile') {
-    return (
-      <MobileCompanion
-        user={user}
-        lang={lang}
-        isOffline={isOffline}
-        outbox={outbox}
-        lastSyncAt={lastSyncAt}
-        onToggleOffline={() => setIsOffline((v) => !v)}
-        onEnqueue={handleEnqueue}
-        onFlushOutbox={handleFlushOutbox}
-        onSwitchToDesktop={() => setMode('desktop')}
-        onLogout={handleLogout}
-      />
-    );
-  }
-
   const t = UI_LABELS[lang];
   const unreadNotifs = notifications.filter((n) => !n.isRead).length;
+  const failedCount = outbox.filter((o) => o.state === 'FAILED').length;
+  const conflictCount = outbox.filter((o) => o.state === 'CONFLICT').length;
+  const pendingCount = outbox.filter((o) => o.state === 'PENDING').length;
+
+  const syncStatus = isOffline
+    ? { label: t.offline, color: 'text-[var(--warning)]', Icon: WifiOff }
+    : syncing
+    ? { label: lang === 'en' ? 'Syncing…' : 'Synchronisation…', color: 'text-[var(--accent-text)]', Icon: RefreshCw }
+    : conflictCount > 0
+    ? { label: lang === 'en' ? `Conflict (${conflictCount})` : `Conflit (${conflictCount})`, color: 'text-[var(--danger)]', Icon: AlertTriangle }
+    : failedCount > 0
+    ? { label: lang === 'en' ? `Failed (${failedCount})` : `Échec (${failedCount})`, color: 'text-[var(--danger)]', Icon: AlertTriangle }
+    : pendingCount > 0
+    ? { label: `${pendingCount} ${t.pendingOps}`, color: 'text-[var(--warning)]', Icon: Wifi }
+    : { label: lang === 'en' ? 'Synced' : 'Synchronisé', color: 'text-[var(--success)]', Icon: Wifi };
+
+  const SyncIcon = syncStatus.Icon;
 
   const navGroups: Array<{
     label: string;
@@ -387,8 +460,11 @@ export default function App() {
         return (
           <DashboardModule
             userFirstName={user.fullName.split(' ')[0]}
+            userFullName={user.fullName}
             role={user.role}
             lang={lang}
+            syncLabel={syncStatus.label}
+            unreadCount={unreadNotifs}
             onNavigate={navigateTo}
             onQuickAction={(mod, action) => {
               navigateTo(mod);
@@ -466,7 +542,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col">
-      {/* Global Command Bar (Spec Section 2.4) */}
+      {/* Global ERP Command Header — Clean, single-row, desktop-focused */}
       <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-nav-glass)] backdrop-blur-md px-4 lg:px-6 no-print">
         <div className="flex items-center gap-3 shrink-0">
           <button
@@ -477,16 +553,22 @@ export default function App() {
           >
             {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
-          <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg shrink-0" />
-          <span className="font-display text-base font-bold tracking-[0.14em] text-[var(--accent-text)] whitespace-nowrap">
-            {t.brand}
-          </span>
+          <button
+            type="button"
+            onClick={() => navigateTo('dashboard')}
+            className="flex items-center gap-2.5 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg shrink-0" />
+            <span className="font-display text-base font-bold tracking-[0.16em] text-[var(--text-primary)]">
+              {t.brand}
+            </span>
+          </button>
         </div>
 
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
-          className="hidden md:flex w-full max-w-md items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3.5 py-2 text-xs text-[var(--text-secondary)] hover:border-[var(--accent)]/40 transition-colors cursor-pointer"
+          className="hidden md:flex w-full max-w-md items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3.5 py-2 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-hover)]/50 transition-colors cursor-pointer"
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <Search className="h-4 w-4 shrink-0" />
@@ -500,38 +582,39 @@ export default function App() {
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            onClick={() => setSearchOpen(true)}
+            aria-label="Recherche globale"
+            className="md:hidden flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] cursor-pointer"
+          >
+            <Search className="h-4 w-4" />
+          </button>
+
+          <button
+            type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[#06101D] hover:bg-[var(--accent-hover)] whitespace-nowrap cursor-pointer shadow-sm transition-all active:scale-[0.985]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-on)] hover:bg-[var(--accent-hover)] whitespace-nowrap cursor-pointer shadow-sm transition-all active:scale-[0.985]"
           >
             <Plus className="h-4 w-4" />
             <span className="hidden sm:inline">{t.quickCreate}</span>
           </button>
 
-          <div className="hidden md:flex">
+          <div className="hidden xl:flex">
             <PWAInstallButton compact label="Installer" />
           </div>
 
-          <button
-            type="button"
-            onClick={() => setMode('mobile')}
-            aria-label={t.mobileMode}
-            title={t.mobileMode}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--accent)] hover:text-[var(--text-primary)] whitespace-nowrap cursor-pointer"
-          >
-            <Smartphone className="h-4 w-4" />
-            <span className="hidden xl:inline">{t.mobileMode}</span>
-          </button>
-
-          <div className="relative">
+          <div className="relative" ref={notifRef}>
             <button
               type="button"
-              onClick={() => setNotifOpen((v) => !v)}
+              onClick={() => {
+                setNotifOpen((v) => !v);
+                setProfileOpen(false);
+              }}
               aria-label="Notifications"
-              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] cursor-pointer"
             >
               <Bell className="h-4 w-4" />
               {unreadNotifs > 0 && (
-                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-[#06101D] tabular-nums">
+                <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-bold text-[var(--accent-on)] tabular-nums">
                   {unreadNotifs}
                 </span>
               )}
@@ -552,7 +635,7 @@ export default function App() {
                       className="w-full p-2.5 text-left hover:bg-[var(--bg-panel)] rounded-lg cursor-pointer"
                     >
                       <p className="text-xs font-medium text-[var(--text-primary)]">{n.title}</p>
-                      <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">{n.summary}</p>
+                      <p className="mt-0.5 text-[11px] text-[var(--text-secondary)] line-clamp-2">{n.summary}</p>
                     </button>
                   ))}
                   {notifications.length === 0 && (
@@ -565,103 +648,154 @@ export default function App() {
                     setNotifOpen(false);
                     navigateTo('notifications');
                   }}
-                  className="mt-2 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-2 text-xs font-medium text-[var(--accent-text)] hover:border-[var(--accent)] cursor-pointer"
+                  className="mt-2 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] py-2 text-xs font-medium text-[var(--accent-text)] hover:border-[var(--accent-hover)] cursor-pointer"
                 >
-                  Voir tout le centre d’alertes &amp; règles
+                  Ouvrir le centre d’alertes
                 </button>
               </div>
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-            aria-label="Changer le thème"
-            className="hidden sm:flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-          >
-            {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setLang((prev) => (prev === 'fr' ? 'en' : 'fr'))}
-            className="hidden sm:flex h-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] px-2.5 text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
-            aria-label="Changer la langue"
-          >
-            {lang.toUpperCase()}
-          </button>
-
-          <div className="hidden sm:flex items-center gap-2 pl-2 border-l border-[var(--border-subtle)]">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[var(--accent-soft)] text-xs font-semibold text-[var(--accent-text)]">
-              {user.avatarInitials}
-            </div>
-            <div className="hidden lg:block leading-tight">
-              <p className="text-xs font-medium text-[var(--text-primary)]">{user.fullName}</p>
-              <p className="text-[11px] text-[var(--text-secondary)]">{ROLE_LABELS[lang][user.role]}</p>
-            </div>
+          <div className="relative pl-1" ref={profileRef}>
             <button
               type="button"
-              onClick={handleLogout}
-              aria-label={t.logout}
-              title={t.logout}
-              className="flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--danger)] cursor-pointer"
+              onClick={() => {
+                setProfileOpen((v) => !v);
+                setNotifOpen(false);
+              }}
+              aria-label="Menu utilisateur"
+              className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] px-2 py-1 hover:border-[var(--border-strong)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer"
             >
-              <LogOut className="h-4 w-4" />
+              <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-xs font-semibold text-[var(--accent-text)]">
+                {user.avatarInitials}
+              </span>
+              <span className="hidden lg:flex flex-col items-start leading-tight text-left">
+                <span className="text-xs font-medium text-[var(--text-primary)] max-w-[140px] truncate">
+                  {user.fullName}
+                </span>
+                <span className="text-[11px] text-[var(--text-secondary)]">{ROLE_LABELS[lang][user.role]}</span>
+              </span>
+              <ChevronDown className="hidden lg:block h-3.5 w-3.5 text-[var(--text-muted)]" />
             </button>
+
+            {profileOpen && (
+              <div className="absolute right-0 mt-2 w-60 rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-nav)] p-2 shadow-2xl z-50 space-y-1">
+                <div className="px-3 py-2 border-b border-[var(--border-subtle)]">
+                  <p className="text-xs font-semibold text-[var(--text-primary)] truncate">{user.fullName}</p>
+                  <p className="text-[11px] text-[var(--text-secondary)] truncate">{user.email}</p>
+                  <p className="mt-1 text-[11px] text-[var(--accent-text)]">{ROLE_LABELS[lang][user.role]}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+                    <span>Thème</span>
+                  </span>
+                  <span className="text-[var(--text-muted)]">{theme === 'dark' ? 'Sombre' : 'Clair'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLang((prev) => (prev === 'fr' ? 'en' : 'fr'))}
+                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                >
+                  <span>Langue</span>
+                  <span className="font-mono-tabular text-[var(--text-muted)]">{lang.toUpperCase()}</span>
+                </button>
+                {hasPermission(user.role, 'admin', 'view') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      setAdminInitialTab('diagnostics');
+                      setActiveModule('admin');
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
+                  >
+                    <Settings className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    <span>Diagnostics &amp; Administration</span>
+                  </button>
+                )}
+                <div className="border-t border-[var(--border-subtle)] pt-1">
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>{t.logout}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </header>
 
       {/* Main Workspace Frame */}
       <div className="flex flex-1 min-h-0">
-        {/* Left Grouped Workspace Navigation (Spec 2.4 — collapsible on compact Windows displays) */}
+        {/* Left Grouped Workspace Navigation */}
         <aside
           className={`${
-            sidebarOpen ? 'fixed inset-y-16 left-0 z-40 flex' : 'hidden lg:flex'
+            sidebarOpen ? 'fixed inset-y-16 left-0 z-40 flex shadow-2xl' : 'hidden lg:flex'
           } ${
             sidebarCollapsed ? 'lg:w-[72px]' : 'w-64'
           } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-nav)] overflow-y-auto px-3 py-4 transition-[width] duration-200 no-print`}
         >
+          {!sidebarCollapsed && (
+            <div className="mb-4 px-3 pb-3 border-b border-[var(--border-subtle)]">
+              <p className="text-[10px] font-medium tracking-[0.14em] text-[var(--text-muted)]">
+                PEINTURE · DÉCORATION · PROTECTION
+              </p>
+            </div>
+          )}
+
           <div className="flex-1 space-y-5">
-            {navGroups.map((group) => (
-              <div key={group.label} className="space-y-1">
-                {!sidebarCollapsed && (
-                  <p className="px-3 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
-                    {group.label}
-                  </p>
-                )}
-                {group.items.map(({ key, label, Icon }) => {
-                  const allowed =
-                    key === 'admin'
-                      ? hasPermission(user.role, 'activities', 'view')
-                      : hasPermission(user.role, key, 'view');
-                  if (!allowed) return null;
-                  const active = activeModule === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      title={sidebarCollapsed ? label : undefined}
-                      onClick={() => {
-                        setActiveModule(key);
-                        setSelectedRecordId(null);
-                        setSidebarOpen(false);
-                      }}
-                      className={`flex w-full items-center ${
-                        sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
-                      } rounded-xl py-2.5 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                        active
-                          ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <Icon className="h-4 w-4 shrink-0" />
-                      {!sidebarCollapsed && <span className="truncate">{label}</span>}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
+            {navGroups.map((group) => {
+              const visibleItems = group.items.filter(({ key }) =>
+                key === 'admin'
+                  ? hasPermission(user.role, 'activities', 'view')
+                  : hasPermission(user.role, key, 'view')
+              );
+              if (visibleItems.length === 0) return null;
+              return (
+                <div key={group.label} className="space-y-0.5">
+                  {!sidebarCollapsed && (
+                    <p className="px-3 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                      {group.label}
+                    </p>
+                  )}
+                  {visibleItems.map(({ key, label, Icon }) => {
+                    const active = activeModule === key;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        title={sidebarCollapsed ? label : undefined}
+                        onClick={() => {
+                          setAdminInitialTab(undefined);
+                          setActiveModule(key);
+                          setSelectedRecordId(null);
+                          setSidebarOpen(false);
+                        }}
+                        className={`flex w-full items-center ${
+                          sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
+                        } rounded-xl py-2.5 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <Icon className="h-4 w-4 shrink-0" />
+                        {!sidebarCollapsed && <span className="truncate">{label}</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
           </div>
 
           <div className="hidden lg:flex pt-4 mt-4 border-t border-[var(--border-subtle)]">
@@ -683,37 +817,37 @@ export default function App() {
         {/* Primary Work Surface */}
         <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-8">{renderModule()}</main>
 
-        {/* Right Contextual Detail Panel (Spec 2.4) */}
+        {/* Right Contextual Detail Panel */}
         <ContextPanel selection={contextSel} onClose={() => setContextSel(null)} />
       </div>
 
-      {/* System Status Footer (Spec 2.4: online/offline, last sync, pending actions only) */}
+      {/* Concise Status Footer (real connection & outbox state only) */}
       <footer className="flex h-9 items-center justify-between gap-4 border-t border-[var(--border-subtle)] bg-[var(--bg-nav)] px-4 lg:px-6 text-xs text-[var(--text-secondary)] no-print">
         <div className="flex items-center gap-4">
-          <span className={`inline-flex items-center gap-1.5 font-medium ${isOffline ? 'text-[var(--warning)]' : 'text-[var(--success)]'}`}>
-            {isOffline ? <WifiOff className="h-3.5 w-3.5" /> : <Wifi className="h-3.5 w-3.5" />}
-            <span>{isOffline ? t.offline : t.online}</span>
-          </span>
-          <span className="hidden sm:inline">
+          <button
+            type="button"
+            onClick={() => outbox.length > 0 && setSyncModalOpen(true)}
+            className={`inline-flex items-center gap-1.5 font-medium ${syncStatus.color} ${
+              outbox.length > 0 ? 'cursor-pointer hover:underline' : 'cursor-default'
+            }`}
+          >
+            <SyncIcon className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+            <span>{syncStatus.label}</span>
+          </button>
+          <span className="hidden sm:inline text-[var(--text-muted)]">
             {t.lastSync} :{' '}
             <span className="font-mono-tabular">
               {new Date(lastSyncAt).toLocaleTimeString(lang === 'en' ? 'en-GB' : 'fr-FR', {
                 hour: '2-digit',
                 minute: '2-digit',
-                second: '2-digit',
               })}
             </span>
           </span>
-          {outbox.length > 0 && (
-            <span className="text-[var(--warning)]">
-              {outbox.length} {t.pendingOps}
-            </span>
-          )}
         </div>
 
         <button
           type="button"
-          onClick={handleFlushOutbox}
+          onClick={() => void handleFlushOutbox()}
           disabled={syncing || isOffline}
           className="inline-flex items-center gap-1.5 hover:text-[var(--accent-text)] disabled:opacity-50 cursor-pointer"
         >
@@ -721,6 +855,38 @@ export default function App() {
           <span>{t.syncNow}</span>
         </button>
       </footer>
+
+      <Modal open={syncModalOpen} title="Opérations en attente de synchronisation" onClose={() => setSyncModalOpen(false)}>
+        <div className="space-y-3">
+          {outbox.length === 0 ? (
+            <p className="text-sm text-[var(--text-secondary)]">Toutes les opérations sont synchronisées.</p>
+          ) : (
+            <>
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {outbox.map((op) => (
+                  <div key={op.idempotencyKey} className="flex items-start justify-between gap-3 py-3 text-xs">
+                    <div className="min-w-0 space-y-1">
+                      <p className="font-medium text-[var(--text-primary)]">{op.label}</p>
+                      <p className="text-[var(--text-muted)]">
+                        {op.state} · {op.attempts} tentative(s){op.errorMessage ? ` · ${op.errorMessage}` : ''}
+                      </p>
+                    </div>
+                    <Button size="sm" variant="ghost" onClick={() => handleDismissOp(op.idempotencyKey)}>
+                      Retirer
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <Button variant="primary" size="sm" onClick={() => void handleFlushOutbox()} disabled={syncing || isOffline}>
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Réessayer tout</span>
+                </Button>
+              </div>
+            </>
+          )}
+        </div>
+      </Modal>
 
       <GlobalSearch open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={navigateTo} />
       <QuickCreate

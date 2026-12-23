@@ -1,26 +1,144 @@
 package dz.revetement.companion.ui
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import dz.revetement.companion.data.ApiClient
-import dz.revetement.companion.data.OfflineOutbox
-import dz.revetement.companion.data.SessionCheckResult
-import dz.revetement.companion.data.SessionStore
+import dz.revetement.companion.R
+import dz.revetement.companion.data.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private val RvtCanvas = Color(0xFF0A080A)
+private val RvtNav = Color(0xFF120E12)
+private val RvtPanel = Color(0xFF191318)
+private val RvtPanelElevated = Color(0xFF221A20)
+private val RvtBorder = Color(0xFF34272D)
+private val RvtAccent = Color(0xFF8F1D35)
+private val RvtAccentSoft = Color(0x388F1D35)
+private val RvtAccentText = Color(0xFFEB96A9)
+private val RvtTextPrimary = Color(0xFFF5EFF1)
+private val RvtTextSecondary = Color(0xFFB7A6AC)
+private val RvtGold = Color(0xFFC9A97E)
+private val RvtSuccess = Color(0xFF5BB381)
+private val RvtWarning = Color(0xFFD8A45E)
+private val RvtDanger = Color(0xFFE16B7A)
+
+private val RevetementColorScheme = darkColorScheme(
+    primary = RvtAccent,
+    onPrimary = RvtTextPrimary,
+    primaryContainer = Color(0xFF4B1120),
+    onPrimaryContainer = RvtAccentText,
+    secondary = RvtGold,
+    onSecondary = Color(0xFF1E140B),
+    background = RvtCanvas,
+    onBackground = RvtTextPrimary,
+    surface = RvtPanel,
+    onSurface = RvtTextPrimary,
+    surfaceVariant = RvtPanelElevated,
+    onSurfaceVariant = RvtTextSecondary,
+    outline = RvtBorder,
+    error = RvtDanger,
+    onError = Color(0xFF1D070A)
+)
+
+private enum class MainTab(val label: String, val iconRes: Int) {
+    HOME("Accueil", R.drawable.ic_nav_home),
+    PROJECTS("Projets", R.drawable.ic_nav_projects),
+    TASKS("Tâches", R.drawable.ic_nav_tasks),
+    ALERTS("Alertes", R.drawable.ic_nav_alerts),
+    PROFILE("Profil", R.drawable.ic_nav_profile)
+}
+
+private fun roleLabelFr(role: String): String = when (role.uppercase()) {
+    "OWNER" -> "Direction"
+    "ADMIN" -> "Administrateur"
+    "MANAGER" -> "Responsable"
+    "SUPERVISOR" -> "Chef de chantier"
+    "ACCOUNTANT" -> "Comptable"
+    "EMPLOYEE" -> "Collaborateur"
+    else -> role
+}
+
+private fun projectStatusFr(status: String): String = when (status) {
+    "DRAFT" -> "Brouillon"
+    "QUOTED" -> "Devis envoyé"
+    "APPROVED" -> "Approuvé"
+    "PLANNED" -> "Planifié"
+    "IN_PROGRESS" -> "En cours"
+    "QUALITY_CHECK" -> "Contrôle qualité"
+    "COMPLETED" -> "Terminé"
+    "ARCHIVED" -> "Archivé"
+    else -> status
+}
+
+private fun taskStatusFr(status: String): String = when (status) {
+    "TODO" -> "À faire"
+    "IN_PROGRESS" -> "En cours"
+    "BLOCKED" -> "Bloquée"
+    "DONE" -> "Terminée"
+    else -> status
+}
+
+private fun allowedNextTaskStatuses(current: String): List<String> = when (current) {
+    "TODO" -> listOf("IN_PROGRESS", "BLOCKED", "DONE")
+    "IN_PROGRESS" -> listOf("DONE", "BLOCKED", "TODO")
+    "BLOCKED" -> listOf("IN_PROGRESS", "TODO")
+    "DONE" -> listOf("IN_PROGRESS")
+    else -> emptyList()
+}
+
+private fun formatPhotoPayload(context: Context, uri: Uri): Triple<String, String, String>? {
+    val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
+    val ext = when {
+        mime.contains("png", ignoreCase = true) -> ".png"
+        mime.contains("webp", ignoreCase = true) -> ".webp"
+        else -> ".jpg"
+    }
+    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+    if (bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) return null
+    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    val fileName = "photo_chantier_${System.currentTimeMillis()}$ext"
+    return Triple(fileName, mime, base64)
+}
 
 @Composable
 fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineOutbox) {
@@ -29,12 +147,14 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { }
+
     var serverConfigured by remember { mutableStateOf(store.serverUrl.isNotBlank()) }
     var loggedIn by remember { mutableStateOf(store.sessionToken.isNotBlank()) }
+    var startupChecking by remember { mutableStateOf(store.serverUrl.isNotBlank() && store.sessionToken.isNotBlank()) }
     var statusMsg by remember { mutableStateOf("") }
     var offlineBanner by remember { mutableStateOf("") }
+    var showServerDialog by remember { mutableStateOf(false) }
 
-    // Android 13+ requires the runtime POST_NOTIFICATIONS grant for ReminderWorker alerts.
     LaunchedEffect(serverConfigured, loggedIn) {
         if (serverConfigured && loggedIn &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -44,7 +164,7 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
         }
     }
 
-    LaunchedEffect(serverConfigured, loggedIn) {
+    LaunchedEffect(Unit) {
         if (serverConfigured && loggedIn) {
             when (val check = api.verifySession()) {
                 is SessionCheckResult.Valid -> {
@@ -60,36 +180,25 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                 }
             }
         }
+        startupChecking = false
     }
 
-    MaterialTheme(colorScheme = darkColorScheme()) {
-        Surface(modifier = Modifier.fillMaxSize()) {
+    MaterialTheme(colorScheme = RevetementColorScheme) {
+        Surface(modifier = Modifier.fillMaxSize(), color = RvtCanvas) {
             when {
-                !serverConfigured -> ServerSetupScreen(
-                    initialUrl = store.serverUrl.ifBlank { "https://revetement-dz.shares.zrok.io" },
-                    statusMsg = statusMsg,
-                    onSave = { url ->
-                        scope.launch {
-                            statusMsg = "Vérification du serveur…"
-                            val check = api.probeHealth(url)
-                            if (check.ok) {
-                                store.serverUrl = url
-                                serverConfigured = true
-                                statusMsg = ""
-                            } else {
-                                statusMsg = check.error ?: "Serveur inaccessible."
-                            }
-                        }
-                    }
-                )
+                startupChecking -> StartupSplashScreen()
                 !loggedIn -> LoginScreen(
-                    serverUrl = store.serverUrl,
+                    serverConfigured = serverConfigured,
                     statusMsg = statusMsg,
-                    onChangeServer = {
-                        serverConfigured = false
+                    onOpenServerSettings = {
                         statusMsg = ""
+                        showServerDialog = true
                     },
                     onLogin = { email, password ->
+                        if (!serverConfigured) {
+                            statusMsg = "Configuration serveur requise. Touchez l’icône réglages."
+                            return@LoginScreen
+                        }
                         scope.launch {
                             statusMsg = "Connexion…"
                             runCatching {
@@ -104,12 +213,13 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                         }
                     }
                 )
-                else -> CompanionHomeScreen(
+                else -> MainShell(
                     userName = store.userName,
                     userRole = store.userRole,
                     offlineBanner = offlineBanner,
                     api = api,
                     outbox = outbox,
+                    onOpenServerSettings = { showServerDialog = true },
                     onSessionExpired = {
                         loggedIn = false
                         offlineBanner = ""
@@ -125,184 +235,1441 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                     }
                 )
             }
+
+            if (showServerDialog) {
+                ServerSetupDialog(
+                    initialUrl = store.serverUrl,
+                    onDismiss = { showServerDialog = false },
+                    onSave = { candidate, onResult ->
+                        scope.launch {
+                            val check = api.probeHealth(candidate)
+                            if (check.ok) {
+                                store.serverUrl = candidate.trim().trimEnd('/')
+                                serverConfigured = true
+                                statusMsg = ""
+                                offlineBanner = ""
+                                showServerDialog = false
+                            } else {
+                                onResult(check.error ?: "Serveur inaccessible.")
+                            }
+                        }
+                    }
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun ServerSetupScreen(initialUrl: String, statusMsg: String, onSave: (String) -> Unit) {
-    var url by remember { mutableStateOf(initialUrl) }
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-        Text("REVÊTEMENT Compagnon", style = MaterialTheme.typography.headlineSmall)
-        Spacer(Modifier.height(8.dp))
-        Text("Saisissez l’adresse HTTPS (ou LAN) de votre serveur ERP.", style = MaterialTheme.typography.bodyMedium)
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(
-            value = url,
-            onValueChange = { url = it },
-            label = { Text("Adresse du serveur") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = { onSave(url) }, modifier = Modifier.fillMaxWidth()) {
-            Text("Vérifier et enregistrer")
-        }
-        if (statusMsg.isNotBlank()) {
-            Spacer(Modifier.height(12.dp))
-            Text(statusMsg, color = MaterialTheme.colorScheme.error)
+private fun StartupSplashScreen() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF1F0C13), RvtCanvas)
+                )
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_brand_mark),
+                contentDescription = "REVÊTEMENT",
+                modifier = Modifier.size(64.dp)
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = "REVÊTEMENT",
+                color = RvtTextPrimary,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 2.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(id = R.string.brand_tagline),
+                color = RvtAccentText,
+                fontSize = 11.sp,
+                letterSpacing = 1.sp
+            )
+            Spacer(Modifier.height(28.dp))
+            CircularProgressIndicator(
+                color = RvtAccentText,
+                strokeWidth = 2.5.dp,
+                modifier = Modifier.size(26.dp)
+            )
         }
     }
+}
+
+@Composable
+private fun ServerSetupDialog(
+    initialUrl: String,
+    onDismiss: () -> Unit,
+    onSave: (String, (String) -> Unit) -> Unit
+) {
+    var url by remember { mutableStateOf(initialUrl.ifBlank { "https://" }) }
+    var errorMsg by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!testing) onDismiss() },
+        containerColor = RvtNav,
+        title = {
+            Text("Configuration serveur (Admin)", color = RvtTextPrimary, fontWeight = FontWeight.SemiBold)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Réservé à l’administrateur système. Saisissez l’adresse HTTPS du serveur REVÊTEMENT (ou adresse locale en réseau interne).",
+                    color = RvtTextSecondary,
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = url,
+                    onValueChange = {
+                        url = it
+                        errorMsg = ""
+                    },
+                    label = { Text("Adresse HTTPS du serveur") },
+                    singleLine = true,
+                    enabled = !testing,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RvtAccentText,
+                        unfocusedBorderColor = RvtBorder,
+                        focusedLabelColor = RvtAccentText,
+                        cursorColor = RvtAccentText
+                    )
+                )
+                if (errorMsg.isNotBlank()) {
+                    Text(errorMsg, color = RvtDanger, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !testing && url.isNotBlank(),
+                onClick = {
+                    testing = true
+                    errorMsg = ""
+                    onSave(url) { err ->
+                        testing = false
+                        errorMsg = err
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
+            ) {
+                Text(if (testing) "Vérification…" : "Vérifier et enregistrer")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !testing, onClick = onDismiss) {
+                Text("Fermer", color = RvtTextSecondary)
+            }
+        }
+    )
 }
 
 @Composable
 private fun LoginScreen(
-    serverUrl: String,
+    serverConfigured: Boolean,
     statusMsg: String,
-    onChangeServer: () -> Unit,
+    onOpenServerSettings: () -> Unit,
     onLogin: (String, String) -> Unit
 ) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
-    Column(modifier = Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-        Text("Connexion ERP", style = MaterialTheme.typography.headlineSmall)
-        Text(serverUrl, style = MaterialTheme.typography.bodySmall)
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("E-mail") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(
-            value = password,
-            onValueChange = { password = it },
-            label = { Text("Mot de passe") },
-            visualTransformation = PasswordVisualTransformation(),
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(12.dp))
-        Button(onClick = { onLogin(email, password) }, modifier = Modifier.fillMaxWidth()) {
-            Text("Se connecter")
+    var passwordVisible by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(Color(0xFF230D14), RvtCanvas, RvtCanvas)
+                )
+            )
+    ) {
+        IconButton(
+            onClick = onOpenServerSettings,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .statusBarsPadding()
+                .padding(12.dp)
+        ) {
+            Icon(
+                painter = painterResource(id = R.drawable.ic_settings),
+                contentDescription = "Configuration serveur administrateur",
+                tint = RvtTextSecondary,
+                modifier = Modifier.size(22.dp)
+            )
         }
-        TextButton(onClick = onChangeServer, modifier = Modifier.fillMaxWidth()) {
-            Text("Changer l’adresse du serveur")
-        }
-        if (statusMsg.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(statusMsg, color = MaterialTheme.colorScheme.error)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ic_brand_mark),
+                contentDescription = "Logo REVÊTEMENT",
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "REVÊTEMENT",
+                color = RvtTextPrimary,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 2.sp
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = stringResource(id = R.string.brand_tagline),
+                color = RvtAccentText,
+                fontSize = 11.sp,
+                letterSpacing = 0.8.sp
+            )
+            Spacer(Modifier.height(28.dp))
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                border = BorderStroke(1.dp, RvtBorder)
+            ) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "Connexion collaborateur",
+                        color = RvtTextPrimary,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        if (serverConfigured) "Serveur entreprise prêt — identifiez-vous pour accéder à vos chantiers."
+                        else "Serveur non configuré — demandez à un administrateur d’ouvrir les réglages.",
+                        color = if (serverConfigured) RvtTextSecondary else RvtWarning,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it },
+                        label = { Text("Adresse e-mail") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RvtAccentText,
+                            unfocusedBorderColor = RvtBorder,
+                            focusedLabelColor = RvtAccentText,
+                            cursorColor = RvtAccentText
+                        )
+                    )
+                    OutlinedTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        label = { Text("Mot de passe") },
+                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            TextButton(onClick = { passwordVisible = !passwordVisible }) {
+                                Text(
+                                    if (passwordVisible) "Masquer" else "Voir",
+                                    color = RvtAccentText,
+                                    fontSize = 11.sp
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RvtAccentText,
+                            unfocusedBorderColor = RvtBorder,
+                            focusedLabelColor = RvtAccentText,
+                            cursorColor = RvtAccentText
+                        )
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Button(
+                        onClick = { onLogin(email, password) },
+                        enabled = email.isNotBlank() && password.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
+                    ) {
+                        Text("Se connecter", fontWeight = FontWeight.SemiBold)
+                    }
+                    if (statusMsg.isNotBlank()) {
+                        Text(
+                            statusMsg,
+                            color = if (statusMsg == "Connexion…") RvtTextSecondary else RvtDanger,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Text(
+                        "Accès géré par l’administrateur. En cas d’oubli du mot de passe, contactez votre responsable.",
+                        color = RvtTextSecondary,
+                        fontSize = 11.sp
+                    )
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun CompanionHomeScreen(
+private fun MainShell(
     userName: String,
     userRole: String,
     offlineBanner: String,
     api: ApiClient,
     outbox: OfflineOutbox,
+    onOpenServerSettings: () -> Unit,
     onSessionExpired: () -> Unit,
     onLogout: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var tasks by remember { mutableStateOf<List<String>>(emptyList()) }
-    var unread by remember { mutableStateOf(0) }
-    var noteText by remember { mutableStateOf("") }
-    var outboxPending by remember { mutableStateOf(outbox.pendingCount) }
-    var feedback by remember {
-        mutableStateOf(
-            if (outbox.pendingCount > 0) "${outbox.pendingCount} note(s) en attente de synchronisation." else ""
-        )
+    var activeTab by remember { mutableStateOf(MainTab.HOME) }
+    var projects by remember { mutableStateOf<List<ProjectSummaryDto>>(emptyList()) }
+    var selectedProject by remember { mutableStateOf<ProjectDetailDto?>(null) }
+    var tasks by remember { mutableStateOf<List<TaskItemDto>>(emptyList()) }
+    var notifications by remember { mutableStateOf<List<NotificationItemDto>>(emptyList()) }
+    var outboxSnapshot by remember { mutableStateOf(outbox.snapshot()) }
+    var isSyncing by remember { mutableStateOf(false) }
+    var feedback by remember { mutableStateOf("") }
+
+    fun handleError(err: Throwable) {
+        val msg = err.message ?: "Mode hors ligne — erreur réseau."
+        if (msg.contains("Session expirée", ignoreCase = true)) {
+            onSessionExpired()
+        } else {
+            feedback = msg
+        }
     }
 
-    fun refresh() {
+    fun refreshAll() {
+        if (isSyncing) return
         scope.launch {
-            runCatching {
-                // Retry queued notes first (including items restored from disk after an app restart).
-                val synced = outbox.flush { item ->
-                    api.postWithIdempotency(item.path, item.payloadJson, item.idempotencyKey)
+            isSyncing = true
+            try {
+                val synced = outbox.flushDetailed { item ->
+                    api.postWithIdempotencyResult(item.path, item.payloadJson, item.idempotencyKey)
                 }
-                outboxPending = outbox.pendingCount
-                if (synced > 0 || outbox.pendingCount > 0) {
-                    feedback = "$synced note(s) synchronisée(s), ${outbox.pendingCount} en file."
+                outboxSnapshot = outbox.snapshot()
+                if (synced > 0) {
+                    feedback = "$synced opération(s) synchronisée(s)."
                 }
-                tasks = api.fetchTasksSummary()
-                unread = api.fetchUnreadNotificationsCount()
-            }.onFailure { err ->
-                val msg = err.message ?: "Mode hors ligne."
-                if (msg.contains("Session expirée", ignoreCase = true)) {
-                    onSessionExpired()
-                } else {
-                    feedback = msg
-                }
+                runCatching { projects = api.fetchProjects() }.onFailure { handleError(it) }
+                runCatching { tasks = api.fetchTasks() }.onFailure { handleError(it) }
+                runCatching { notifications = api.fetchNotifications() }.onFailure { handleError(it) }
+            } finally {
+                isSyncing = false
             }
         }
     }
 
-    LaunchedEffect(Unit) { refresh() }
+    LaunchedEffect(Unit) { refreshAll() }
 
-    Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Column {
-                Text(userName.ifBlank { "Utilisateur" }, style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Rôle : $userRole • $unread alerte(s)" +
-                        if (outboxPending > 0) " • $outboxPending note(s) en file" else "",
-                    style = MaterialTheme.typography.bodySmall
+    val unreadCount = notifications.count { !it.isRead }
+    val bannerState = outbox.bannerState(isSyncing)
+
+    Scaffold(
+        containerColor = RvtCanvas,
+        bottomBar = {
+            NavigationBar(containerColor = RvtNav, tonalElevation = 0.dp) {
+                MainTab.entries.forEach { tab ->
+                    val selected = activeTab == tab
+                    NavigationBarItem(
+                        selected = selected,
+                        onClick = {
+                            selectedProject = null
+                            activeTab = tab
+                        },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (tab == MainTab.ALERTS && unreadCount > 0) {
+                                        Badge(containerColor = RvtAccent, contentColor = RvtTextPrimary) {
+                                            Text(if (unreadCount > 9) "9+" else "$unreadCount")
+                                        }
+                                    } else if (tab == MainTab.PROFILE && outboxSnapshot.isNotEmpty()) {
+                                        Badge(containerColor = RvtWarning, contentColor = RvtCanvas) {
+                                            Text("${outboxSnapshot.size}")
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = tab.iconRes),
+                                    contentDescription = tab.label,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        },
+                        label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = RvtAccentText,
+                            selectedTextColor = RvtAccentText,
+                            indicatorColor = RvtAccentSoft,
+                            unselectedIconColor = RvtTextSecondary,
+                            unselectedTextColor = RvtTextSecondary
+                        )
+                    )
+                }
+            }
+        }
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            when {
+                activeTab == MainTab.HOME -> HomeTab(
+                    userName = userName,
+                    userRole = userRole,
+                    projects = projects,
+                    tasks = tasks,
+                    unreadAlerts = unreadCount,
+                    bannerState = bannerState,
+                    outboxCount = outboxSnapshot.size,
+                    offlineBanner = offlineBanner,
+                    feedback = feedback,
+                    onRefresh = { refreshAll() },
+                    onNavigate = { tab -> activeTab = tab },
+                    onSaveNote = { text ->
+                        val payload = JSONObject()
+                            .put("title", "Note terrain")
+                            .put("body", text.trim())
+                            .put("visibility", "SHARED")
+                            .toString()
+                        outbox.enqueue("/api/notes", payload)
+                        outboxSnapshot = outbox.snapshot()
+                        feedback = "Note enregistrée — synchronisation en cours…"
+                        refreshAll()
+                    }
+                )
+                activeTab == MainTab.PROJECTS && selectedProject != null -> ProjectDetailScreen(
+                    detail = selectedProject!!,
+                    api = api,
+                    onBack = {
+                        selectedProject = null
+                        refreshAll()
+                    },
+                    onRefreshDetail = { id ->
+                        scope.launch {
+                            runCatching { selectedProject = api.fetchProjectDetail(id) }
+                                .onFailure { handleError(it) }
+                        }
+                    },
+                    onError = { handleError(it) },
+                    onMessage = { feedback = it }
+                )
+                activeTab == MainTab.PROJECTS -> ProjectsTab(
+                    projects = projects,
+                    onRefresh = { refreshAll() },
+                    onSelectProject = { proj ->
+                        scope.launch {
+                            runCatching { selectedProject = api.fetchProjectDetail(proj.id) }
+                                .onFailure { handleError(it) }
+                        }
+                    }
+                )
+                activeTab == MainTab.TASKS -> TasksTab(
+                    tasks = tasks,
+                    onRefresh = { refreshAll() },
+                    onTransition = { taskId, nextStatus ->
+                        scope.launch {
+                            runCatching {
+                                api.updateTaskStatus(
+                                    taskId = taskId,
+                                    status = nextStatus,
+                                    blockerReason = if (nextStatus == "BLOCKED") "Blocage signalé depuis l’application mobile." else null
+                                )
+                                tasks = api.fetchTasks()
+                                feedback = "Tâche mise à jour (${taskStatusFr(nextStatus)})."
+                            }.onFailure { handleError(it) }
+                        }
+                    }
+                )
+                activeTab == MainTab.ALERTS -> AlertsTab(
+                    notifications = notifications,
+                    onRefresh = { refreshAll() },
+                    onMarkRead = { id ->
+                        scope.launch {
+                            runCatching {
+                                api.markNotificationRead(id)
+                                notifications = api.fetchNotifications()
+                            }.onFailure { handleError(it) }
+                        }
+                    },
+                    onMarkAllRead = {
+                        scope.launch {
+                            runCatching {
+                                api.markAllNotificationsRead()
+                                notifications = api.fetchNotifications()
+                            }.onFailure { handleError(it) }
+                        }
+                    }
+                )
+                activeTab == MainTab.PROFILE -> ProfileTab(
+                    userName = userName,
+                    userRole = userRole,
+                    bannerState = bannerState,
+                    outboxItems = outboxSnapshot,
+                    feedback = feedback,
+                    onSyncAll = { refreshAll() },
+                    onRetryItem = { id ->
+                        scope.launch {
+                            isSyncing = true
+                            val result = outbox.retrySingle(id) { item ->
+                                api.postWithIdempotencyResult(item.path, item.payloadJson, item.idempotencyKey)
+                            }
+                            outboxSnapshot = outbox.snapshot()
+                            feedback = if (result.ok) "Opération synchronisée." else (result.error ?: "Échec de l’envoi.")
+                            isSyncing = false
+                        }
+                    },
+                    onRemoveItem = { id ->
+                        outbox.remove(id)
+                        outboxSnapshot = outbox.snapshot()
+                        feedback = "Élément retiré de la file locale."
+                    },
+                    onOpenServerSettings = onOpenServerSettings,
+                    onLogout = onLogout
                 )
             }
-            TextButton(onClick = onLogout) { Text("Déconnexion") }
         }
-        if (offlineBanner.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+    }
+}
+
+@Composable
+private fun SyncStatusStrip(state: SyncBannerState, pendingCount: Int, onClick: () -> Unit) {
+    val (label, color) = when (state) {
+        SyncBannerState.SYNCED -> "Synchronisé" to RvtSuccess
+        SyncBannerState.SYNCING -> "Synchronisation en cours…" to RvtAccentText
+        SyncBannerState.PENDING -> "$pendingCount opération(s) en attente" to RvtWarning
+        SyncBannerState.CONFLICT -> "Conflit à vérifier ($pendingCount)" to RvtDanger
+        SyncBannerState.FAILED -> "Échec de synchronisation ($pendingCount)" to RvtDanger
+    }
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() },
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = RvtPanel),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(color)
+                )
+                Text(label, color = RvtTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+            }
+            Icon(
+                painter = painterResource(id = R.drawable.ic_sync),
+                contentDescription = "Synchroniser",
+                tint = color,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeTab(
+    userName: String,
+    userRole: String,
+    projects: List<ProjectSummaryDto>,
+    tasks: List<TaskItemDto>,
+    unreadAlerts: Int,
+    bannerState: SyncBannerState,
+    outboxCount: Int,
+    offlineBanner: String,
+    feedback: String,
+    onRefresh: () -> Unit,
+    onNavigate: (MainTab) -> Unit,
+    onSaveNote: (String) -> Unit
+) {
+    var noteText by remember { mutableStateOf("") }
+    val todayLabel = remember {
+        LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE d MMMM yyyy", Locale.FRENCH))
+    }
+    val openTasksCount = tasks.count { it.status != "DONE" }
+    val activeProjectsCount = projects.count { it.status == "IN_PROGRESS" || it.status == "QUALITY_CHECK" }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        offlineBanner,
-                        modifier = Modifier.weight(1f),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
+                        text = userName.ifBlank { "Collaborateur" },
+                        color = RvtTextPrimary,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    TextButton(onClick = { refresh() }) { Text("Réessayer") }
+                    Text(
+                        text = "${roleLabelFr(userRole)} · $todayLabel",
+                        color = RvtTextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+                Image(
+                    painter = painterResource(id = R.drawable.ic_brand_mark),
+                    contentDescription = "REVÊTEMENT",
+                    modifier = Modifier.size(34.dp)
+                )
+            }
+        }
+
+        if (offlineBanner.isNotBlank()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF2D1218)),
+                    border = BorderStroke(1.dp, RvtDanger.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_warning),
+                            contentDescription = null,
+                            tint = RvtDanger,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(offlineBanner, color = RvtTextPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = noteText,
-            onValueChange = { noteText = it },
-            label = { Text("Note terrain (sync auto)") },
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                if (noteText.isNotBlank()) {
-                    val payload = JSONObject()
-                        .put("title", "Note mobile")
-                        .put("body", noteText.trim())
-                        .put("visibility", "SHARED")
-                        .toString()
-                    outbox.enqueue("/api/notes", payload)
-                    outboxPending = outbox.pendingCount
-                    noteText = ""
-                    refresh()
+
+        item {
+            SyncStatusStrip(state = bannerState, pendingCount = outboxCount, onClick = onRefresh)
+        }
+
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KpiCard("Chantiers actifs", "$activeProjectsCount", RvtAccentText, Modifier.weight(1f)) { onNavigate(MainTab.PROJECTS) }
+                KpiCard("Tâches ouvertes", "$openTasksCount", RvtGold, Modifier.weight(1f)) { onNavigate(MainTab.TASKS) }
+            }
+        }
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                KpiCard(
+                    "Alertes non lues",
+                    "$unreadAlerts",
+                    if (unreadAlerts > 0) RvtWarning else RvtSuccess,
+                    Modifier.weight(1f)
+                ) { onNavigate(MainTab.ALERTS) }
+                KpiCard(
+                    "File hors ligne",
+                    "$outboxCount",
+                    if (outboxCount > 0) RvtWarning else RvtTextSecondary,
+                    Modifier.weight(1f)
+                ) { onNavigate(MainTab.PROFILE) }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                border = BorderStroke(1.dp, RvtBorder)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Note terrain rapide",
+                        color = RvtTextPrimary,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedTextField(
+                        value = noteText,
+                        onValueChange = { noteText = it },
+                        placeholder = { Text("Ex. Support sec, début primaire zone A…") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = RvtAccentText,
+                            unfocusedBorderColor = RvtBorder,
+                            cursorColor = RvtAccentText
+                        )
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                if (noteText.isNotBlank()) {
+                                    onSaveNote(noteText)
+                                    noteText = ""
+                                }
+                            },
+                            enabled = noteText.isNotBlank(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
+                        ) {
+                            Text("Enregistrer")
+                        }
+                        OutlinedButton(
+                            onClick = onRefresh,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, RvtBorder)
+                        ) {
+                            Text("Actualiser", color = RvtTextPrimary)
+                        }
+                    }
+                    if (feedback.isNotBlank()) {
+                        Text(feedback, color = RvtTextSecondary, fontSize = 12.sp)
+                    }
                 }
-            }) { Text("Enregistrer note") }
-            OutlinedButton(onClick = { refresh() }) { Text("Actualiser") }
+            }
+        }
+
+        item {
+            Text(
+                "Tâches prioritaires",
+                color = RvtTextPrimary,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        val topTasks = tasks.filter { it.status != "DONE" }.take(3)
+        if (topTasks.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Text(
+                        "Aucune tâche active pour le moment.",
+                        modifier = Modifier.padding(16.dp),
+                        color = RvtTextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        } else {
+            items(topTasks, key = { it.id }) { t ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onNavigate(MainTab.TASKS) },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(t.title, color = RvtTextPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
+                        Text(
+                            "${taskStatusFr(t.status)} · Échéance ${t.dueDate}" +
+                                if (!t.projectName.isNullOrBlank()) " · ${t.projectName}" else "",
+                            color = RvtTextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KpiCard(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = modifier.clickable { onClick() },
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = RvtPanel),
+        border = BorderStroke(1.dp, RvtBorder)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, color = RvtTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(value, color = accent, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun ProjectsTab(
+    projects: List<ProjectSummaryDto>,
+    onRefresh: () -> Unit,
+    onSelectProject: (ProjectSummaryDto) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Chantiers", color = RvtTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_sync),
+                        contentDescription = "Actualiser",
+                        tint = RvtAccentText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+        if (projects.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Text(
+                        "Aucun chantier disponible sur le serveur.",
+                        modifier = Modifier.padding(18.dp),
+                        color = RvtTextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        } else {
+            items(projects, key = { it.id }) { p ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectProject(p) },
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(p.reference, color = RvtAccentText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                            Text(projectStatusFr(p.status), color = RvtTextSecondary, fontSize = 11.sp)
+                        }
+                        Text(p.name, color = RvtTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${p.customerName} · ${p.surfaceM2.toInt()} m²", color = RvtTextSecondary, fontSize = 12.sp)
+                        LinearProgressIndicator(
+                            progress = { (p.progressPercent.coerceIn(0, 100)) / 100f },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = RvtAccent,
+                            trackColor = RvtPanelElevated
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Échéance ${p.dueDate}", color = RvtTextSecondary, fontSize = 11.sp)
+                            Text("${p.progressPercent}%", color = RvtTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectDetailScreen(
+    detail: ProjectDetailDto,
+    api: ApiClient,
+    onBack: () -> Unit,
+    onRefreshDetail: (String) -> Unit,
+    onError: (Throwable) -> Unit,
+    onMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var logSummary by remember { mutableStateOf("") }
+    var logHours by remember { mutableStateOf("4") }
+    var uploadingPhoto by remember { mutableStateOf(false) }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            uploadingPhoto = true
+            try {
+                val prepared = withContext(Dispatchers.IO) { formatPhotoPayload(context, uri) }
+                if (prepared == null) {
+                    onMessage("Photo invalide ou supérieure à 8 Mo.")
+                    return@launch
+                }
+                val (fileName, mimeType, base64) = prepared
+                api.uploadPhotoDocument(
+                    title = "Photo ${detail.summary.reference}",
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    contentBase64 = base64,
+                    projectId = detail.summary.id,
+                    projectLabel = "${detail.summary.reference} — ${detail.summary.name}"
+                )
+                onMessage("Photo ajoutée au dossier chantier.")
+            } catch (err: Exception) {
+                onError(err)
+            } finally {
+                uploadingPhoto = false
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_back),
+                        contentDescription = "Retour",
+                        tint = RvtTextPrimary
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(detail.summary.reference, color = RvtAccentText, fontSize = 11.sp)
+                    Text(detail.summary.name, color = RvtTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                border = BorderStroke(1.dp, RvtBorder)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${detail.summary.customerName} · ${detail.summary.siteAddress}", color = RvtTextSecondary, fontSize = 12.sp)
+                    Text("Support : ${detail.substrate} · ${detail.summary.surfaceM2.toInt()} m²", color = RvtTextSecondary, fontSize = 12.sp)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Avancement global", color = RvtTextSecondary, fontSize = 12.sp)
+                        Text("${detail.summary.progressPercent}%", color = RvtAccentText, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    LinearProgressIndicator(
+                        progress = { detail.summary.progressPercent.coerceIn(0, 100) / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = RvtAccent,
+                        trackColor = RvtPanelElevated
+                    )
+                    Button(
+                        onClick = { photoPicker.launch("image/*") },
+                        enabled = !uploadingPhoto,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RvtPanelElevated, contentColor = RvtTextPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_camera),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = RvtAccentText
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (uploadingPhoto) "Envoi de la photo…" : "Joindre une photo de chantier")
+                    }
+                }
+            }
+        }
+
+        if (detail.phases.isNotEmpty()) {
+            item {
+                Text("Avancement des phases", color = RvtTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            items(detail.phases, key = { it.id }) { phase ->
+                var sliderVal by remember(phase.id, phase.progressPercent) { mutableStateOf(phase.progressPercent.toFloat()) }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("${phase.sequenceOrder}. ${phase.title}", color = RvtTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("${sliderVal.toInt()}%", color = RvtAccentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Slider(
+                            value = sliderVal,
+                            onValueChange = { sliderVal = it },
+                            onValueChangeFinished = {
+                                scope.launch {
+                                    runCatching {
+                                        api.updateProjectPhase(detail.summary.id, phase.id, sliderVal.toInt())
+                                        onRefreshDetail(detail.summary.id)
+                                        onMessage("Phase mise à jour (${sliderVal.toInt()}%).")
+                                    }.onFailure { onError(it) }
+                                }
+                            },
+                            valueRange = 0f..100f,
+                            steps = 19,
+                            colors = SliderDefaults.colors(
+                                thumbColor = RvtAccentText,
+                                activeTrackColor = RvtAccent,
+                                inactiveTrackColor = RvtPanelElevated
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                border = BorderStroke(1.dp, RvtBorder)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Ajouter une entrée au journal", color = RvtTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = logSummary,
+                        onValueChange = { logSummary = it },
+                        placeholder = { Text("Ex. Sablage zone Nord terminé…") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = RvtAccentText, unfocusedBorderColor = RvtBorder)
+                    )
+                    OutlinedTextField(
+                        value = logHours,
+                        onValueChange = { logHours = it },
+                        label = { Text("Heures travaillées") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = RvtAccentText, unfocusedBorderColor = RvtBorder)
+                    )
+                    Button(
+                        onClick = {
+                            val hours = logHours.replace(",", ".").toDoubleOrNull() ?: 0.0
+                            scope.launch {
+                                runCatching {
+                                    api.addWorkLog(detail.summary.id, logSummary, hours, LocalDate.now().toString())
+                                    logSummary = ""
+                                    onRefreshDetail(detail.summary.id)
+                                    onMessage("Entrée ajoutée au journal de chantier.")
+                                }.onFailure { onError(it) }
+                            }
+                        },
+                        enabled = logSummary.trim().length >= 3,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Enregistrer dans le journal")
+                    }
+                }
+            }
+        }
+
+        if (detail.workLogs.isNotEmpty()) {
+            item {
+                Text("Historique journal", color = RvtTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            items(detail.workLogs, key = { it.id }) { log ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("${log.authorName} · ${log.logDate} · ${log.hoursWorked} h", color = RvtTextSecondary, fontSize = 11.sp)
+                        Text(log.summary, color = RvtTextPrimary, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TasksTab(
+    tasks: List<TaskItemDto>,
+    onRefresh: () -> Unit,
+    onTransition: (String, String) -> Unit
+) {
+    var filter by remember { mutableStateOf("ALL") }
+    val filtered = if (filter == "ALL") tasks else tasks.filter { it.status == filter }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Tâches terrain", color = RvtTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                IconButton(onClick = onRefresh) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_sync),
+                        contentDescription = "Actualiser",
+                        tint = RvtAccentText,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val options = listOf(
+                    "ALL" to "Toutes",
+                    "TODO" to "À faire",
+                    "IN_PROGRESS" to "En cours",
+                    "BLOCKED" to "Bloquées",
+                    "DONE" to "Terminées"
+                )
+                items(options) { (key, label) ->
+                    FilterChip(
+                        selected = filter == key,
+                        onClick = { filter = key },
+                        label = { Text(label, fontSize = 12.sp) }
+                    )
+                }
+            }
+        }
+        if (filtered.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Text(
+                        "Aucune tâche dans ce filtre.",
+                        modifier = Modifier.padding(16.dp),
+                        color = RvtTextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        } else {
+            items(filtered, key = { it.id }) { t ->
+                val statusColor = when (t.status) {
+                    "DONE" -> RvtSuccess
+                    "BLOCKED" -> RvtDanger
+                    "IN_PROGRESS" -> RvtAccentText
+                    else -> RvtTextSecondary
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(taskStatusFr(t.status), color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Échéance ${t.dueDate}", color = RvtTextSecondary, fontSize = 11.sp)
+                        }
+                        Text(t.title, color = RvtTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        if (!t.projectName.isNullOrBlank()) {
+                            Text(t.projectName, color = RvtTextSecondary, fontSize = 12.sp)
+                        }
+                        if (!t.blockerReason.isNullOrBlank()) {
+                            Text("Blocage : ${t.blockerReason}", color = RvtDanger, fontSize = 12.sp)
+                        }
+                        HorizontalDivider(color = RvtBorder, thickness = 1.dp)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(allowedNextTaskStatuses(t.status)) { next ->
+                                OutlinedButton(
+                                    onClick = { onTransition(t.id, next) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, RvtBorder),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(taskStatusFr(next), color = RvtTextPrimary, fontSize = 11.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlertsTab(
+    notifications: List<NotificationItemDto>,
+    onRefresh: () -> Unit,
+    onMarkRead: (String) -> Unit,
+    onMarkAllRead: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Notifications", color = RvtTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Row {
+                    if (notifications.any { !it.isRead }) {
+                        TextButton(onClick = onMarkAllRead) {
+                            Text("Tout lire", color = RvtAccentText, fontSize = 12.sp)
+                        }
+                    }
+                    IconButton(onClick = onRefresh) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_sync),
+                            contentDescription = "Actualiser",
+                            tint = RvtAccentText,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+        if (notifications.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Text(
+                        "Aucune alerte active.",
+                        modifier = Modifier.padding(16.dp),
+                        color = RvtTextSecondary,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        } else {
+            items(notifications, key = { it.id }) { n ->
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = if (n.isRead) RvtPanel else RvtPanelElevated),
+                    border = BorderStroke(1.dp, if (n.isRead) RvtBorder else RvtAccent.copy(alpha = 0.65f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(n.title, color = RvtTextPrimary, fontSize = 14.sp, fontWeight = if (n.isRead) FontWeight.Normal else FontWeight.SemiBold)
+                        Text(n.summary, color = RvtTextSecondary, fontSize = 12.sp)
+                        if (!n.isRead) {
+                            TextButton(
+                                onClick = { onMarkRead(n.id) },
+                                contentPadding = PaddingValues(0.dp)
+                            ) {
+                                Text("Marquer comme lue", color = RvtAccentText, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileTab(
+    userName: String,
+    userRole: String,
+    bannerState: SyncBannerState,
+    outboxItems: List<OutboxItem>,
+    feedback: String,
+    onSyncAll: () -> Unit,
+    onRetryItem: (String) -> Unit,
+    onRemoveItem: (String) -> Unit,
+    onOpenServerSettings: () -> Unit,
+    onLogout: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Profil & Synchronisation", color = RvtTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                border = BorderStroke(1.dp, RvtBorder)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(userName.ifBlank { "Utilisateur" }, color = RvtTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Rôle : ${roleLabelFr(userRole)}", color = RvtAccentText, fontSize = 13.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onOpenServerSettings,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, RvtBorder)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_settings),
+                                contentDescription = null,
+                                tint = RvtTextSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Serveur", color = RvtTextPrimary, fontSize = 12.sp)
+                        }
+                        Button(
+                            onClick = onLogout,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3E141E), contentColor = RvtDanger)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_logout),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Déconnexion", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            SyncStatusStrip(state = bannerState, pendingCount = outboxItems.size, onClick = onSyncAll)
         }
         if (feedback.isNotBlank()) {
-            Spacer(Modifier.height(8.dp))
-            Text(feedback, style = MaterialTheme.typography.bodySmall)
+            item {
+                Text(feedback, color = RvtTextSecondary, fontSize = 12.sp)
+            }
         }
-        Spacer(Modifier.height(16.dp))
-        Text("Tâches assignées", style = MaterialTheme.typography.titleSmall)
-        Spacer(Modifier.height(6.dp))
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(tasks) { t ->
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Text(t, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium)
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("File hors ligne (${outboxItems.size})", color = RvtTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                if (outboxItems.isNotEmpty()) {
+                    TextButton(onClick = onSyncAll) {
+                        Text("Tout réessayer", color = RvtAccentText, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        if (outboxItems.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Text(
+                        "Toutes les opérations terrain sont synchronisées avec le serveur.",
+                        modifier = Modifier.padding(16.dp),
+                        color = RvtSuccess,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        } else {
+            items(outboxItems, key = { it.id }) { item ->
+                val stateColor = when (item.status) {
+                    OutboxItemStatus.CONFLICT, OutboxItemStatus.FAILED -> RvtDanger
+                    OutboxItemStatus.SYNCING -> RvtAccentText
+                    OutboxItemStatus.PENDING -> RvtWarning
+                }
+                val stateLabel = when (item.status) {
+                    OutboxItemStatus.CONFLICT -> "Conflit"
+                    OutboxItemStatus.FAILED -> "Échec"
+                    OutboxItemStatus.SYNCING -> "En cours"
+                    OutboxItemStatus.PENDING -> "En attente"
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, stateColor.copy(alpha = 0.5f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(item.path, color = RvtTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text("$stateLabel (${item.attempts} essai)", color = stateColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        if (!item.lastError.isNullOrBlank()) {
+                            Text(item.lastError, color = RvtDanger, fontSize = 11.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onRetryItem(item.id) },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Réessayer", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onRemoveItem(item.id) }) {
+                                Text("Retirer", color = RvtTextSecondary, fontSize = 11.sp)
+                            }
+                        }
+                    }
                 }
             }
         }

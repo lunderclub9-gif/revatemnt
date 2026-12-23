@@ -59,7 +59,11 @@ export function StockModule({ role }: { role: RoleKey }) {
   const [poQty, setPoQty] = useState('20');
   const [poUnitCostDzd, setPoUnitCostDzd] = useState('0');
   const [poTvaBps, setPoTvaBps] = useState('1900');
-  const [poExpectedDate, setPoExpectedDate] = useState('2027-01-15');
+  const [poExpectedDate, setPoExpectedDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 14);
+    return d.toISOString().slice(0, 10);
+  });
 
   // Configurable consumption estimator (Spec 5.5)
   const [calcProductId, setCalcProductId] = useState('');

@@ -18,6 +18,64 @@ import javax.net.ssl.SSLException
 data class HealthResult(val ok: Boolean, val mode: String = "", val error: String? = null)
 data class AuthResult(val token: String, val fullName: String, val role: String)
 
+data class ProjectSummaryDto(
+    val id: String,
+    val reference: String,
+    val name: String,
+    val customerName: String,
+    val status: String,
+    val progressPercent: Int,
+    val surfaceM2: Double,
+    val dueDate: String,
+    val siteAddress: String
+)
+
+data class ProjectPhaseDto(
+    val id: String,
+    val title: String,
+    val sequenceOrder: Int,
+    val progressPercent: Int,
+    val status: String
+)
+
+data class ProjectWorkLogDto(
+    val id: String,
+    val authorName: String,
+    val logDate: String,
+    val summary: String,
+    val hoursWorked: Double
+)
+
+data class ProjectDetailDto(
+    val summary: ProjectSummaryDto,
+    val substrate: String,
+    val managerName: String,
+    val notes: String,
+    val phases: List<ProjectPhaseDto>,
+    val workLogs: List<ProjectWorkLogDto>
+)
+
+data class TaskItemDto(
+    val id: String,
+    val title: String,
+    val description: String,
+    val projectName: String?,
+    val assigneeName: String,
+    val priority: String,
+    val status: String,
+    val dueDate: String,
+    val blockerReason: String?
+)
+
+data class NotificationItemDto(
+    val id: String,
+    val title: String,
+    val summary: String,
+    val priority: String,
+    val isRead: Boolean,
+    val createdAt: String
+)
+
 sealed interface SessionCheckResult {
     data class Valid(val fullName: String, val role: String) : SessionCheckResult
     data object Unauthorized : SessionCheckResult
@@ -36,8 +94,8 @@ class ApiClient(private val sessionStore: SessionStore) {
             chain.proceed(request)
         }
         .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
 
@@ -73,7 +131,7 @@ class ApiClient(private val sessionStore: SessionStore) {
                 if (!res.isSuccessful) return@withContext HealthResult(false, error = "Réponse serveur HTTP ${res.code}")
                 val body = JSONObject(res.body?.string().orEmpty())
                 val ok = body.optString("service") == "revetement-erp" && body.optString("status") == "ok"
-                if (ok) HealthResult(true, mode = body.optString("mode", "production"))
+                if (ok) HealthResult(true, mode = body.optString("databaseMode", body.optString("mode", "production")))
                 else HealthResult(false, error = "Ce serveur ne correspond pas à REVÊTEMENT ERP.")
             }
         } catch (e: Exception) {
@@ -189,7 +247,43 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
     }
 
+    private suspend fun sendJson(method: String, path: String, jsonBody: String, idempotencyKey: String? = null): String =
+        withContext(Dispatchers.IO) {
+            val builder = Request.Builder()
+                .url("${baseUrl()}$path")
+                .header("Authorization", "Bearer ${sessionStore.sessionToken}")
+            if (!idempotencyKey.isNullOrBlank()) {
+                builder.header("Idempotency-Key", idempotencyKey)
+            }
+            val body = jsonBody.toRequestBody(jsonMedia)
+            val req = when (method) {
+                "PATCH" -> builder.patch(body).build()
+                else -> builder.post(body).build()
+            }
+            try {
+                client.newCall(req).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
+                    if (res.code == 401) {
+                        sessionStore.clearSession()
+                        throw IllegalStateException("Session expirée. Veuillez vous reconnecter.")
+                    }
+                    if (!res.isSuccessful) {
+                        val msg = runCatching { JSONObject(raw).optString("error") }.getOrDefault("")
+                        throw IllegalStateException(msg.ifBlank { "Erreur serveur HTTP ${res.code}" })
+                    }
+                    raw
+                }
+            } catch (e: IllegalStateException) {
+                throw e
+            } catch (e: Exception) {
+                throw IllegalStateException(describeNetworkError(e))
+            }
+        }
+
     suspend fun postWithIdempotency(path: String, jsonBody: String, idempotencyKey: String): Boolean =
+        postWithIdempotencyResult(path, jsonBody, idempotencyKey).ok
+
+    suspend fun postWithIdempotencyResult(path: String, jsonBody: String, idempotencyKey: String): SendAttemptResult =
         withContext(Dispatchers.IO) {
             val req = Request.Builder()
                 .url("${baseUrl()}$path")
@@ -199,27 +293,206 @@ class ApiClient(private val sessionStore: SessionStore) {
                 .build()
             try {
                 client.newCall(req).execute().use { res ->
+                    val raw = res.body?.string().orEmpty()
                     if (res.code == 401) {
                         sessionStore.clearSession()
-                        return@use false
+                        return@use SendAttemptResult(ok = false, error = "Session expirée. Reconnectez-vous.")
                     }
-                    res.isSuccessful
+                    if (res.code == 409) {
+                        val msg = runCatching { JSONObject(raw).optString("error") }.getOrDefault("")
+                        return@use SendAttemptResult(
+                            ok = false,
+                            conflict = true,
+                            error = msg.ifBlank { "Conflit détecté par le serveur (HTTP 409)." }
+                        )
+                    }
+                    if (!res.isSuccessful) {
+                        val msg = runCatching { JSONObject(raw).optString("error") }.getOrDefault("")
+                        return@use SendAttemptResult(
+                            ok = false,
+                            error = msg.ifBlank { "Erreur serveur HTTP ${res.code}" }
+                        )
+                    }
+                    SendAttemptResult(ok = true)
                 }
-            } catch (_: Exception) {
-                false
+            } catch (e: Exception) {
+                SendAttemptResult(ok = false, error = describeNetworkError(e))
             }
         }
 
-    suspend fun fetchTasksSummary(): List<String> {
+    suspend fun fetchProjects(): List<ProjectSummaryDto> {
+        val raw = getJson("/api/projects")
+        val arr = JSONArray(raw)
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                add(
+                    ProjectSummaryDto(
+                        id = obj.optString("id"),
+                        reference = obj.optString("reference"),
+                        name = obj.optString("name"),
+                        customerName = obj.optString("customerName"),
+                        status = obj.optString("status"),
+                        progressPercent = obj.optInt("progressPercent", 0),
+                        surfaceM2 = obj.optDouble("surfaceM2", 0.0),
+                        dueDate = obj.optString("dueDate"),
+                        siteAddress = obj.optString("siteAddress")
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun fetchProjectDetail(projectId: String): ProjectDetailDto {
+        val raw = getJson("/api/projects/$projectId")
+        val obj = JSONObject(raw)
+        val phasesArr = obj.optJSONArray("phases") ?: JSONArray()
+        val logsArr = obj.optJSONArray("workLogs") ?: JSONArray()
+        val phases = buildList {
+            for (i in 0 until phasesArr.length()) {
+                val p = phasesArr.getJSONObject(i)
+                add(
+                    ProjectPhaseDto(
+                        id = p.optString("id"),
+                        title = p.optString("title"),
+                        sequenceOrder = p.optInt("sequenceOrder", i + 1),
+                        progressPercent = p.optInt("progressPercent", 0),
+                        status = p.optString("status")
+                    )
+                )
+            }
+        }
+        val logs = buildList {
+            for (i in 0 until logsArr.length()) {
+                val w = logsArr.getJSONObject(i)
+                add(
+                    ProjectWorkLogDto(
+                        id = w.optString("id"),
+                        authorName = w.optString("authorName"),
+                        logDate = w.optString("logDate"),
+                        summary = w.optString("summary"),
+                        hoursWorked = w.optDouble("hoursWorked", 0.0)
+                    )
+                )
+            }
+        }
+        return ProjectDetailDto(
+            summary = ProjectSummaryDto(
+                id = obj.optString("id"),
+                reference = obj.optString("reference"),
+                name = obj.optString("name"),
+                customerName = obj.optString("customerName"),
+                status = obj.optString("status"),
+                progressPercent = obj.optInt("progressPercent", 0),
+                surfaceM2 = obj.optDouble("surfaceM2", 0.0),
+                dueDate = obj.optString("dueDate"),
+                siteAddress = obj.optString("siteAddress")
+            ),
+            substrate = obj.optString("substrate"),
+            managerName = obj.optString("managerName"),
+            notes = obj.optString("notes"),
+            phases = phases,
+            workLogs = logs
+        )
+    }
+
+    suspend fun updateProjectPhase(projectId: String, phaseId: String, progressPercent: Int) {
+        val payload = JSONObject().put("progressPercent", progressPercent.coerceIn(0, 100)).toString()
+        sendJson("PATCH", "/api/projects/$projectId/phases/$phaseId", payload)
+    }
+
+    suspend fun addWorkLog(projectId: String, summary: String, hoursWorked: Double, logDate: String) {
+        val payload = JSONObject()
+            .put("summary", summary.trim())
+            .put("hoursWorked", hoursWorked.coerceAtLeast(0.0))
+            .put("logDate", logDate)
+            .toString()
+        sendJson("POST", "/api/projects/$projectId/work-logs", payload)
+    }
+
+    suspend fun uploadPhotoDocument(
+        title: String,
+        fileName: String,
+        mimeType: String,
+        contentBase64: String,
+        projectId: String,
+        projectLabel: String
+    ) {
+        val payload = JSONObject()
+            .put("title", title.trim().ifBlank { "Photo chantier" })
+            .put("category", "SITE_PHOTO")
+            .put("fileName", fileName)
+            .put("mimeType", mimeType)
+            .put("contentBase64", contentBase64)
+            .put("linkedType", "PROJECT")
+            .put("linkedId", projectId)
+            .put("linkedLabel", projectLabel)
+            .put("accessLevel", "COMPANY")
+            .toString()
+        sendJson("POST", "/api/documents", payload)
+    }
+
+    suspend fun fetchTasks(): List<TaskItemDto> {
         val raw = getJson("/api/tasks")
         val arr = JSONArray(raw)
         return buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                add("[${obj.optString("status")}] ${obj.optString("title")}")
+                add(
+                    TaskItemDto(
+                        id = obj.optString("id"),
+                        title = obj.optString("title"),
+                        description = obj.optString("description"),
+                        projectName = obj.optString("projectName").ifBlank { null },
+                        assigneeName = obj.optString("assigneeName"),
+                        priority = obj.optString("priority", "MEDIUM"),
+                        status = obj.optString("status", "TODO"),
+                        dueDate = obj.optString("dueDate"),
+                        blockerReason = obj.optString("blockerReason").ifBlank { null }
+                    )
+                )
             }
         }
     }
+
+    suspend fun updateTaskStatus(taskId: String, status: String, blockerReason: String? = null) {
+        val payload = JSONObject().put("status", status)
+        if (!blockerReason.isNullOrBlank()) {
+            payload.put("blockerReason", blockerReason.trim())
+        }
+        sendJson("PATCH", "/api/tasks/$taskId", payload.toString())
+    }
+
+    suspend fun fetchNotifications(): List<NotificationItemDto> {
+        val raw = getJson("/api/notifications")
+        val arr = JSONArray(raw)
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                add(
+                    NotificationItemDto(
+                        id = obj.optString("id"),
+                        title = obj.optString("title"),
+                        summary = obj.optString("summary"),
+                        priority = obj.optString("priority", "NORMAL"),
+                        isRead = obj.optBoolean("isRead", true),
+                        createdAt = obj.optString("createdAt")
+                    )
+                )
+            }
+        }
+    }
+
+    suspend fun markNotificationRead(id: String) {
+        sendJson("PATCH", "/api/notifications/$id", JSONObject().put("isRead", true).toString())
+    }
+
+    suspend fun markAllNotificationsRead() {
+        sendJson("POST", "/api/notifications/mark-all-read", "{}")
+    }
+
+    suspend fun fetchTasksSummary(): List<String> =
+        fetchTasks().map { "[${it.status}] ${it.title}" }
 
     suspend fun fetchNotesSummary(): List<String> {
         val raw = getJson("/api/notes")
@@ -232,13 +505,6 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
     }
 
-    suspend fun fetchUnreadNotificationsCount(): Int {
-        val raw = getJson("/api/notifications")
-        val items = JSONArray(raw)
-        var count = 0
-        for (i in 0 until items.length()) {
-            if (!items.getJSONObject(i).optBoolean("isRead", true)) count += 1
-        }
-        return count
-    }
+    suspend fun fetchUnreadNotificationsCount(): Int =
+        fetchNotifications().count { !it.isRead }
 }

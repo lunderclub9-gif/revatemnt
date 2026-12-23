@@ -103,9 +103,13 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   const projects = hydrateProjects(projectRows, showFinance);
 
   const activeProjects = projects.filter((p) => !['COMPLETED', 'ARCHIVED'].includes(p.status));
+  const completedProjects = projects.filter((p) => p.status === 'COMPLETED').length;
   const delayedProjects = activeProjects.filter((p) => p.dueDate < todayIso);
 
   const tasksOpen = (db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'DONE'").get() as { cnt: number }).cnt;
+  const overdueTasksCount = Number(
+    (db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'DONE' AND due_date < ?").get(todayIso) as { cnt: number }).cnt
+  );
   const myOpenTasks = (
     db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'DONE' AND assignee_id = ?").get(req.auth!.user.id) as {
       cnt: number;
@@ -120,6 +124,7 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
 
   let revenueMinor = 0;
   let unpaidInvoicesMinor = 0;
+  let paymentsReceivedMinor = 0;
   let overdueInvoicesCount = 0;
   let expensesMinor = 0;
   let cashBalanceMinor = 0;
@@ -127,9 +132,10 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
 
   if (showFinance) {
     const invSummary = db
-      .prepare("SELECT COALESCE(SUM(total_ttc_minor), 0) AS rev, COALESCE(SUM(total_ttc_minor - paid_minor), 0) AS unpaid FROM invoices WHERE type = 'INVOICE' AND status != 'CANCELLED'")
-      .get() as { rev: number; unpaid: number };
+      .prepare("SELECT COALESCE(SUM(total_ttc_minor), 0) AS rev, COALESCE(SUM(paid_minor), 0) AS paid, COALESCE(SUM(total_ttc_minor - paid_minor), 0) AS unpaid FROM invoices WHERE type = 'INVOICE' AND status != 'CANCELLED'")
+      .get() as { rev: number; paid: number; unpaid: number };
     revenueMinor = Number(invSummary.rev);
+    paymentsReceivedMinor = Number(invSummary.paid);
     unpaidInvoicesMinor = Number(invSummary.unpaid);
     overdueInvoicesCount = Number(
       (
@@ -178,18 +184,25 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
       projectName: e.project_name ? String(e.project_name) : null,
     }));
 
-  const recentAudit = db
-    .prepare('SELECT * FROM audit_events ORDER BY created_at DESC LIMIT 8')
-    .all()
-    .map((a) => ({
-      id: String(a.id),
-      actorName: String(a.actor_name),
-      action: String(a.action),
-      entityType: String(a.entity_type),
-      entityId: String(a.entity_id),
-      summary: String(a.summary),
-      createdAt: String(a.created_at),
-    }));
+  const canSeeAdminAudit = ['OWNER', 'ADMIN'].includes(role);
+  const recentAuditRows = canSeeAdminAudit
+    ? db.prepare('SELECT * FROM audit_events ORDER BY created_at DESC LIMIT 8').all()
+    : showFinance
+    ? db
+        .prepare("SELECT * FROM audit_events WHERE entity_type NOT IN ('user','backup','company') ORDER BY created_at DESC LIMIT 8")
+        .all()
+    : db
+        .prepare("SELECT * FROM audit_events WHERE entity_type IN ('project','task','document','activity','asset') ORDER BY created_at DESC LIMIT 8")
+        .all();
+  const recentAudit = recentAuditRows.map((a) => ({
+    id: String(a.id),
+    actorName: String(a.actor_name),
+    action: String(a.action),
+    entityType: String(a.entity_type),
+    entityId: String(a.entity_id),
+    summary: String(a.summary),
+    createdAt: String(a.created_at),
+  }));
 
   const priorityTasks = db
     .prepare(
@@ -387,12 +400,15 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
     showFinance,
     kpis: {
       activeProjects: activeProjects.length,
+      completedProjects,
       delayedProjects: delayedProjects.length,
       openTasks: Number(tasksOpen),
+      overdueTasksCount,
       myOpenTasks: Number(myOpenTasks),
       pendingApprovals: showFinance || role === 'SUPERVISOR' ? Number(pendingApprovals) : 0,
       lowStockCount: Number(lowStockCount),
       revenueMinor,
+      paymentsReceivedMinor,
       unpaidInvoicesMinor,
       overdueInvoicesCount,
       expensesMinor,
@@ -517,7 +533,7 @@ coreRouter.post('/activities', requirePermission('activities', 'create'), (req, 
   db.prepare(
     `INSERT INTO activities (id, activity_key, display_name, description, color_hex, icon_tag, is_active, is_archived, sort_order, created_at, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`
-  ).run(id, key, parsed.data.displayName.trim(), parsed.data.description?.trim() || '', parsed.data.colorHex || '#38BDF8', parsed.data.iconTag || 'Layers', nextOrder, now, now);
+  ).run(id, key, parsed.data.displayName.trim(), parsed.data.description?.trim() || '', parsed.data.colorHex || '#8F1D35', parsed.data.iconTag || 'Layers', nextOrder, now, now);
 
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'ACTIVITY_CREATED', 'activity', id, `Création de l’activité « ${parsed.data.displayName.trim()} ».`);
   res.status(201).json({ id, activityKey: key, displayName: parsed.data.displayName.trim(), isActive: true });

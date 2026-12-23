@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShieldCheck, ArrowRight, KeyRound } from 'lucide-react';
+import { ShieldCheck, ArrowRight, KeyRound, Eye, EyeOff } from 'lucide-react';
 import { apiRequest, setMemoryCsrfToken, setMemoryToken } from '../api/client';
 import type { UserProfile } from '../types/domain';
 import { Button, Field, inputCls } from './ui/Primitives';
@@ -16,6 +16,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [deviceName, setDeviceName] = useState('Poste Windows ERP');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -102,35 +103,40 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] grid lg:grid-cols-12 items-stretch">
-      {/* Visual editorial panel */}
-      <div className="relative hidden lg:flex lg:col-span-6 overflow-hidden bg-[var(--bg-nav)]">
+      {/* Visual brand panel — burgundy & charcoal editorial overlay */}
+      <div className="relative hidden lg:flex lg:col-span-6 overflow-hidden bg-[#120D10]">
         <img
           src="/src/assets/images/auth_coating_atelier_1797956978731.jpg"
-          alt="Atelier industriel de revêtements époxy et résine"
+          alt="Atelier industriel de revêtements, peinture et protection de surfaces"
           referrerPolicy="no-referrer"
-          className="absolute inset-0 h-full w-full object-cover"
+          className="absolute inset-0 h-full w-full object-cover opacity-55"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#080E19]/95 via-[#080E19]/50 to-[#080E19]/70" />
+        <div className="absolute inset-0 bg-gradient-to-t from-[#0A080A] via-[#2B0C15]/60 to-[#0A080A]/80" />
         <div className="relative z-10 flex flex-col justify-between p-12 w-full">
           <div className="flex items-center gap-3">
-            <img src="/icon.svg" alt="" className="h-9 w-9 rounded-xl shadow-lg" />
-            <span className="font-display text-2xl font-bold tracking-[0.14em] text-[#38BDF8]">
-              REVÊTEMENT
-            </span>
+            <img src="/icon.svg" alt="" className="h-10 w-10 rounded-xl shadow-lg" />
+            <div>
+              <span className="block font-display text-2xl font-bold tracking-[0.16em] text-[#F5EFF1]">
+                REVÊTEMENT
+              </span>
+              <span className="block text-[10px] font-medium tracking-[0.18em] text-[#E5A3B2]">
+                PEINTURE · DÉCORATION · PROTECTION
+              </span>
+            </div>
           </div>
           <div className="max-w-lg space-y-4">
-            <h1 className="font-display text-4xl font-semibold leading-tight tracking-tight text-[#E7EEF8]">
-              Pilotage industriel des chantiers de surface.
+            <h1 className="font-display text-4xl font-semibold leading-tight tracking-tight text-[#F5EFF1]">
+              Pilotage centralisé de vos chantiers et opérations.
             </h1>
-            <p className="text-sm leading-relaxed text-[#CBD5E1]">
-              Résine, Époxy, Sablage, Peinture industrielle et Ponçage — un espace unifié pour la gestion des projets, la facturation HT/TVA/TTC, les stocks et le suivi mobile.
+            <p className="text-sm leading-relaxed text-[#D8CBD0]">
+              Suivez vos projets, devis, factures, stocks, équipes et parc matériel depuis une interface unique, sécurisée et conçue pour un usage quotidien.
             </p>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 text-xs text-[#94A3B8]">
-              <span>ERP Bureau</span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 text-xs text-[#C7B3BA]">
+              <span>Accès par rôle</span>
               <span aria-hidden="true">·</span>
-              <span>Compagnon Mobile</span>
+              <span>Sessions révocables</span>
               <span aria-hidden="true">·</span>
-              <span>Sécurité par rôles</span>
+              <span>Données centralisées</span>
             </div>
           </div>
         </div>
@@ -140,25 +146,30 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
       <div className="lg:col-span-6 flex items-center justify-center p-6 sm:p-12">
         <div className="w-full max-w-md space-y-8">
           <div className="space-y-2">
-            <div className="lg:hidden mb-6 flex items-center gap-2.5">
-              <img src="/icon.svg" alt="" className="h-8 w-8 rounded-lg" />
-              <span className="font-display text-xl font-bold tracking-[0.14em] text-[var(--accent-text)]">
-                REVÊTEMENT
-              </span>
+            <div className="lg:hidden mb-6 flex items-center gap-3">
+              <img src="/icon.svg" alt="" className="h-9 w-9 rounded-xl" />
+              <div>
+                <span className="block font-display text-xl font-bold tracking-[0.14em] text-[var(--text-primary)]">
+                  REVÊTEMENT
+                </span>
+                <span className="block text-[10px] tracking-[0.14em] text-[var(--accent-text)]">
+                  PEINTURE · DÉCORATION · PROTECTION
+                </span>
+              </div>
             </div>
             <h2 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
               {mode === 'setup'
-                ? 'Activation de votre espace'
+                ? 'Initialisation de l’entreprise'
                 : mode === 'recover'
-                ? 'Récupération de compte'
+                ? 'Récupération d’accès'
                 : 'Connexion'}
             </h2>
             <p className="text-sm text-[var(--text-secondary)]">
               {mode === 'setup'
-                ? 'Définissez le mot de passe du compte Propriétaire pour démarrer votre entreprise en toute sécurité.'
+                ? 'Créez l’unique compte Propriétaire pour activer votre espace REVÊTEMENT.'
                 : mode === 'recover'
-                ? 'Saisissez votre adresse e-mail professionnelle pour solliciter une réinitialisation.'
-                : 'Accédez à votre espace REVÊTEMENT avec votre compte professionnel.'}
+                ? 'La réinitialisation du mot de passe est effectuée par l’administrateur de l’entreprise.'
+                : 'Connectez-vous avec votre adresse e-mail professionnelle.'}
             </p>
           </div>
 
@@ -189,15 +200,25 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
 
             {mode !== 'recover' && (
               <Field label="Mot de passe">
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete={mode === 'setup' ? 'new-password' : 'current-password'}
-                  className={inputCls}
-                  placeholder={mode === 'setup' ? 'Minimum 8 caractères' : 'Votre mot de passe'}
-                />
+                <div className="relative">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    autoComplete={mode === 'setup' ? 'new-password' : 'current-password'}
+                    className={`${inputCls} pr-10`}
+                    placeholder={mode === 'setup' ? 'Minimum 8 caractères' : 'Votre mot de passe'}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
               </Field>
             )}
 
@@ -216,7 +237,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
             )}
 
             {mode !== 'recover' && (
-              <Field label="Nom de cet appareil">
+              <Field label="Nom de ce poste">
                 <input
                   type="text"
                   value={deviceName}
@@ -255,7 +276,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
               ) : mode === 'recover' ? (
                 <>
                   <KeyRound className="h-4 w-4" />
-                  <span>Envoyer la demande</span>
+                  <span>Signaler à l’administrateur</span>
                 </>
               ) : (
                 <>
@@ -292,7 +313,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
                 Retour à la connexion
               </button>
             )}
-            <span>Connexion chiffrée &amp; session révocable</span>
+            <span>Connexion chiffrée &amp; révocable</span>
           </div>
         </div>
       </div>

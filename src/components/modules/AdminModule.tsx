@@ -14,6 +14,8 @@ import {
   Building2,
   Save,
   KeyRound,
+  Activity as ActivityIcon,
+  RefreshCw,
 } from 'lucide-react';
 import { apiRequest, downloadAuthorizedFile } from '../../api/client';
 import { ROLE_LABELS, APPROVAL_STATUS_LABELS } from '../../i18n/strings';
@@ -59,6 +61,29 @@ interface AdminOverview {
   backups: BackupEntry[];
 }
 
+interface AdminDiagnostics {
+  service: string;
+  environment: string;
+  nodeVersion: string;
+  platform: string;
+  uptimeSeconds: number;
+  memoryRssMb: number;
+  databaseMode: string;
+  dbSizeBytes: number;
+  uploadCount: number;
+  uploadSizeBytes: number;
+  backupCount: number;
+  latestBackup: { fileName: string; sizeBytes: number; createdAt: string } | null;
+  autoBackupEnabled: boolean;
+  autoBackupIntervalHours: number;
+  activeSessionsCount: number;
+  trustProxyMode: string;
+  supabaseEnvConfigured: boolean;
+  timestamp: string;
+}
+
+type AdminTab = 'company' | 'approvals' | 'activities' | 'users' | 'devices' | 'backups' | 'audit' | 'docs' | 'diagnostics';
+
 export function AdminModule({
   role,
   lang,
@@ -66,12 +91,12 @@ export function AdminModule({
 }: {
   role: RoleKey;
   lang: LanguageCode;
-  initialTab?: 'company' | 'approvals' | 'activities' | 'users' | 'devices' | 'backups' | 'audit' | 'docs';
+  initialTab?: AdminTab;
 }) {
-  const [tab, setTab] = useState<'company' | 'approvals' | 'activities' | 'users' | 'devices' | 'backups' | 'audit' | 'docs'>(
-    initialTab || 'activities'
-  );
+  const [tab, setTab] = useState<AdminTab>(initialTab || 'activities');
   const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [diagnostics, setDiagnostics] = useState<AdminDiagnostics | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
   const [activities, setActivities] = useState<Activity[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
   const [sessions, setSessions] = useState<DeviceSession[]>([]);
@@ -85,7 +110,7 @@ export function AdminModule({
   const [actOpen, setActOpen] = useState(false);
   const [actName, setActName] = useState('');
   const [actDesc, setActDesc] = useState('');
-  const [actColor, setActColor] = useState('#38BDF8');
+  const [actColor, setActColor] = useState('#8F1D35');
 
   // User form
   const [userOpen, setUserOpen] = useState(false);
@@ -167,9 +192,32 @@ export function AdminModule({
     }
   }
 
+  async function loadDiagnostics() {
+    if (!canViewAdmin) return;
+    setDiagLoading(true);
+    try {
+      const diag = await apiRequest<AdminDiagnostics>('/api/admin/diagnostics');
+      setDiagnostics(diag);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur chargement diagnostics.');
+    } finally {
+      setDiagLoading(false);
+    }
+  }
+
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
+    if (tab === 'diagnostics' && canViewAdmin && !diagnostics && !diagLoading) {
+      void loadDiagnostics();
+    }
+  }, [tab, canViewAdmin]);
 
   async function handleCreateActivity(e: React.FormEvent) {
     e.preventDefault();
@@ -440,6 +488,7 @@ export function AdminModule({
                 { k: 'users', l: 'Utilisateurs' },
                 { k: 'backups', l: 'Sauvegardes' },
                 { k: 'audit', l: 'Journal d’audit' },
+                { k: 'diagnostics', l: 'Diagnostics' },
                 { k: 'docs', l: 'Documentation' },
               ]
             : []),
@@ -800,6 +849,115 @@ export function AdminModule({
               </span>
             </div>
           ))}
+        </Panel>
+      )}
+
+      {/* Diagnostics (non-secret runtime status) */}
+      {tab === 'diagnostics' && canViewAdmin && (
+        <Panel className="p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5">
+              <ActivityIcon className="h-5 w-5 text-[var(--accent-text)]" />
+              <div>
+                <h3 className="font-display text-base font-semibold">Diagnostics serveur &amp; stockage</h3>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Indicateurs techniques non sensibles vérifiés en temps réel auprès du serveur actif.
+                </p>
+              </div>
+            </div>
+            <Button variant="secondary" size="sm" onClick={() => void loadDiagnostics()} disabled={diagLoading}>
+              <RefreshCw className={`h-3.5 w-3.5 ${diagLoading ? 'animate-spin' : ''}`} />
+              <span>Actualiser</span>
+            </Button>
+          </div>
+
+          {diagLoading && !diagnostics ? (
+            <LoadingRows count={4} />
+          ) : diagnostics ? (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/50 p-4">
+                  <p className="text-xs text-[var(--text-secondary)]">Base de données active</p>
+                  <p className="mt-1 font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">{diagnostics.databaseMode}</p>
+                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                    {(diagnostics.dbSizeBytes / 1024).toFixed(1)} Ko
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/50 p-4">
+                  <p className="text-xs text-[var(--text-secondary)]">Disponibilité processus</p>
+                  <p className="mt-1 font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">
+                    {Math.floor(diagnostics.uptimeSeconds / 3600)} h {Math.floor((diagnostics.uptimeSeconds % 3600) / 60)} min
+                  </p>
+                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                    Mémoire RSS : {diagnostics.memoryRssMb} Mo
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/50 p-4">
+                  <p className="text-xs text-[var(--text-secondary)]">Documents stockés</p>
+                  <p className="mt-1 font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">{diagnostics.uploadCount} fichier(s)</p>
+                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                    {(diagnostics.uploadSizeBytes / (1024 * 1024)).toFixed(2)} Mo
+                  </p>
+                </div>
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/50 p-4">
+                  <p className="text-xs text-[var(--text-secondary)]">Sessions actives</p>
+                  <p className="mt-1 font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">{diagnostics.activeSessionsCount}</p>
+                  <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                    Mode : {diagnostics.environment}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2 text-xs">
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)]/40 p-4 space-y-2">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Service</span>
+                    <span className="font-mono-tabular text-[var(--text-primary)]">{diagnostics.service}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Runtime Node.js</span>
+                    <span className="font-mono-tabular text-[var(--text-primary)]">{diagnostics.nodeVersion} ({diagnostics.platform})</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Mode proxy inverse</span>
+                    <span className="font-mono-tabular text-[var(--text-primary)]">{diagnostics.trustProxyMode}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Variables Supabase configurées</span>
+                    <StatusText
+                      label={diagnostics.supabaseEnvConfigured ? 'Oui' : 'Non (SQLite local)'}
+                      tone={diagnostics.supabaseEnvConfigured ? 'success' : 'neutral'}
+                    />
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel-elevated)]/40 p-4 space-y-2">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Sauvegardes enregistrées</span>
+                    <span className="font-mono-tabular text-[var(--text-primary)]">{diagnostics.backupCount}</span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Sauvegarde automatique</span>
+                    <StatusText
+                      label={diagnostics.autoBackupEnabled ? `Active (toutes les ${diagnostics.autoBackupIntervalHours} h)` : 'Désactivée'}
+                      tone={diagnostics.autoBackupEnabled ? 'success' : 'warning'}
+                    />
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Dernière sauvegarde</span>
+                    <span className="font-mono-tabular text-[var(--text-primary)] truncate">
+                      {diagnostics.latestBackup ? new Date(diagnostics.latestBackup.createdAt).toLocaleString('fr-FR') : 'Aucune'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-[var(--text-secondary)]">Horodatage relevé</span>
+                    <span className="font-mono-tabular text-[var(--text-primary)]">{new Date(diagnostics.timestamp).toLocaleTimeString('fr-FR')}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-[var(--text-secondary)]">Aucune donnée de diagnostic disponible.</p>
+          )}
         </Panel>
       )}
 

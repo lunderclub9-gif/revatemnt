@@ -4,9 +4,9 @@ import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
 import ExcelJS from 'exceljs';
-import { BACKUP_DIR, createDatabaseBackup, deleteBackup, getDb, logAudit, restoreFromBackup, verifyBackupIntegrity } from '../db';
+import { BACKUP_DIR, DATA_DIR, UPLOAD_DIR, createDatabaseBackup, deleteBackup, getDb, logAudit, restoreFromBackup, verifyBackupIntegrity } from '../db';
 import { hashPassword, mapUserRow, requireAuth, requirePermission } from '../auth';
-import { sanitizeFileName } from '../security';
+import { resolveTrustProxyConfig, sanitizeFileName } from '../security';
 import { allocateProjectMetricsByActivity } from '../../src/domain/finance';
 import type { ProjectActivityLink } from '../../src/types/domain';
 
@@ -185,8 +185,8 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
 
     const styleHeader = (sheet: ExcelJS.Worksheet) => {
       const row = sheet.getRow(1);
-      row.font = { bold: true, color: { argb: 'FFE7EEF8' }, size: 11 };
-      row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF101B2D' } };
+      row.font = { bold: true, color: { argb: 'FFF5EFF1' }, size: 11 };
+      row.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF4A1322' } };
       row.alignment = { vertical: 'middle', horizontal: 'left' };
       row.height = 24;
       sheet.views = [{ state: 'frozen', ySplit: 1 }];
@@ -754,3 +754,75 @@ adminRouter.get('/admin/docs/:id', requirePermission('admin', 'view'), (req, res
   }
   res.json({ id: entry.id, title: entry.title, content: fs.readFileSync(fullPath, 'utf-8') });
 });
+
+// --- NON-SECRET SYSTEM DIAGNOSTICS (OWNER / ADMIN only) ---
+adminRouter.get('/admin/diagnostics', requirePermission('admin', 'view'), (_req, res) => {
+  const db = getDb();
+  const dbFilePath = path.join(DATA_DIR, 'revetement.sqlite');
+  let dbSizeBytes = 0;
+  try {
+    if (fs.existsSync(dbFilePath)) dbSizeBytes = fs.statSync(dbFilePath).size;
+  } catch {
+    dbSizeBytes = 0;
+  }
+  let uploadCount = 0;
+  let uploadSizeBytes = 0;
+  try {
+    if (fs.existsSync(UPLOAD_DIR)) {
+      for (const name of fs.readdirSync(UPLOAD_DIR)) {
+        const full = path.join(UPLOAD_DIR, name);
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile()) {
+            uploadCount += 1;
+            uploadSizeBytes += st.size;
+          }
+        } catch {
+          // ignore transient file
+        }
+      }
+    }
+  } catch {
+    uploadCount = 0;
+  }
+  const latestBackup = db
+    .prepare('SELECT file_name, size_bytes, created_at FROM backup_records ORDER BY created_at DESC LIMIT 1')
+    .get() as { file_name: string; size_bytes: number; created_at: string } | undefined;
+  const backupCount = Number(
+    (db.prepare('SELECT COUNT(*) AS cnt FROM backup_records').get() as { cnt: number }).cnt
+  );
+  const activeSessionsCount = Number(
+    (db.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE revoked_at IS NULL').get() as { cnt: number }).cnt
+  );
+  const company = db
+    .prepare('SELECT auto_backup_enabled, auto_backup_interval_hours FROM company_settings WHERE id = ?')
+    .get('default') as { auto_backup_enabled: number; auto_backup_interval_hours: number } | undefined;
+
+  res.json({
+    service: 'revetement-erp',
+    environment: process.env.NODE_ENV === 'production' ? 'production' : 'development',
+    nodeVersion: process.version,
+    platform: process.platform,
+    uptimeSeconds: Math.round(process.uptime()),
+    memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
+    databaseMode: 'sqlite-local',
+    dbSizeBytes,
+    uploadCount,
+    uploadSizeBytes,
+    backupCount,
+    latestBackup: latestBackup
+      ? {
+          fileName: String(latestBackup.file_name),
+          sizeBytes: Number(latestBackup.size_bytes),
+          createdAt: String(latestBackup.created_at),
+        }
+      : null,
+    autoBackupEnabled: Number(company?.auto_backup_enabled ?? 1) === 1,
+    autoBackupIntervalHours: Number(company?.auto_backup_interval_hours ?? 24),
+    activeSessionsCount,
+    trustProxyMode: String(resolveTrustProxyConfig()),
+    supabaseEnvConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
+    timestamp: new Date().toISOString(),
+  });
+});
+

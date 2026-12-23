@@ -321,7 +321,7 @@ export function EntityDocumentsDrawer({
                   type="file"
                   accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods"
                   onChange={(e) => setFile(e.target.files?.[0] || null)}
-                  className="w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent)] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#06101D] file:cursor-pointer"
+                  className="w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent)] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[var(--accent-on)] file:cursor-pointer"
                   required
                 />
               </Field>
@@ -460,7 +460,7 @@ export function EntityDocumentsDrawer({
               type="file"
               accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods"
               onChange={(e) => setReplaceFile(e.target.files?.[0] || null)}
-              className="w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent)] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[#06101D]"
+              className="w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent)] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[var(--accent-on)]"
               required
             />
           </Field>

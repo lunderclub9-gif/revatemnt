@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="rvt_canvas">#0A080A</color>
+    <color name="rvt_nav">#120E12</color>
+    <color name="rvt_panel">#191318</color>
+    <color name="rvt_panel_elevated">#221A20</color>
+    <color name="rvt_accent">#8F1D35</color>
+    <color name="rvt_accent_hover">#A82541</color>
+    <color name="rvt_accent_deep">#5E1122</color>
+    <color name="rvt_accent_text">#EB96A9</color>
+    <color name="rvt_text_primary">#F5EFF1</color>
+    <color name="rvt_text_secondary">#B7A6AC</color>
+    <color name="rvt_border">#34272D</color>
+    <color name="rvt_gold">#C9A97E</color>
+    <color name="rvt_success">#5BB381</color>
+    <color name="rvt_warning">#D8A45E</color>
+    <color name="rvt_danger">#E16B7A</color>
+</resources>

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, ArrowLeft, CheckCircle2, XCircle, Clock, Trash2, Paperclip } from 'lucide-react';
+import { Plus, ArrowLeft, CheckCircle2, XCircle, Clock, Trash2, Paperclip, Search, Briefcase, PlayCircle, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { PROJECT_STATUS_LABELS } from '../../i18n/strings';
 import { getAllowedNextProjectStatuses } from '../../domain/workflow';
@@ -12,13 +12,21 @@ import {
   CurrencyText,
   EmptyState,
   Field,
+  FilterTabs,
   LoadingRows,
+  MetricTile,
   Modal,
+  PageHeader,
   Panel,
-  SectionHeader,
   StatusText,
   inputCls,
 } from '../ui/Primitives';
+
+function addDaysIso(days: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 const DETAIL_TABS = [
   { key: 'overview', label: 'Aperçu' },
@@ -48,6 +56,7 @@ export function ProjectsModule({
   const [selected, setSelected] = useState<Project | null>(null);
   const [tab, setTab] = useState<(typeof DETAIL_TABS)[number]['key']>('overview');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -58,10 +67,10 @@ export function ProjectsModule({
   const [siteAddress, setSiteAddress] = useState('');
   const [substrate, setSubstrate] = useState('Béton industriel');
   const [surfaceM2, setSurfaceM2] = useState('500');
-  const [budgetDzd, setBudgetDzd] = useState('2500000');
-  const [revenueDzd, setRevenueDzd] = useState('3400000');
-  const [startDate, setStartDate] = useState('2027-01-10');
-  const [dueDate, setDueDate] = useState('2027-02-15');
+  const [budgetDzd, setBudgetDzd] = useState('');
+  const [revenueDzd, setRevenueDzd] = useState('');
+  const [startDate, setStartDate] = useState(() => addDaysIso(0));
+  const [dueDate, setDueDate] = useState(() => addDaysIso(30));
   const [selectedActIds, setSelectedActIds] = useState<string[]>([]);
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
@@ -607,12 +616,26 @@ export function ProjectsModule({
   }
 
   // --- PROJECTS LIST VIEW ---
-  const filtered =
-    statusFilter === 'ALL' ? projects : projects.filter((p) => p.status === statusFilter);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filtered = projects.filter((p) => {
+    const matchesStatus = statusFilter === 'ALL' || p.status === statusFilter;
+    if (!matchesStatus) return false;
+    if (!normalizedQuery) return true;
+    return (
+      p.name.toLowerCase().includes(normalizedQuery) ||
+      p.reference.toLowerCase().includes(normalizedQuery) ||
+      (p.customerName || '').toLowerCase().includes(normalizedQuery) ||
+      (p.siteAddress || '').toLowerCase().includes(normalizedQuery)
+    );
+  });
+
+  const inProgressCount = projects.filter((p) => p.status === 'IN_PROGRESS').length;
+  const qcCount = projects.filter((p) => p.status === 'QUALITY_CHECK').length;
+  const completedCount = projects.filter((p) => p.status === 'COMPLETED').length;
 
   return (
     <div className="space-y-6">
-      <SectionHeader
+      <PageHeader
         title="Projets & Chantiers"
         subtitle="Chantiers multi-activités (Résine, Époxy, Sablage, Peinture industrielle, Ponçage et activités personnalisées)."
         action={
@@ -625,40 +648,61 @@ export function ProjectsModule({
         }
       />
 
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <MetricTile label="Total chantiers" value={projects.length} Icon={Briefcase} />
+        <MetricTile label="En cours" value={inProgressCount} tone="accent" Icon={PlayCircle} />
+        <MetricTile label="Contrôle qualité" value={qcCount} tone={qcCount > 0 ? 'warning' : 'default'} Icon={ShieldCheck} />
+        <MetricTile label="Terminés" value={completedCount} tone="success" Icon={CheckCircle2} />
+      </div>
+
       {error && (
-        <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 text-xs text-[var(--danger)]">
+        <div role="alert" className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 text-xs text-[var(--danger)]">
           {error}
         </div>
       )}
 
-      {/* Interactive Filter Segmented Control */}
-      <div className="flex flex-wrap items-center gap-1 rounded-xl bg-[var(--bg-nav)] p-1 w-fit border border-[var(--border-subtle)]">
-        {[
-          { key: 'ALL', label: 'Tous' },
-          { key: 'IN_PROGRESS', label: 'En cours' },
-          { key: 'QUALITY_CHECK', label: 'Contrôle qualité' },
-          { key: 'PLANNED', label: 'Planifiés' },
-          { key: 'APPROVED', label: 'Approuvés' },
-        ].map((f) => (
-          <button
-            key={f.key}
-            type="button"
-            onClick={() => setStatusFilter(f.key)}
-            className={`rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
-              statusFilter === f.key
-                ? 'bg-[var(--bg-panel-elevated)] text-[var(--text-primary)]'
-                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-            }`}
-          >
-            {f.label}
-          </button>
-        ))}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <FilterTabs
+          items={[
+            { key: 'ALL', label: 'Tous', count: projects.length },
+            { key: 'IN_PROGRESS', label: 'En cours', count: inProgressCount },
+            { key: 'QUALITY_CHECK', label: 'Contrôle qualité', count: qcCount },
+            { key: 'PLANNED', label: 'Planifiés', count: projects.filter((p) => p.status === 'PLANNED').length },
+            { key: 'APPROVED', label: 'Approuvés', count: projects.filter((p) => p.status === 'APPROVED').length },
+            { key: 'COMPLETED', label: 'Terminés', count: completedCount },
+          ]}
+          active={statusFilter}
+          onChange={setStatusFilter}
+        />
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" aria-hidden="true" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Rechercher un chantier…"
+            aria-label="Rechercher un chantier"
+            className={`${inputCls} pl-9 py-2 text-xs`}
+          />
+        </div>
       </div>
 
       {filtered.length === 0 ? (
         <EmptyState
-          title="Aucun chantier dans ce filtre"
-          description="Créez un nouveau chantier multi-activités ou modifiez le filtre de statut."
+          title={projects.length === 0 ? 'Aucun chantier enregistré' : 'Aucun chantier dans ce filtre'}
+          description={
+            projects.length === 0
+              ? 'Créez votre premier chantier multi-activités pour démarrer le suivi d’avancement, de qualité et de rentabilité.'
+              : 'Modifiez votre recherche ou changez de filtre de statut.'
+          }
+          action={
+            projects.length === 0 && hasPermission(role, 'projects', 'create') ? (
+              <Button variant="primary" size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>Nouveau chantier</span>
+              </Button>
+            ) : undefined
+          }
         />
       ) : (
         <div className="grid gap-5 md:grid-cols-2">
@@ -667,7 +711,7 @@ export function ProjectsModule({
               key={p.id}
               type="button"
               onClick={() => openDetail(p.id)}
-              className="group overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-left transition-colors hover:border-[var(--accent)] cursor-pointer flex flex-col"
+              className="group overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-left transition-colors hover:border-[var(--accent-hover)] cursor-pointer flex flex-col"
             >
               {p.coverImage && (
                 <div className="relative h-40 w-full overflow-hidden bg-[var(--bg-nav)]">
@@ -677,8 +721,8 @@ export function ProjectsModule({
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
                   />
-                  <div className="absolute inset-0 bg-gradient-to-t from-[#080E19]/80 via-transparent to-transparent" />
-                  <span className="absolute bottom-3 left-4 font-mono-tabular text-xs font-medium text-[#E7EEF8]">
+                  <div className="absolute inset-0 bg-gradient-to-t from-[#0A080A]/85 via-transparent to-transparent" />
+                  <span className="absolute bottom-3 left-4 font-mono-tabular text-xs font-medium text-[#F5EFF1]">
                     {p.reference} · {p.surfaceM2} m²
                   </span>
                 </div>

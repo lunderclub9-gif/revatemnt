@@ -47,11 +47,19 @@ export function PlanningModule({
   const [tProject, setTProject] = useState('');
   const [tAssignee, setTAssignee] = useState('');
   const [tPriority, setTPriority] = useState<'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT'>('MEDIUM');
-  const [tDue, setTDue] = useState('2026-12-30');
+  const [tDue, setTDue] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 3);
+    return d.toISOString().slice(0, 10);
+  });
 
   const [eventModal, setEventModal] = useState(false);
   const [eTitle, setETitle] = useState('');
-  const [eStart, setEStart] = useState('2026-12-28T10:00');
+  const [eStart, setEStart] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    return `${d.toISOString().slice(0, 10)}T10:00`;
+  });
   const [eLoc, setELoc] = useState('');
   const [eProject, setEProject] = useState('');
 

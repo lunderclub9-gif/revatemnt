@@ -3,7 +3,7 @@ import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, Cartes
 import { Download, FileSpreadsheet, Printer } from 'lucide-react';
 import { apiRequest, downloadAuthorizedFile, downloadCsv } from '../../api/client';
 import { formatMoney, type ActivityAttributionRow } from '../../domain/finance';
-import { Button, CurrencyText, LoadingRows, MetricTile, Panel, SectionHeader, StatusText } from '../ui/Primitives';
+import { Button, CurrencyText, EmptyState, LoadingRows, MetricTile, Panel, SectionHeader, StatusText } from '../ui/Primitives';
 
 interface AnalyticsData {
   totals: {
@@ -171,22 +171,28 @@ export function ReportsModule() {
         <div className="space-y-6">
           <Panel className="p-6 space-y-4">
             <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">Chiffre d’affaires HT alloué par activité</h3>
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
-                  <XAxis dataKey="name" tick={{ fill: 'var(--chart-tick)', fontSize: 12 }} axisLine={{ stroke: 'var(--chart-grid)' }} tickLine={false} />
-                  <YAxis tick={{ fill: 'var(--chart-tick)', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
-                  <Tooltip
-                    contentStyle={{ backgroundColor: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: 12, color: 'var(--tooltip-text)', fontSize: 12 }}
-                    formatter={(v: unknown) => [`${Number(v).toLocaleString('fr-FR')} DA`, 'CA attribué']}
-                  />
-                  <Bar dataKey="revenueDzd" radius={[8, 8, 0, 0]} maxBarSize={56}>
-                    {chartData.map((c) => <Cell key={c.name} fill={c.color} />)}
-                  </Bar>
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
+            {chartData.length === 0 || chartData.every((c) => c.revenueDzd === 0) ? (
+              <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--bg-input)]/40 text-xs text-[var(--text-secondary)]">
+                Aucune donnée de chiffre d’affaires par activité sur la période.
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={chartData} margin={{ top: 8, right: 16, left: 0, bottom: 0 }}>
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
+                    <XAxis dataKey="name" tick={{ fill: 'var(--chart-tick)', fontSize: 12 }} axisLine={{ stroke: 'var(--chart-grid)' }} tickLine={false} />
+                    <YAxis tick={{ fill: 'var(--chart-tick)', fontSize: 11 }} axisLine={false} tickLine={false} tickFormatter={(v) => `${Math.round(v / 1000)}k`} />
+                    <Tooltip
+                      contentStyle={{ backgroundColor: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: 12, color: 'var(--tooltip-text)', fontSize: 12 }}
+                      formatter={(v: unknown) => [`${Number(v).toLocaleString('fr-FR')} DA`, 'CA attribué']}
+                    />
+                    <Bar dataKey="revenueDzd" radius={[8, 8, 0, 0]} maxBarSize={56}>
+                      {chartData.map((c) => <Cell key={c.name} fill={c.color || 'var(--accent)'} />)}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
           </Panel>
 
           <Panel className="overflow-x-auto">
@@ -255,19 +261,26 @@ export function ReportsModule() {
       {tab === 'finance' && (
         <Panel className="p-6 space-y-4">
           <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">Flux mensuels TTC (6 derniers mois)</h3>
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={cashChart} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
-                <XAxis dataKey="month" tick={{ fill: 'var(--chart-tick)', fontSize: 12 }} axisLine={{ stroke: 'var(--chart-grid)' }} tickLine={false} />
-                <YAxis tickFormatter={(v) => `${Math.round(v / 1000)}k`} tick={{ fill: 'var(--chart-tick)', fontSize: 11 }} axisLine={false} tickLine={false} />
-                <Tooltip contentStyle={{ backgroundColor: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: 12, color: 'var(--tooltip-text)', fontSize: 12 }} />
-                <Legend wrapperStyle={{ fontSize: 12 }} />
-                <Bar dataKey="Revenus" fill="var(--accent)" radius={[6, 6, 0, 0]} maxBarSize={38} />
-                <Bar dataKey="Dépenses" fill="var(--warning)" radius={[6, 6, 0, 0]} maxBarSize={38} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {cashChart.length === 0 || cashChart.every((m) => m.Revenus === 0 && m.Dépenses === 0) ? (
+            <EmptyState
+              title="Aucun flux financier enregistré"
+              description="Les revenus et dépenses apparaîtront automatiquement dès l’enregistrement des premières factures ou charges."
+            />
+          ) : (
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={cashChart} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--chart-grid)" />
+                  <XAxis dataKey="month" tick={{ fill: 'var(--chart-tick)', fontSize: 12 }} axisLine={{ stroke: 'var(--chart-grid)' }} tickLine={false} />
+                  <YAxis tickFormatter={(v) => `${Math.round(v / 1000)}k`} tick={{ fill: 'var(--chart-tick)', fontSize: 11 }} axisLine={false} tickLine={false} />
+                  <Tooltip contentStyle={{ backgroundColor: 'var(--tooltip-bg)', border: '1px solid var(--tooltip-border)', borderRadius: 12, color: 'var(--tooltip-text)', fontSize: 12 }} />
+                  <Legend wrapperStyle={{ fontSize: 12 }} />
+                  <Bar dataKey="Revenus" fill="var(--accent)" radius={[6, 6, 0, 0]} maxBarSize={38} />
+                  <Bar dataKey="Dépenses" fill="var(--chart-secondary)" radius={[6, 6, 0, 0]} maxBarSize={38} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </Panel>
       )}
 

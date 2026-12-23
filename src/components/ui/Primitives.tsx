@@ -1,5 +1,16 @@
 import React from 'react';
-import { X, AlertCircle, CheckCircle2, Clock, Ban, ShieldAlert, Trash2 } from 'lucide-react';
+import {
+  X,
+  AlertCircle,
+  CheckCircle2,
+  Clock,
+  Ban,
+  ShieldAlert,
+  Trash2,
+  RefreshCw,
+  ChevronRight,
+  ChevronLeft,
+} from 'lucide-react';
 import { formatMoney } from '../../domain/finance';
 
 export function Panel({
@@ -18,22 +29,77 @@ export function Panel({
   );
 }
 
+export function Breadcrumbs({
+  items,
+}: {
+  items: Array<{ label: string; onClick?: () => void }>;
+}) {
+  return (
+    <nav aria-label="Fil d’Ariane" className="flex flex-wrap items-center gap-1 text-xs text-[var(--text-muted)]">
+      {items.map((item, idx) => (
+        <React.Fragment key={`${item.label}-${idx}`}>
+          {idx > 0 && <ChevronRight className="h-3 w-3 shrink-0 opacity-60" aria-hidden="true" />}
+          {item.onClick ? (
+            <button
+              type="button"
+              onClick={item.onClick}
+              className="hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              {item.label}
+            </button>
+          ) : (
+            <span className={idx === items.length - 1 ? 'text-[var(--text-secondary)] font-medium' : ''}>
+              {item.label}
+            </span>
+          )}
+        </React.Fragment>
+      ))}
+    </nav>
+  );
+}
+
 export function SectionHeader({
   title,
   subtitle,
+  eyebrow,
   action,
 }: {
   title: string;
   subtitle?: string;
+  eyebrow?: string;
   action?: React.ReactNode;
 }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-4">
-      <div className="min-w-0">
-        <h2 className="text-xl font-semibold tracking-tight text-[var(--text-primary)]">{title}</h2>
-        {subtitle && <p className="mt-1 text-sm text-[var(--text-secondary)]">{subtitle}</p>}
+      <div className="min-w-0 space-y-1">
+        {eyebrow && (
+          <p className="text-xs font-medium text-[var(--accent-text)]">{eyebrow}</p>
+        )}
+        <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+          {title}
+        </h2>
+        {subtitle && <p className="text-sm text-[var(--text-secondary)]">{subtitle}</p>}
       </div>
-      {action && <div className="flex items-center gap-2 shrink-0">{action}</div>}
+      {action && <div className="flex flex-wrap items-center gap-2 shrink-0">{action}</div>}
+    </div>
+  );
+}
+
+export function PageHeader({
+  title,
+  subtitle,
+  breadcrumbs,
+  action,
+}: {
+  title: string;
+  subtitle?: string;
+  breadcrumbs?: Array<{ label: string; onClick?: () => void }>;
+  action?: React.ReactNode;
+}) {
+  return (
+    <div className="space-y-2 border-b border-[var(--border-subtle)] pb-5">
+      {breadcrumbs && breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} />}
+      <SectionHeader title={title} subtitle={subtitle} action={action} />
     </div>
   );
 }
@@ -78,7 +144,7 @@ export function MetricTile({
   const content = (
     <div className="flex h-full flex-col justify-between gap-2.5 text-left">
       <div className="flex items-start justify-between gap-2">
-        <span className="text-xs font-medium text-[var(--text-secondary)]">{label}</span>
+        <span className="text-xs font-medium text-[var(--text-secondary)] leading-snug">{label}</span>
         {Icon && (
           <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${iconBgClass}`}>
             <Icon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -88,7 +154,7 @@ export function MetricTile({
       <span className={`font-display text-xl xl:text-[22px] font-semibold tracking-tight tabular-nums leading-tight ${toneClass}`}>
         {value}
       </span>
-      {meta && <span className="text-xs text-[var(--text-muted)]">{meta}</span>}
+      {meta && <span className="text-xs text-[var(--text-muted)] leading-snug">{meta}</span>}
     </div>
   );
 
@@ -97,7 +163,7 @@ export function MetricTile({
       <button
         type="button"
         onClick={onClick}
-        className="surface-card surface-card-interactive w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 hover:border-[var(--accent)]/50 hover:bg-[var(--bg-panel-elevated)] cursor-pointer"
+        className="surface-card surface-card-interactive w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 hover:border-[var(--accent-hover)]/50 hover:bg-[var(--bg-panel-elevated)] cursor-pointer"
       >
         {content}
       </button>
@@ -111,7 +177,7 @@ export function MetricTile({
 }
 
 /**
- * Clean unboxed state text + icon (zero pill enclosures per Design Constitution §1.A & §1.F)
+ * Clean unboxed state text + icon (never hue-only; zero static pill enclosures)
  */
 export function StatusText({
   label,
@@ -163,9 +229,9 @@ export function Button({
     'inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.985] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100';
   const sizing = size === 'sm' ? 'px-3 py-1.5 text-xs min-h-[34px]' : 'px-4 py-2 text-sm min-h-[40px]';
   const styles = {
-    primary: 'bg-[var(--accent)] text-[#06101D] hover:bg-[var(--accent-hover)] font-semibold shadow-sm',
+    primary: 'bg-[var(--accent)] text-[var(--accent-on)] hover:bg-[var(--accent-hover)] font-semibold shadow-sm',
     secondary:
-      'border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] text-[var(--text-primary)] hover:border-[var(--accent)]',
+      'border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-hover)]',
     ghost: 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--text-primary)]',
     danger: 'border border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[var(--danger)]/20',
   }[variant];
@@ -173,6 +239,90 @@ export function Button({
     <button type={type} className={`${base} ${sizing} ${styles} ${className}`} {...props}>
       {children}
     </button>
+  );
+}
+
+export function FilterTabs<T extends string>({
+  items,
+  active,
+  onChange,
+}: {
+  items: Array<{ key: T; label: string; count?: number }>;
+  active: T;
+  onChange: (key: T) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-nav)] p-1 w-fit max-w-full overflow-x-auto">
+      {items.map((item) => {
+        const isActive = active === item.key;
+        return (
+          <button
+            key={item.key}
+            type="button"
+            onClick={() => onChange(item.key)}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              isActive
+                ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-panel)]'
+            }`}
+          >
+            {item.label}
+            {typeof item.count === 'number' && (
+              <span className="ml-1.5 font-mono-tabular opacity-75">{item.count}</span>
+            )}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+export function PaginationBar({
+  page,
+  pageSize,
+  total,
+  onPageChange,
+}: {
+  page: number;
+  pageSize: number;
+  total: number;
+  onPageChange: (nextPage: number) => void;
+}) {
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  if (total <= pageSize) return null;
+  const start = (page - 1) * pageSize + 1;
+  const end = Math.min(total, page * pageSize);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-secondary)]">
+      <span className="font-mono-tabular">
+        {start}–{end} sur {total}
+      </span>
+      <div className="flex items-center gap-1.5">
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={page <= 1}
+          onClick={() => onPageChange(page - 1)}
+          aria-label="Page précédente"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+          <span>Précédent</span>
+        </Button>
+        <span className="px-2 font-mono-tabular text-[var(--text-primary)]">
+          {page} / {totalPages}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={page >= totalPages}
+          onClick={() => onPageChange(page + 1)}
+          aria-label="Page suivante"
+        >
+          <span>Suivant</span>
+          <ChevronRight className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+    </div>
   );
 }
 
@@ -195,7 +345,7 @@ export function Field({
 }
 
 export const inputCls =
-  'w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] transition-colors';
+  'w-full rounded-xl border border-[var(--border-strong)] bg-[var(--bg-input)] px-3.5 py-2.5 text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-hover)] transition-colors';
 
 export function Modal({
   open,
@@ -213,7 +363,7 @@ export function Modal({
   if (!open) return null;
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
       aria-label={title}
@@ -221,7 +371,7 @@ export function Modal({
       <div
         className={`w-full ${
           wide ? 'max-w-3xl' : 'max-w-xl'
-        } max-h-[90vh] flex flex-col rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-nav)]`}
+        } max-h-[90vh] flex flex-col rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-nav)] shadow-2xl`}
       >
         <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-6 py-4">
           <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">{title}</h3>
@@ -254,6 +404,32 @@ export function EmptyState({
       <p className="font-display text-base font-medium text-[var(--text-primary)]">{title}</p>
       <p className="mt-1.5 max-w-md text-sm text-[var(--text-secondary)]">{description}</p>
       {action && <div className="mt-5">{action}</div>}
+    </div>
+  );
+}
+
+export function ErrorState({
+  message,
+  onRetry,
+}: {
+  message: string;
+  onRetry?: () => void;
+}) {
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-5 py-4 text-sm text-[var(--danger)]"
+    >
+      <div className="flex items-center gap-2.5 min-w-0">
+        <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
+        <span>{message}</span>
+      </div>
+      {onRetry && (
+        <Button size="sm" variant="danger" onClick={onRetry}>
+          <RefreshCw className="h-3.5 w-3.5" />
+          <span>Réessayer</span>
+        </Button>
+      )}
     </div>
   );
 }

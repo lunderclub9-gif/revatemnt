@@ -56,12 +56,13 @@ app.use('/api', apiLimiter);
 
 // Public health probe (no secrets exposed)
 app.get('/api/health', (_req, res) => {
-  const dbMode = process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY ? 'supabase-configured' : 'sqlite-local';
+  const supabaseEnvConfigured = Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
   res.json({
     status: 'ok',
     service: 'revetement-erp',
     mode: isProduction ? 'production' : 'development',
-    databaseMode: dbMode,
+    databaseMode: 'sqlite-local',
+    supabaseEnvConfigured,
     timestamp: new Date().toISOString(),
   });
 });
@@ -81,11 +82,11 @@ async function start(): Promise<void> {
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
       res.json({
         id: '/',
-        name: 'REVÊTEMENT — ERP & Compagnon',
+        name: 'REVÊTEMENT — Peinture · Décoration · Protection',
         short_name: 'REVÊTEMENT',
-        description: 'Plateforme ERP et compagnon mobile pour le traitement de surfaces et revêtements industriels.',
-        theme_color: '#080E19',
-        background_color: '#080E19',
+        description: 'Plateforme ERP pour le traitement de surfaces, peinture, décoration et protection industrielle.',
+        theme_color: '#0A080A',
+        background_color: '#0A080A',
         display: 'standalone',
         orientation: 'any',
         start_url: '/',
