@@ -132,7 +132,7 @@ export function MetricTile({
 
   const iconBgClass =
     tone === 'accent'
-      ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
+      ? 'bg-gradient-to-r from-[var(--accent-soft)] to-fuchsia-500/5 text-[var(--accent-text)] ring-1 ring-inset ring-[var(--accent-hover)]/20'
       : tone === 'success'
       ? 'bg-[var(--success-soft)] text-[var(--success)]'
       : tone === 'warning'
@@ -229,9 +229,9 @@ export function Button({
     'inline-flex items-center justify-center gap-2 rounded-xl font-medium transition-all duration-150 whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.985] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100';
   const sizing = size === 'sm' ? 'px-3 py-1.5 text-xs min-h-[34px]' : 'px-4 py-2 text-sm min-h-[40px]';
   const styles = {
-    primary: 'bg-[var(--accent)] text-[var(--accent-on)] hover:bg-[var(--accent-hover)] font-semibold shadow-sm',
+    primary: 'bg-gradient-to-br from-[var(--accent-hover)] to-[var(--accent)] text-[var(--accent-on)] hover:brightness-110 font-semibold shadow-[0_8px_24px_-12px_rgba(198,45,112,.8)] ring-1 ring-inset ring-white/10',
     secondary:
-      'border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] text-[var(--text-primary)] hover:border-[var(--accent-hover)]',
+      'border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)]/85 text-[var(--text-primary)] hover:border-[var(--accent-hover)] hover:shadow-[0_0_22px_-14px_rgba(211,74,143,.7)]',
     ghost: 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--text-primary)]',
     danger: 'border border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[var(--danger)]/20',
   }[variant];
