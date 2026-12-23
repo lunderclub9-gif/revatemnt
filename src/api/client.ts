@@ -47,6 +47,8 @@ export async function apiRequest<T>(
   const { idempotencyKey, timeoutMs = 15_000, ...fetchOptions } = options;
   const method = String(fetchOptions.method || 'GET').toUpperCase();
   const headers = new Headers(fetchOptions.headers || {});
+  // Bypass zrok's free-tier interstitial for same-origin API requests.
+  headers.set('skip_zrok_interstitial', '1');
   if (fetchOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
