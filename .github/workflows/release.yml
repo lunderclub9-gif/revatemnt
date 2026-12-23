@@ -189,12 +189,14 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           missing=""
           [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] && missing="$missing ANDROID_KEYSTORE_BASE64"
           [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] && missing="$missing ANDROID_KEYSTORE_PASSWORD"
           [ -z "${ANDROID_KEY_ALIAS:-}" ] && missing="$missing ANDROID_KEY_ALIAS"
+          [ -z "${ANDROID_KEY_PASSWORD:-}" ] && missing="$missing ANDROID_KEY_PASSWORD"
           if [ -n "$missing" ]; then
             echo "::error::Missing required Android signing secrets:$missing"
             echo "Unsigned debug or release APKs are not accepted as official release assets."
@@ -218,6 +220,34 @@ jobs:
             exit 1
           fi
           echo "Android keystore password and alias verified."
+      - name: Verify Android keystore key password and approved certificate
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          expected_cert_sha256="3b429a0aa7be37d6a6c390c2025cbe60c8ddc6ad5d570b99ec7a5e7f76236d9c"
+          certificate_info="$(keytool -list -v -keystore android/release.keystore -alias "$ANDROID_KEY_ALIAS" -storepass "$ANDROID_KEYSTORE_PASSWORD")"
+          actual_cert_sha256="$(printf '%s\n' "$certificate_info" | awk -F': ' '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')"
+          if [ "$actual_cert_sha256" != "$expected_cert_sha256" ]; then
+            echo "::error::Configured Android keystore certificate does not match the documented REVÊTEMENT release certificate."
+            echo "::error::Expected SHA-256: $expected_cert_sha256"
+            echo "::error::Actual SHA-256: ${actual_cert_sha256:-missing}"
+            exit 1
+          fi
+
+          # Generate a temporary CSR solely to prove that the separate private-key password
+          # unlocks this alias. The CSR is deleted and is never uploaded.
+          csr_path="$RUNNER_TEMP/revetement-key-password-check.csr"
+          if ! keytool -certreq -rfc -alias "$ANDROID_KEY_ALIAS" -keystore android/release.keystore \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" -keypass "$ANDROID_KEY_PASSWORD" -file "$csr_path" >/dev/null 2>&1; then
+            echo "::error::ANDROID_KEY_PASSWORD does not unlock the release private key. Update that GitHub Actions secret; do not replace it with the keystore password unless both are identical."
+            exit 1
+          fi
+          rm -f "$csr_path"
+          echo "Android keystore certificate and separate private-key password verified."
+
       - name: Build and verify signed release APK
         working-directory: android
         env:
@@ -226,7 +256,7 @@ jobs:
           KEYSTORE_PATH: release.keystore
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           if [ ! -s release.keystore ]; then
