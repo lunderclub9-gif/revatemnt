@@ -1533,6 +1533,8 @@ private fun ProjectDetailScreen(
     val scope = rememberCoroutineScope()
     var logSummary by remember { mutableStateOf("") }
     var logHours by remember { mutableStateOf("4") }
+    var savingWorkLog by remember { mutableStateOf(false) }
+    var workLogError by remember { mutableStateOf("") }
     var uploadingPhoto by remember { mutableStateOf(false) }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -1690,40 +1692,72 @@ private fun ProjectDetailScreen(
                     )
                     OutlinedTextField(
                         value = logHours,
-                        onValueChange = { logHours = it },
+                        onValueChange = {
+                            logHours = it
+                            workLogError = ""
+                        },
                         label = { Text("Heures travaillées") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
+                        enabled = !savingWorkLog,
                         modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = RvtAccentText, unfocusedBorderColor = RvtBorder)
                     )
+                    if (workLogError.isNotBlank()) {
+                        Text(workLogError, color = RvtDanger, fontSize = 12.sp)
+                    }
                     Button(
                         onClick = {
-                            val hours = logHours.replace(",", ".").toDoubleOrNull() ?: 0.0
-                            scope.launch {
-                                runCatching {
-                                    api.addWorkLog(detail.summary.id, logSummary, hours, LocalDate.now().toString())
-                                    logSummary = ""
-                                    onRefreshDetail(detail.summary.id)
-                                    onMessage("Entrée ajoutée au journal de chantier.")
-                                }.onFailure { onError(it) }
+                            val hours = logHours.trim().replace(",", ".").toDoubleOrNull()
+                            when {
+                                logSummary.trim().length < 3 -> workLogError = "Ajoutez une description d’au moins 3 caractères."
+                                hours == null || hours <= 0.0 || hours > 24.0 -> workLogError = "Indiquez une durée valide entre 0 et 24 heures."
+                                else -> {
+                                    savingWorkLog = true
+                                    workLogError = ""
+                                    scope.launch {
+                                        runCatching {
+                                            api.addWorkLog(detail.summary.id, logSummary.trim(), hours, LocalDate.now().toString())
+                                            logSummary = ""
+                                            onRefreshDetail(detail.summary.id)
+                                            onMessage("Entrée ajoutée au journal de chantier.")
+                                        }.onFailure { onError(it) }
+                                        savingWorkLog = false
+                                    }
+                                }
                             }
                         },
-                        enabled = logSummary.trim().length >= 3,
+                        enabled = !savingWorkLog,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Enregistrer dans le journal")
+                        Text(if (savingWorkLog) "Enregistrement…" else "Enregistrer dans le journal")
                     }
                 }
             }
         }
 
-        if (detail.workLogs.isNotEmpty()) {
+        item {
+            Text("Historique du journal", color = RvtTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+        }
+        if (detail.workLogs.isEmpty()) {
             item {
-                Text("Historique journal", color = RvtTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder)
+                ) {
+                    Text(
+                        "Aucune entrée de journal pour ce chantier.",
+                        modifier = Modifier.padding(14.dp),
+                        color = RvtTextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
             }
+        } else {
             items(detail.workLogs, key = { it.id }) { log ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),
