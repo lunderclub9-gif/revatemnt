@@ -102,7 +102,7 @@ export default function App() {
 
   const [activeModule, setActiveModule] = useState<NavModule>('dashboard');
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
-  const [adminInitialTab, setAdminInitialTab] = useState<'approvals' | 'activities' | 'diagnostics' | undefined>(undefined);
+  const [adminInitialTab, setAdminInitialTab] = useState<'company' | 'approvals' | 'activities' | 'devices' | 'users' | 'backups' | 'audit' | 'docs' | 'diagnostics' | undefined>(undefined);
   const [quickTrigger, setQuickTrigger] = useState<string | null>(null);
   const [contextSel, setContextSel] = useState<ContextSelection | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -436,8 +436,14 @@ export default function App() {
       ],
     },
     {
-      label: t.navGroups.admin,
-      items: [{ key: 'admin', label: t.nav.admin, Icon: Settings }],
+      label: hasPermission(user.role, 'admin', 'view') ? t.navGroups.admin : 'Équipe',
+      items: [
+        {
+          key: 'admin',
+          label: hasPermission(user.role, 'admin', 'view') ? t.nav.admin : 'Activités & approbations',
+          Icon: Settings,
+        },
+      ],
     },
   ];
 
@@ -708,7 +714,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setProfileOpen(false);
-                      setAdminInitialTab('diagnostics');
+                      setAdminInitialTab('company');
                       setActiveModule('admin');
                     }}
                     className="flex w-full items-center gap-2 rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"

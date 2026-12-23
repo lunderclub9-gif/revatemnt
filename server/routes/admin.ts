@@ -6,7 +6,8 @@ import { z } from 'zod';
 import ExcelJS from 'exceljs';
 import { BACKUP_DIR, DATA_DIR, UPLOAD_DIR, createDatabaseBackup, deleteBackup, getDb, logAudit, restoreFromBackup, verifyBackupIntegrity } from '../db';
 import { hashPassword, mapUserRow, requireAuth, requirePermission } from '../auth';
-import { resolveTrustProxyConfig, sanitizeFileName } from '../security';
+import { sanitizeFileName } from '../security';
+import { BUSINESS_GUIDES } from '../businessGuides';
 import { allocateProjectMetricsByActivity } from '../../src/domain/finance';
 import type { ProjectActivityLink } from '../../src/types/domain';
 
@@ -741,36 +742,29 @@ adminRouter.delete('/admin/backups/:fileName', requirePermission('admin', 'manag
   }
 });
 
-// --- DOCUMENTATION PACK READER (confined to /docs & /supabase) ---
-const DOC_FILES = [
-  { id: 'architecture', title: 'Architecture & migration Supabase', file: 'docs/ARCHITECTURE.md' },
-  { id: 'traceability', title: 'Matrice de traçabilité (v1.1)', file: 'docs/TRACEABILITY_MATRIX.md' },
-  { id: 'backup', title: 'Procédure sauvegarde & restauration', file: 'docs/BACKUP_RESTORE.md' },
-  { id: 'user_fr', title: 'Guide utilisateur (FR)', file: 'docs/USER_GUIDE_FR.md' },
-  { id: 'admin_fr', title: 'Guide administrateur (FR)', file: 'docs/ADMIN_GUIDE_FR.md' },
-  { id: 'windows_fr', title: 'Déploiement serveur Windows 11 (FR)', file: 'docs/DEPLOYMENT_WINDOWS_FR.md' },
-];
-
+// --- COMMERCIAL FRENCH GUIDES (internal engineering docs stay separated in /docs) ---
 adminRouter.get('/admin/docs', requirePermission('admin', 'view'), (_req, res) => {
-  res.json(DOC_FILES.map((d) => ({ id: d.id, title: d.title })));
+  res.json(
+    BUSINESS_GUIDES.map((g) => ({
+      id: g.id,
+      title: g.title,
+      subtitle: g.subtitle,
+      audience: g.audience,
+      updatedAt: g.updatedAt,
+    }))
+  );
 });
 
 adminRouter.get('/admin/docs/:id', requirePermission('admin', 'view'), (req, res) => {
-  const entry = DOC_FILES.find((d) => d.id === req.params.id);
-  if (!entry) {
-    res.status(404).json({ error: 'Document introuvable.' });
+  const guide = BUSINESS_GUIDES.find((g) => g.id === req.params.id);
+  if (!guide) {
+    res.status(404).json({ error: 'Guide introuvable.' });
     return;
   }
-  const baseDir = path.resolve('.');
-  const fullPath = path.resolve(baseDir, entry.file);
-  if (!fullPath.startsWith(baseDir + path.sep) || !fs.existsSync(fullPath)) {
-    res.status(404).json({ error: 'Fichier non disponible.' });
-    return;
-  }
-  res.json({ id: entry.id, title: entry.title, content: fs.readFileSync(fullPath, 'utf-8') });
+  res.json(guide);
 });
 
-// --- NON-SECRET SYSTEM DIAGNOSTICS (OWNER / ADMIN only) ---
+// --- NON-SECRET SYSTEM HEALTH STATUS (OWNER / ADMIN only) ---
 adminRouter.get('/admin/diagnostics', requirePermission('admin', 'view'), (_req, res) => {
   const db = getDb();
   const dbFilePath = path.join(DATA_DIR, 'revetement.sqlite');
@@ -814,13 +808,8 @@ adminRouter.get('/admin/diagnostics', requirePermission('admin', 'view'), (_req,
     .get('default') as { auto_backup_enabled: number; auto_backup_interval_hours: number } | undefined;
 
   res.json({
-    service: 'revetement-erp',
-    environment: process.env.NODE_ENV === 'production' ? 'production' : 'development',
-    nodeVersion: process.version,
-    platform: process.platform,
+    status: 'ok',
     uptimeSeconds: Math.round(process.uptime()),
-    memoryRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
-    databaseMode: 'sqlite-local',
     dbSizeBytes,
     uploadCount,
     uploadSizeBytes,
@@ -835,8 +824,6 @@ adminRouter.get('/admin/diagnostics', requirePermission('admin', 'view'), (_req,
     autoBackupEnabled: Number(company?.auto_backup_enabled ?? 1) === 1,
     autoBackupIntervalHours: Number(company?.auto_backup_interval_hours ?? 24),
     activeSessionsCount,
-    trustProxyMode: String(resolveTrustProxyConfig()),
-    supabaseEnvConfigured: Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
     timestamp: new Date().toISOString(),
   });
 });

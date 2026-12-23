@@ -515,4 +515,44 @@ describe('Master stability, RBAC, PO hardening, and cross-platform auth', () => 
       .get(sessRowBefore.id) as { last_active_at: string };
     assert.notEqual(sessRowUpdated.last_active_at, staleIso);
   });
+
+  it('serves only commercial French guides and strips engineering/Supabase metadata from admin APIs', async () => {
+    const empDocs = await apiJson('GET', '/api/admin/docs', undefined, employeeToken);
+    assert.equal(empDocs.status, 403);
+    const empDiag = await apiJson('GET', '/api/admin/diagnostics', undefined, employeeToken);
+    assert.equal(empDiag.status, 403);
+
+    const docsRes = await apiJson('GET', '/api/admin/docs', undefined, ownerToken);
+    assert.equal(docsRes.status, 200);
+    const list = docsRes.data as unknown as Array<{ id: string; title: string }>;
+    assert.deepEqual(
+      list.map((d) => d.id),
+      ['user_fr', 'admin_fr', 'backup_fr']
+    );
+
+    // Internal engineering docs in /docs must never be served through the commercial API.
+    for (const blocked of ['architecture', 'traceability', 'windows_fr', 'backup']) {
+      const blockedRes = await apiJson('GET', `/api/admin/docs/${blocked}`, undefined, ownerToken);
+      assert.equal(blockedRes.status, 404);
+    }
+
+    for (const entry of list) {
+      const detail = await apiJson('GET', `/api/admin/docs/${entry.id}`, undefined, ownerToken);
+      assert.equal(detail.status, 200);
+      const serialized = JSON.stringify(detail.data).toLowerCase();
+      assert.ok(!serialized.includes('supabase'));
+      assert.ok(!serialized.includes('node:sqlite'));
+      assert.ok(!serialized.includes('pragma'));
+      assert.ok(!serialized.includes('.ps1'));
+      assert.ok(!serialized.includes('v1.1'));
+    }
+
+    const diagRes = await apiJson('GET', '/api/admin/diagnostics', undefined, ownerToken);
+    assert.equal(diagRes.status, 200);
+    assert.equal(diagRes.data.status, 'ok');
+    assert.equal('supabaseEnvConfigured' in diagRes.data, false);
+    assert.equal('trustProxyMode' in diagRes.data, false);
+    assert.equal('nodeVersion' in diagRes.data, false);
+    assert.equal('platform' in diagRes.data, false);
+  });
 });
