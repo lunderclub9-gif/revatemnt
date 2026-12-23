@@ -144,6 +144,7 @@ export function downloadCsv(fileName: string, headers: string[], rows: Array<Arr
 export async function downloadAuthorizedFile(path: string, fileName: string): Promise<void> {
   const headers = new Headers();
   headers.set('X-Requested-With', 'REVETEMENT-WebClient');
+  headers.set('skip_zrok_interstitial', '1');
   if (inMemoryToken) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
@@ -165,6 +166,7 @@ export async function downloadAuthorizedFile(path: string, fileName: string): Pr
 export async function fetchAuthorizedBlobUrl(path: string): Promise<{ url: string; mimeType: string }> {
   const headers = new Headers();
   headers.set('X-Requested-With', 'REVETEMENT-WebClient');
+  headers.set('skip_zrok_interstitial', '1');
   if (inMemoryToken) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
