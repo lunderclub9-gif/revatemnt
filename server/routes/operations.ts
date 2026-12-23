@@ -350,16 +350,17 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         const norm = u.trim().toLowerCase().replace(/²/g, '2').replace(/\^2/g, '2').replace(/\s+/g, '');
         return norm === 'm2' || norm === 'sqm' || norm === 'metrecarre' || norm === 'mètrecarre' || norm === 'mètrecarré';
       };
-      const derivedSurfaceM2 =
-        Math.round(
-          allLines
-            .filter((l) => isSurfaceUnit(String(l.unit || '')))
-            .reduce((sum, l) => sum + Math.max(0, Number(l.quantity) || 0), 0) * 100
-        ) / 100;
+      const surfaceLines = allLines.filter((l) => isSurfaceUnit(String(l.unit || '')));
+      const singleSurfaceQuantity = surfaceLines.length === 1 ? Math.max(0, Number(surfaceLines[0].quantity) || 0) : 0;
+      const derivedSurfaceM2 = singleSurfaceQuantity > 0 ? Math.round(singleSurfaceQuantity * 100) / 100 : 0;
 
       const customerAddr = customer.address?.trim() || '';
       const confirmationItems: string[] = ['budget prévisionnel', 'activités techniques', 'dates d’exécution'];
-      if (derivedSurfaceM2 <= 0) confirmationItems.push('surface (m²)');
+      if (surfaceLines.length !== 1 || derivedSurfaceM2 <= 0) {
+        confirmationItems.push(
+          surfaceLines.length > 1 ? 'surface (plusieurs lignes m² à vérifier)' : 'surface (m²)'
+        );
+      }
       if (!customerAddr) confirmationItems.push('adresse du chantier');
 
       const linesSummary = allLines.length
@@ -432,6 +433,8 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         reference,
         status: 'DRAFT',
         surfaceM2: derivedSurfaceM2,
+        surfaceLineCount: surfaceLines.length,
+        surfaceRequiresConfirmation: surfaceLines.length !== 1 || derivedSurfaceM2 <= 0,
         lineCount: allLines.length,
         needsConfirmation: true,
         confirmationItems,
