@@ -1375,6 +1375,16 @@ private fun ProjectsTab(
     onRefresh: () -> Unit,
     onSelectProject: (ProjectSummaryDto) -> Unit
 ) {
+    var query by remember { mutableStateOf("") }
+    val normalizedQuery = query.trim()
+    val filteredProjects = remember(projects, normalizedQuery) {
+        if (normalizedQuery.isBlank()) projects
+        else projects.filter { project ->
+            listOf(project.reference, project.name, project.customerName, project.siteAddress)
+                .any { it.contains(normalizedQuery, ignoreCase = true) }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1388,18 +1398,49 @@ private fun ProjectsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Chantiers", color = RvtTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Chantiers", color = RvtTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${filteredProjects.size} chantier(s) affiché(s) sur ${projects.size}",
+                        color = RvtTextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
                 IconButton(onClick = onRefresh) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_sync),
-                        contentDescription = "Actualiser",
+                        contentDescription = "Actualiser les chantiers",
                         tint = RvtAccentText,
                         modifier = Modifier.size(20.dp)
                     )
                 }
             }
         }
-        if (projects.isEmpty()) {
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Rechercher un chantier") },
+                placeholder = { Text("Référence, client, adresse…") },
+                trailingIcon = {
+                    if (query.isNotBlank()) {
+                        TextButton(onClick = { query = "" }) {
+                            Text("Effacer", color = RvtAccentText, fontSize = 11.sp)
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = RvtAccentText,
+                    unfocusedBorderColor = RvtBorder,
+                    focusedLabelColor = RvtAccentText,
+                    cursorColor = RvtAccentText
+                )
+            )
+        }
+        if (filteredProjects.isEmpty()) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -1407,31 +1448,52 @@ private fun ProjectsTab(
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
                     border = BorderStroke(1.dp, RvtBorder)
                 ) {
-                    Text(
-                        "Aucun chantier disponible sur le serveur.",
+                    Column(
                         modifier = Modifier.padding(18.dp),
-                        color = RvtTextSecondary,
-                        fontSize = 13.sp
-                    )
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            if (projects.isEmpty()) "Aucun chantier disponible sur le serveur."
+                            else "Aucun chantier ne correspond à cette recherche.",
+                            color = RvtTextPrimary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (query.isNotBlank()) {
+                            Text("Essayez une autre référence, un autre client ou une adresse.", color = RvtTextSecondary, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
         } else {
-            items(projects, key = { it.id }) { p ->
+            items(filteredProjects, key = { it.id }) { p ->
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelectProject(p) },
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
                     border = BorderStroke(1.dp, RvtBorder)
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(p.reference, color = RvtAccentText, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                            Text(projectStatusFr(p.status), color = RvtTextSecondary, fontSize = 11.sp)
+                            Text(p.reference, color = RvtAccentText, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Surface(
+                                color = RvtPanelElevated,
+                                shape = RoundedCornerShape(50)
+                            ) {
+                                Text(
+                                    projectStatusFr(p.status),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    color = RvtTextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
                         Text(p.name, color = RvtTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         Text("${p.customerName} · ${p.surfaceM2.toInt()} m²", color = RvtTextSecondary, fontSize = 12.sp)
@@ -1439,14 +1501,17 @@ private fun ProjectsTab(
                             progress = { (p.progressPercent.coerceIn(0, 100)) / 100f },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = RvtAccent,
+                                .height(7.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = RvtAccentText,
                             trackColor = RvtPanelElevated
                         )
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Échéance ${p.dueDate}", color = RvtTextSecondary, fontSize = 11.sp)
-                            Text("${p.progressPercent}%", color = RvtTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                            Text("${p.progressPercent.coerceIn(0, 100)}%", color = RvtGold, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (p.siteAddress.isNotBlank()) {
+                            Text(p.siteAddress, color = RvtTextSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -1683,7 +1748,16 @@ private fun TasksTab(
     onTransition: (String, String) -> Unit
 ) {
     var filter by remember { mutableStateOf("ALL") }
-    val filtered = if (filter == "ALL") tasks else tasks.filter { it.status == filter }
+    var query by remember { mutableStateOf("") }
+    val normalizedQuery = query.trim()
+    val filtered = remember(tasks, filter, normalizedQuery) {
+        tasks.filter { task ->
+            (filter == "ALL" || task.status == filter) &&
+                (normalizedQuery.isBlank() ||
+                    listOfNotNull(task.title, task.description, task.projectName, task.assigneeName, task.blockerReason)
+                        .any { it.contains(normalizedQuery, ignoreCase = true) })
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -1698,16 +1772,43 @@ private fun TasksTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Tâches terrain", color = RvtTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text("Tâches terrain", color = RvtTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                    Text("${filtered.size} tâche(s) affichée(s) sur ${tasks.size}", color = RvtTextSecondary, fontSize = 12.sp)
+                }
                 IconButton(onClick = onRefresh) {
                     Icon(
                         painter = painterResource(id = R.drawable.ic_sync),
-                        contentDescription = "Actualiser",
+                        contentDescription = "Actualiser les tâches",
                         tint = RvtAccentText,
                         modifier = Modifier.size(20.dp)
                     )
                 }
             }
+        }
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Rechercher une tâche") },
+                placeholder = { Text("Titre, chantier, responsable…") },
+                trailingIcon = {
+                    if (query.isNotBlank()) {
+                        TextButton(onClick = { query = "" }) {
+                            Text("Effacer", color = RvtAccentText, fontSize = 11.sp)
+                        }
+                    }
+                },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = RvtAccentText,
+                    unfocusedBorderColor = RvtBorder,
+                    focusedLabelColor = RvtAccentText,
+                    cursorColor = RvtAccentText
+                )
+            )
         }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1722,7 +1823,18 @@ private fun TasksTab(
                     FilterChip(
                         selected = filter == key,
                         onClick = { filter = key },
-                        label = { Text(label, fontSize = 12.sp) }
+                        label = { Text(label, fontSize = 12.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RvtAccentSoft,
+                            selectedLabelColor = RvtAccentText,
+                            labelColor = RvtTextSecondary
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = filter == key,
+                            borderColor = RvtBorder,
+                            selectedBorderColor = RvtAccent
+                        )
                     )
                 }
             }
@@ -1731,13 +1843,14 @@ private fun TasksTab(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
                     border = BorderStroke(1.dp, RvtBorder)
                 ) {
                     Text(
-                        "Aucune tâche dans ce filtre.",
-                        modifier = Modifier.padding(16.dp),
+                        if (tasks.isEmpty()) "Aucune tâche disponible sur le serveur."
+                        else "Aucune tâche ne correspond à vos filtres.",
+                        modifier = Modifier.padding(18.dp),
                         color = RvtTextSecondary,
                         fontSize = 13.sp
                     )
@@ -1753,18 +1866,24 @@ private fun TasksTab(
                 }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    border = BorderStroke(1.dp, if (t.status == "BLOCKED") RvtDanger.copy(alpha = 0.55f) else RvtBorder)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(taskStatusFr(t.status), color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Text(taskStatusFr(t.status), color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                             Text("Échéance ${t.dueDate}", color = RvtTextSecondary, fontSize = 11.sp)
                         }
-                        Text(t.title, color = RvtTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(t.title, color = RvtTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                         if (!t.projectName.isNullOrBlank()) {
-                            Text(t.projectName, color = RvtTextSecondary, fontSize = 12.sp)
+                            Text(t.projectName, color = RvtAccentText, fontSize = 12.sp)
+                        }
+                        if (t.assigneeName.isNotBlank()) {
+                            Text("Responsable : ${t.assigneeName}", color = RvtTextSecondary, fontSize = 11.sp)
+                        }
+                        if (!t.description.isBlank()) {
+                            Text(t.description, color = RvtTextSecondary, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         }
                         if (!t.blockerReason.isNullOrBlank()) {
                             Text("Blocage : ${t.blockerReason}", color = RvtDanger, fontSize = 12.sp)
@@ -1774,11 +1893,11 @@ private fun TasksTab(
                             items(allowedNextTaskStatuses(t.status)) { next ->
                                 OutlinedButton(
                                     onClick = { onTransition(t.id, next) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, RvtBorder),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    shape = RoundedCornerShape(11.dp),
+                                    border = BorderStroke(1.dp, if (next == "BLOCKED") RvtDanger.copy(alpha = 0.7f) else RvtBorder),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                 ) {
-                                    Text(taskStatusFr(next), color = RvtTextPrimary, fontSize = 11.sp)
+                                    Text(taskStatusFr(next), color = if (next == "BLOCKED") RvtDanger else RvtTextPrimary, fontSize = 11.sp)
                                 }
                             }
                         }
