@@ -157,19 +157,26 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-files
-          find artifacts -type f \( -name '*.exe' -o -name 'revetement-companion-release.apk' \) -exec cp {} release-files/ \;
-          if find release-files -iname '*debug*.apk' | grep -q .; then
+          VERSION="${GITHUB_REF_NAME#v}"
+          WINDOWS_EXE="$(find artifacts -type f -name '*.exe' -print -quit)"
+          ANDROID_APK="$(find artifacts -type f -name 'revetement-companion-release.apk' -print -quit)"
+
+          if [ -z "${WINDOWS_EXE:-}" ] || [ ! -s "$WINDOWS_EXE" ]; then
+            echo "::error::Missing Windows .exe installer in release artifacts."
+            exit 1
+          fi
+          if [ -z "${ANDROID_APK:-}" ] || [ ! -s "$ANDROID_APK" ]; then
+            echo "::error::Missing signed Android release APK in release artifacts."
+            exit 1
+          fi
+          if [[ "$ANDROID_APK" == *debug* ]]; then
             echo "::error::Refusing to attach a debug APK to an official release."
             exit 1
           fi
-          if ! find release-files -name '*.exe' | grep -q .; then
-            echo "::error::Missing Windows .exe installer in release assets."
-            exit 1
-          fi
-          if [ ! -s release-files/revetement-companion-release.apk ]; then
-            echo "::error::Missing signed Android release APK in release assets."
-            exit 1
-          fi
+
+          cp "$WINDOWS_EXE" "release-files/Revetement-Setup-$VERSION.exe"
+          cp "$ANDROID_APK" "release-files/Revetement-Android-$VERSION.apk"
+
           cd release-files
           sha256sum * > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
@@ -177,5 +184,26 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: "REVÊTEMENT ERP ${{ github.ref_name }}"
+          body: |
+            ## REVÊTEMENT ERP — ${{ github.ref_name }}
+
+            Cette version regroupe les téléchargements Windows et Android.
+
+            ### Fichiers
+            - **Windows** — installateur `Revetement-Setup-${{ github.ref_name }}.exe` (Windows 11 x64).
+            - **Android** — application compagnon `Revetement-Android-${{ github.ref_name }}.apk`.
+            - **SHA-256** — `SHA256SUMS.txt` pour vérifier l’intégrité des fichiers.
+
+            ### Installation
+            1. Téléchargez le fichier correspondant à votre appareil depuis les assets ci-dessous.
+            2. Installez l’application.
+            3. Au premier lancement, l’adresse du serveur REVÊTEMENT est déjà renseignée. Vérifiez-la puis connectez-vous avec votre compte.
+
+            ### Connexion et disponibilité
+            Le serveur central et les données restent hébergés sur le PC Windows principal de l’entreprise. Ce PC doit rester allumé, connecté à Internet et le service de partage zrok doit être actif pour permettre l’accès distant.
+            Si le serveur est temporairement indisponible, réessayez lorsque le PC et la connexion sont de nouveau disponibles.
+
+            **Note Android :** l’APK est le compagnon natif (connexion, tâches, notifications et notes terrain). L’interface mobile web/PWA du serveur donne accès aux autres modules ERP selon les autorisations du compte.
+          generate_release_notes: false
           files: release-files/*
