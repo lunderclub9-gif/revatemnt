@@ -137,6 +137,8 @@ npm run lint
 
 ## Additional Documentation
 
+- [`docs/OPERATIONS_AND_HANDOVER_GUIDE.md`](docs/OPERATIONS_AND_HANDOVER_GUIDE.md) — guide complet d’exploitation, installation Windows, serveur, zrok, sauvegardes, mises à jour, publication et migration.
+
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — System architecture overview
 - [`docs/USER_GUIDE_FR.md`](docs/USER_GUIDE_FR.md) — French user guide
 - [`docs/ADMIN_GUIDE_FR.md`](docs/ADMIN_GUIDE_FR.md) — French administrator guide
