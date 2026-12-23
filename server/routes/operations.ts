@@ -342,27 +342,52 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         seq += 1;
       } while (db.prepare('SELECT 1 FROM projects WHERE reference = ?').get(reference));
 
-      const firstLine = db.prepare('SELECT description FROM invoice_lines WHERE invoice_id = ? LIMIT 1').get(quoteId) as
-        | { description: string }
-        | undefined;
+      const allLines = db
+        .prepare('SELECT description, quantity, unit, line_ht_minor FROM invoice_lines WHERE invoice_id = ? ORDER BY rowid ASC')
+        .all(quoteId) as Array<{ description: string; quantity: number; unit: string; line_ht_minor: number }>;
+
+      const isSurfaceUnit = (u: string): boolean => {
+        const norm = u.trim().toLowerCase().replace(/²/g, '2').replace(/\^2/g, '2').replace(/\s+/g, '');
+        return norm === 'm2' || norm === 'sqm' || norm === 'metrecarre' || norm === 'mètrecarre' || norm === 'mètrecarré';
+      };
+      const derivedSurfaceM2 =
+        Math.round(
+          allLines
+            .filter((l) => isSurfaceUnit(String(l.unit || '')))
+            .reduce((sum, l) => sum + Math.max(0, Number(l.quantity) || 0), 0) * 100
+        ) / 100;
+
+      const customerAddr = customer.address?.trim() || '';
+      const confirmationItems: string[] = ['budget prévisionnel', 'activités techniques', 'dates d’exécution'];
+      if (derivedSurfaceM2 <= 0) confirmationItems.push('surface (m²)');
+      if (!customerAddr) confirmationItems.push('adresse du chantier');
+
+      const linesSummary = allLines.length
+        ? `Lignes du devis :\n${allLines
+            .map((l) => `- ${l.description} (${l.quantity} ${l.unit} — ${(Number(l.line_ht_minor) / 100).toFixed(2)} DA HT)`)
+            .join('\n')}`
+        : '';
+
       const projectName = `Chantier ${customer.name} (${String(quote.number)})`.slice(0, 120);
       const notes = [
-        `Créé depuis le devis ${String(quote.number)}`,
-        firstLine?.description ? `Prestation : ${firstLine.description}` : '',
-        String(quote.notes || '').trim(),
+        `Créé depuis le devis ${String(quote.number)} — BROUILLON À CONFIRMER`,
+        `À confirmer : ${confirmationItems.join(', ')}.`,
+        linesSummary,
+        String(quote.notes || '').trim() ? `Notes devis : ${String(quote.notes).trim()}` : '',
       ]
         .filter(Boolean)
-        .join(' · ');
+        .join('\n\n');
 
       db.prepare(
         `INSERT INTO projects (id, reference, name, customer_id, site_address, substrate, surface_m2, manager_id, status, progress_percent, budget_minor, actual_cost_minor, revenue_minor, start_date, due_date, cover_image, notes, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'Béton industriel', 0, ?, 'PLANNED', 0, 0, 0, ?, ?, ?, ?, ?, ?)`
+         VALUES (?, ?, ?, ?, ?, 'À confirmer', ?, ?, 'DRAFT', 0, 0, 0, ?, ?, ?, ?, ?, ?)`
       ).run(
         newProjectId,
         reference,
         projectName,
         customer.id,
-        customer.address?.trim() || 'Adresse à préciser',
+        customerAddr || 'Adresse à confirmer',
+        derivedSurfaceM2,
         req.auth!.user.id,
         Number(quote.total_ht_minor),
         todayIso,
@@ -378,11 +403,11 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
       if (defaultActivity) {
         db.prepare(
           `INSERT INTO project_activities (id, project_id, activity_id, sequence_order, allocation_percent, surface_m2, estimated_cost_minor, actual_cost_minor, status)
-           VALUES (?, ?, ?, 1, 100, 0, 0, 0, 'PENDING')`
-        ).run(`pa-${crypto.randomUUID().slice(0, 8)}`, newProjectId, defaultActivity.id);
+           VALUES (?, ?, ?, 1, 100, ?, 0, 0, 'PENDING')`
+        ).run(`pa-${crypto.randomUUID().slice(0, 8)}`, newProjectId, defaultActivity.id, derivedSurfaceM2);
         db.prepare(
           `INSERT INTO project_phases (id, project_id, activity_id, title, sequence_order, start_date, end_date, progress_percent, status)
-           VALUES (?, ?, ?, 'Phase 1 — Préparation & exécution', 1, ?, ?, 0, 'TODO')`
+           VALUES (?, ?, ?, 'Phase 1 — Validation & préparation (à confirmer)', 1, ?, ?, 0, 'TODO')`
         ).run(`ph-${crypto.randomUUID().slice(0, 8)}`, newProjectId, defaultActivity.id, todayIso, dueDateIso);
       }
 
@@ -401,8 +426,19 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
 
       db.prepare("UPDATE invoices SET status = 'CONVERTED', project_id = COALESCE(project_id, ?), updated_at = ? WHERE id = ?").run(newProjectId, now, quoteId);
 
-      responsePayload = { target: 'PROJECT', id: newProjectId, reference, quoteId, quoteNumber: String(quote.number) };
-      auditSummary = `Devis ${String(quote.number)} converti en chantier ${reference}.`;
+      responsePayload = {
+        target: 'PROJECT',
+        id: newProjectId,
+        reference,
+        status: 'DRAFT',
+        surfaceM2: derivedSurfaceM2,
+        lineCount: allLines.length,
+        needsConfirmation: true,
+        confirmationItems,
+        quoteId,
+        quoteNumber: String(quote.number),
+      };
+      auditSummary = `Devis ${String(quote.number)} converti en chantier brouillon ${reference} (${allLines.length} ligne(s), surface ${derivedSurfaceM2} m², éléments à confirmer).`;
     }
 
     db.exec('COMMIT;');
@@ -532,6 +568,12 @@ operationsRouter.delete('/finance/invoices/:id', requirePermission('finance', 'd
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Devis ou facture introuvable.' });
+    return;
+  }
+  if (existing.type === 'QUOTE' && existing.status === 'CONVERTED') {
+    res.status(409).json({
+      error: `Impossible de supprimer le devis ${existing.number} : il a déjà été converti.`,
+    });
     return;
   }
   if (Number(existing.paid_minor) > 0 || existing.status === 'PAID') {
@@ -681,11 +723,12 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
     }
     if (parsed.data.kind === 'ADJUST') avail = parsed.data.quantity;
 
+    const unitCostSnapshotMinor = Math.max(0, Math.trunc(Number(prod.unit_cost_minor) || 0));
     db.prepare('UPDATE stock_products SET available_qty = ?, reserved_qty = ? WHERE id = ?').run(avail, reserved, parsed.data.productId);
     db.prepare(
-      `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, parsed.data.productId, parsed.data.kind, parsed.data.quantity, parsed.data.projectId || null, parsed.data.reason.trim(), req.auth!.user.fullName, now);
+      `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, parsed.data.productId, parsed.data.kind, parsed.data.quantity, parsed.data.projectId || null, parsed.data.reason.trim(), unitCostSnapshotMinor, req.auth!.user.fullName, now);
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
@@ -1480,6 +1523,13 @@ operationsRouter.post('/approvals/:id/decide', requirePermission('approvals', 'a
   db.prepare(
     'UPDATE approvals SET status = ?, decision_by = ?, decision_reason = ?, decision_at = ? WHERE id = ?'
   ).run(parsed.data.decision, req.auth!.user.fullName, parsed.data.reason?.trim() || '', now, id);
+  if (
+    String(row.linked_type) === 'EXPENSE' &&
+    row.linked_id &&
+    (parsed.data.decision === 'APPROVED' || parsed.data.decision === 'REJECTED')
+  ) {
+    db.prepare('UPDATE expenses SET status = ? WHERE id = ?').run(parsed.data.decision, String(row.linked_id));
+  }
 
   logAudit(
     req.auth!.user.fullName,

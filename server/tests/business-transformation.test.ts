@@ -213,6 +213,10 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     const dupConv = await apiJson('POST', `/api/finance/invoices/${quoteForInvoiceId}/convert`, { target: 'INVOICE' }, ownerToken);
     assert.equal(dupConv.status, 409);
 
+    // Deleting a CONVERTED quote must fail server-side with 409.
+    const delConvertedQuote = await apiJson('DELETE', `/api/finance/invoices/${quoteForInvoiceId}`, undefined, ownerToken);
+    assert.equal(delConvertedQuote.status, 409);
+
     // Payment on a CANCELLED invoice must be rejected (400).
     const db = dbMod.getDb();
     db.prepare("UPDATE invoices SET status = 'CANCELLED' WHERE id = ?").run(convertedInvoiceId);
@@ -230,7 +234,7 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     );
     assert.equal(payCancelled.status, 400);
 
-    // Convert a second quote -> project and verify Android sees it immediately via shared SQLite.
+    // Convert a multi-line quote -> project (DRAFT, derived surface from m² lines only, all lines preserved).
     const q2 = await apiJson(
       'POST',
       '/api/finance/invoices',
@@ -241,6 +245,8 @@ describe('Business transformation: quote conversion, payment guards, profitabili
         dueDate: '2027-01-16',
         lines: [
           { description: 'Peinture industrielle hangar', quantity: 50, unit: 'm²', unitPriceMinor: 300000, tvaRateBps: 1900 },
+          { description: 'Traçage allées de sécurité', quantity: 25.5, unit: 'm2', unitPriceMinor: 100000, tvaRateBps: 1900 },
+          { description: 'Installation échafaudage', quantity: 1, unit: 'forfait', unitPriceMinor: 500000, tvaRateBps: 1900 },
         ],
       },
       ownerToken
@@ -250,7 +256,26 @@ describe('Business transformation: quote conversion, payment guards, profitabili
 
     const convPrj = await apiJson('POST', `/api/finance/invoices/${quoteForProjectId}/convert`, { target: 'PROJECT' }, ownerToken);
     assert.equal(convPrj.status, 201);
+    assert.equal(convPrj.data.status, 'DRAFT');
+    assert.equal(convPrj.data.surfaceM2, 75.5);
+    assert.equal(convPrj.data.lineCount, 3);
+    assert.equal(convPrj.data.needsConfirmation, true);
+    assert.ok(Array.isArray(convPrj.data.confirmationItems) && (convPrj.data.confirmationItems as string[]).includes('budget prévisionnel'));
     convertedProjectId = convPrj.data.id as string;
+
+    const createdProject = await apiJson('GET', `/api/projects/${convertedProjectId}`, undefined, ownerToken);
+    assert.equal(createdProject.status, 200);
+    assert.equal(createdProject.data.status, 'DRAFT');
+    assert.equal(createdProject.data.surfaceM2, 75.5);
+    const notes = String(createdProject.data.notes);
+    assert.match(notes, /BROUILLON À CONFIRMER/);
+    assert.match(notes, /Peinture industrielle hangar/);
+    assert.match(notes, /Traçage allées de sécurité/);
+    assert.match(notes, /Installation échafaudage/);
+
+    // Deleting this converted quote must also fail with 409.
+    const delConvPrjQuote = await apiJson('DELETE', `/api/finance/invoices/${quoteForProjectId}`, undefined, ownerToken);
+    assert.equal(delConvPrjQuote.status, 409);
 
     const androidProjects = await apiJson('GET', '/api/projects', undefined, androidToken);
     assert.equal(androidProjects.status, 200);
@@ -258,9 +283,9 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     assert.ok(list.some((p) => p.id === convertedProjectId));
   });
 
-  it('computes real project profitability from linked invoices, stock OUT movements, expenses, and work logs', async () => {
+  it('computes profitability with frozen stock costs, separated expense statuses, and labor-excluded margin', async () => {
     const db = dbMod.getDb();
-    // Set project budget lower than combined costs to verify isOverBudget & isLossMaking flags.
+    // Set project budget lower than combined confirmed costs to verify isOverBudget & isLossMaking flags.
     db.prepare('UPDATE projects SET budget_minor = 10000000 WHERE id = ?').run(convertedProjectId);
 
     // Link a confirmed invoice: HT 15 000 000, TTC 17 850 000
@@ -294,7 +319,7 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     );
     assert.equal(pay.status, 201);
 
-    // Stock OUT: 100 kg × 120 000 centimes = 12 000 000 centimes material cost
+    // Stock OUT at unit_cost_minor = 120 000: 100 kg × 120 000 = 12 000 000 centimes (snapshotted!)
     const mov = await apiJson(
       'POST',
       '/api/stock/movements',
@@ -303,13 +328,16 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     );
     assert.equal(mov.status, 201);
 
-    // Expense: HT 4 000 000 centimes -> total cost = 16 000 000 > budget (10 000 000) & > revenue HT (15 000 000)
-    const exp = await apiJson(
+    // Raise product unit_cost_minor dramatically AFTER the OUT movement: historical snapshot must NOT change!
+    db.prepare('UPDATE stock_products SET unit_cost_minor = 999999 WHERE id = ?').run(productId);
+
+    // Create 3 expenses: 1 approved (4M HT), 1 pending (3M HT), 1 rejected (2M HT)
+    const expApproved = await apiJson(
       'POST',
       '/api/finance/expenses',
       {
         category: 'Transport',
-        description: 'Livraison chantier hangar',
+        description: 'Livraison validée chantier hangar',
         projectId: convertedProjectId,
         amountHtMinor: 4000000,
         tvaRateBps: 1900,
@@ -317,9 +345,48 @@ describe('Business transformation: quote conversion, payment guards, profitabili
       },
       ownerToken
     );
-    assert.equal(exp.status, 201);
+    assert.equal(expApproved.status, 201);
 
-    // Work log: 12.5 hours
+    const expPending = await apiJson(
+      'POST',
+      '/api/finance/expenses',
+      {
+        category: 'Consommables',
+        description: 'Rubans masquage en attente',
+        projectId: convertedProjectId,
+        amountHtMinor: 3000000,
+        tvaRateBps: 1900,
+        expenseDate: '2026-12-20',
+      },
+      ownerToken
+    );
+    assert.equal(expPending.status, 201);
+
+    const expRejected = await apiJson(
+      'POST',
+      '/api/finance/expenses',
+      {
+        category: 'Divers',
+        description: 'Dépense refusée',
+        projectId: convertedProjectId,
+        amountHtMinor: 2000000,
+        tvaRateBps: 1900,
+        expenseDate: '2026-12-20',
+      },
+      ownerToken
+    );
+    assert.equal(expRejected.status, 201);
+
+    // Approve first and reject third via the real approvals workflow (syncs expenses.status).
+    const aprApproved = db.prepare("SELECT id FROM approvals WHERE linked_type = 'EXPENSE' AND linked_id = ?").get(expApproved.data.id as string) as { id: string };
+    const aprRejected = db.prepare("SELECT id FROM approvals WHERE linked_type = 'EXPENSE' AND linked_id = ?").get(expRejected.data.id as string) as { id: string };
+
+    const decApprove = await apiJson('POST', `/api/approvals/${aprApproved.id}/decide`, { decision: 'APPROVED' }, ownerToken);
+    assert.equal(decApprove.status, 200);
+    const decReject = await apiJson('POST', `/api/approvals/${aprRejected.id}/decide`, { decision: 'REJECTED', reason: 'Non justifiée' }, ownerToken);
+    assert.equal(decReject.status, 200);
+
+    // Work log: 12.5 hours (tracked as hours, NOT monetized into cost).
     const wl = await apiJson(
       'POST',
       `/api/projects/${convertedProjectId}/work-logs`,
@@ -333,26 +400,57 @@ describe('Business transformation: quote conversion, payment guards, profitabili
     assert.equal(prof.data.hasConfirmedRevenue, true);
     assert.equal(prof.data.invoicedHtMinor, 15000000);
     assert.equal(prof.data.collectedTtcMinor, 5000000);
+    // Snapshot preserved at 120 000 * 100 = 12 000 000 despite current product unit_cost_minor = 999 999!
     assert.equal(prof.data.materialsCostMinor, 12000000);
-    assert.equal(prof.data.expensesHtMinor, 4000000);
+    assert.equal(prof.data.materialsSnapshotCount, 1);
+    assert.equal(prof.data.materialsEstimatedFallbackCount, 0);
+    // Only APPROVED (4M HT) counts toward confirmed cost; PENDING (3M) and REJECTED (2M) are separated.
+    assert.equal(prof.data.confirmedExpensesHtMinor, 4000000);
+    assert.equal(prof.data.confirmedExpensesCount, 1);
+    assert.equal(prof.data.pendingExpensesHtMinor, 3000000);
+    assert.equal(prof.data.pendingExpensesCount, 1);
+    assert.equal(prof.data.rejectedExpensesHtMinor, 2000000);
+    assert.equal(prof.data.rejectedExpensesCount, 1);
     assert.equal(prof.data.effectiveCostMinor, 16000000);
     assert.equal(prof.data.marginMinor, -1000000);
     assert.equal(prof.data.laborHours, 12.5);
+    assert.equal(prof.data.laborCostIncluded, false);
+    assert.equal(prof.data.marginBasis, 'EXCLUDING_LABOR');
     assert.equal(prof.data.isOverBudget, true);
     assert.equal(prof.data.isLossMaking, true);
+
+    // Verify legacy pre-migration NULL snapshot movement increments fallback count accurately.
+    db.prepare(
+      `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, created_by, created_at)
+       VALUES ('mv-legacy', ?, 'OUT', 2, ?, 'Sortie historique', NULL, 'Direction', '2026-12-01T00:00:00.000Z')`
+    ).run(productId, convertedProjectId);
+    const profWithLegacy = await apiJson('GET', `/api/projects/${convertedProjectId}/profitability`, undefined, ownerToken);
+    assert.equal(profWithLegacy.status, 200);
+    assert.equal(profWithLegacy.data.materialsSnapshotCount, 1);
+    assert.equal(profWithLegacy.data.materialsEstimatedFallbackCount, 1);
+    assert.equal(profWithLegacy.data.materialsCostMinor, 12000000 + 2 * 999999);
   });
 
-  it('filters dashboard KPIs by ISO date range and rejects malformed dates', async () => {
-    const bad = await apiJson('GET', '/api/dashboard?from=not-a-date', undefined, ownerToken);
-    assert.equal(bad.status, 400);
+  it('filters dashboard KPIs by ISO date range and rejects impossible calendar dates and inverted ranges', async () => {
+    for (const badQs of [
+      'from=not-a-date',
+      'from=2026-02-30',
+      'to=2026-13-01',
+      'from=2025-02-29',
+      'from=2026-04-31',
+      'from=2026-12-25&to=2026-12-20',
+    ]) {
+      const bad = await apiJson('GET', `/api/dashboard?${badQs}`, undefined, ownerToken);
+      assert.equal(bad.status, 400, `Expected 400 for query: ${badQs}`);
+    }
 
     const decLate = await apiJson('GET', '/api/dashboard?from=2026-12-18&to=2026-12-21', undefined, ownerToken);
     assert.equal(decLate.status, 200);
     const kpisLate = decLate.data.kpis as Record<string, number>;
     assert.equal(kpisLate.revenueMinor, 17850000); // only the 2026-12-18 invoice
     assert.equal(kpisLate.paymentsReceivedMinor, 5000000); // only the 2026-12-19 payment
-    assert.equal(kpisLate.expensesMinor, 4760000); // 4 000 000 HT + 19% TVA
-    assert.equal(kpisLate.netProfitMinor, 17850000 - 4760000);
+    assert.equal(kpisLate.expensesMinor, 4760000 + 3570000 + 2380000); // 3 expenses (4M+3M+2M HT + 19% TVA)
+    assert.equal(kpisLate.netProfitMinor, 17850000 - (4760000 + 3570000 + 2380000));
 
     const emptyPeriod = await apiJson('GET', '/api/dashboard?from=2025-01-01&to=2025-01-31', undefined, ownerToken);
     assert.equal(emptyPeriod.status, 200);

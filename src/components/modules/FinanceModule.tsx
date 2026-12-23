@@ -259,17 +259,27 @@ export function FinanceModule({
     setError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<{ target: 'INVOICE' | 'PROJECT'; number?: string; reference?: string }>(
-        `/api/finance/invoices/${inv.id}/convert`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ target }),
-        }
-      );
+      const res = await apiRequest<{
+        target: 'INVOICE' | 'PROJECT';
+        number?: string;
+        reference?: string;
+        surfaceM2?: number;
+        lineCount?: number;
+        confirmationItems?: string[];
+      }>(`/api/finance/invoices/${inv.id}/convert`, {
+        method: 'POST',
+        body: JSON.stringify({ target }),
+      });
       if (res.target === 'INVOICE') {
         setNotice(`Devis ${inv.number} converti en facture ${res.number}.`);
       } else {
-        setNotice(`Devis ${inv.number} converti en chantier ${res.reference}.`);
+        const itemsText =
+          res.confirmationItems && res.confirmationItems.length > 0
+            ? ` À confirmer : ${res.confirmationItems.join(', ')}.`
+            : '';
+        setNotice(
+          `Devis ${inv.number} converti en chantier brouillon ${res.reference} (${res.lineCount ?? 0} ligne(s), surface déduite : ${res.surfaceM2 ?? 0} m²).${itemsText}`
+        );
       }
       await load();
     } catch (err) {

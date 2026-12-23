@@ -59,14 +59,27 @@ interface ProjectProfitability {
   unpaidTtcMinor: number;
   materialsCostMinor: number;
   materialsMovementCount: number;
+  materialsSnapshotCount: number;
+  materialsEstimatedFallbackCount: number;
   expensesHtMinor: number;
   expensesTtcMinor: number;
+  confirmedExpensesHtMinor: number;
+  confirmedExpensesTtcMinor: number;
+  confirmedExpensesCount: number;
+  pendingExpensesHtMinor: number;
+  pendingExpensesTtcMinor: number;
+  pendingExpensesCount: number;
+  rejectedExpensesHtMinor: number;
+  rejectedExpensesTtcMinor: number;
+  rejectedExpensesCount: number;
   recordedProjectCostMinor: number;
   trackedCostMinor: number;
   effectiveCostMinor: number;
   effectiveRevenueHtMinor: number;
   hasConfirmedRevenue: boolean;
   laborHours: number;
+  laborCostIncluded: boolean;
+  marginBasis: 'EXCLUDING_LABOR';
   marginMinor: number;
   marginPercent: number;
   budgetVarianceMinor: number;
@@ -708,14 +721,14 @@ export function ProjectsModule({
                         </p>
                       </div>
                       <div>
-                        <p className="text-xs text-[var(--text-secondary)]">Coût effectif (HT)</p>
+                        <p className="text-xs text-[var(--text-secondary)]">Coût confirmé (HT)</p>
                         <CurrencyText minorUnits={profitability.effectiveCostMinor} className="mt-1 block text-lg font-semibold text-[var(--warning)]" />
                         <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">
-                          Stock : <CurrencyText minorUnits={profitability.materialsCostMinor} /> · Dép. : <CurrencyText minorUnits={profitability.expensesHtMinor} />
+                          Stock : <CurrencyText minorUnits={profitability.materialsCostMinor} /> · Dép. validées : <CurrencyText minorUnits={profitability.confirmedExpensesHtMinor} />
                         </p>
                       </div>
                       <div>
-                        <p className="text-xs text-[var(--text-secondary)]">Marge brute estimée</p>
+                        <p className="text-xs text-[var(--text-secondary)]">Marge brute (hors main-d’œuvre)</p>
                         <CurrencyText
                           minorUnits={profitability.marginMinor}
                           className={`mt-1 block text-lg font-semibold ${
@@ -723,7 +736,7 @@ export function ProjectsModule({
                           }`}
                         />
                         <p className="mt-0.5 text-[11px] text-[var(--text-muted)] font-mono-tabular">
-                          {profitability.marginPercent}% · {profitability.laborHours} h terrain
+                          {profitability.marginPercent}% · {profitability.laborHours} h non valorisées
                         </p>
                       </div>
                     </div>
@@ -745,27 +758,49 @@ export function ProjectsModule({
                   )}
 
                   {profitability && (
-                    <div className="grid gap-3 border-t border-[var(--border-subtle)] pt-4 text-xs sm:grid-cols-3 text-[var(--text-secondary)]">
-                      <div className="flex items-center justify-between sm:block">
-                        <span>Reste à encaisser (TTC)</span>
-                        <CurrencyText minorUnits={profitability.unpaidTtcMinor} className="sm:mt-0.5 sm:block font-semibold text-[var(--text-primary)]" />
+                    <>
+                      <div className="grid gap-3 border-t border-[var(--border-subtle)] pt-4 text-xs sm:grid-cols-3 lg:grid-cols-5 text-[var(--text-secondary)]">
+                        <div className="flex items-center justify-between sm:block">
+                          <span>Reste à encaisser (TTC)</span>
+                          <CurrencyText minorUnits={profitability.unpaidTtcMinor} className="sm:mt-0.5 sm:block font-semibold text-[var(--text-primary)]" />
+                        </div>
+                        <div className="flex items-center justify-between sm:block">
+                          <span>Écart vs budget</span>
+                          <CurrencyText
+                            minorUnits={profitability.budgetVarianceMinor}
+                            className={`sm:mt-0.5 sm:block font-semibold ${
+                              profitability.budgetVarianceMinor < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
+                            }`}
+                          />
+                        </div>
+                        <div className="flex items-center justify-between sm:block">
+                          <span>Dépenses en attente (HT)</span>
+                          <p className="sm:mt-0.5 font-semibold text-[var(--warning)]">
+                            <CurrencyText minorUnits={profitability.pendingExpensesHtMinor} /> ({profitability.pendingExpensesCount})
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between sm:block">
+                          <span>Dépenses rejetées (exclues)</span>
+                          <p className="sm:mt-0.5 font-semibold text-[var(--text-muted)]">
+                            <CurrencyText minorUnits={profitability.rejectedExpensesHtMinor} /> ({profitability.rejectedExpensesCount})
+                          </p>
+                        </div>
+                        <div className="flex items-center justify-between sm:block">
+                          <span>Sorties stock figées</span>
+                          <p className="sm:mt-0.5 font-mono-tabular font-semibold text-[var(--text-primary)]">
+                            {profitability.materialsSnapshotCount}/{profitability.materialsMovementCount} mvt(s)
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex items-center justify-between sm:block">
-                        <span>Écart vs budget</span>
-                        <CurrencyText
-                          minorUnits={profitability.budgetVarianceMinor}
-                          className={`sm:mt-0.5 sm:block font-semibold ${
-                            profitability.budgetVarianceMinor < 0 ? 'text-[var(--danger)]' : 'text-[var(--success)]'
-                          }`}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between sm:block">
-                        <span>Sorties de stock rattachées</span>
-                        <p className="sm:mt-0.5 font-mono-tabular font-semibold text-[var(--text-primary)]">
-                          {profitability.materialsMovementCount} mouvement(s)
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        La marge affichée exclut le coût salarial de la main-d’œuvre (heures terrain suivies sans taux horaire configuré). Seules les dépenses approuvées ou payées sont intégrées au coût confirmé.
+                      </p>
+                      {profitability.materialsEstimatedFallbackCount > 0 && (
+                        <p className="text-[11px] text-[var(--warning)]">
+                          {profitability.materialsEstimatedFallbackCount} sortie(s) de stock antérieure(s) sans prix figé sont estimées au coût unitaire actuel du produit.
                         </p>
-                      </div>
-                    </div>
+                      )}
+                    </>
                   )}
                 </Panel>
 

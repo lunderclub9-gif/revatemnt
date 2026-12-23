@@ -91,11 +91,20 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   const showFinance = canSeeCompanyFinancials(role);
   const todayIso = new Date().toISOString().slice(0, 10);
 
-  const isoDateRe = /^\d{4}-\d{2}-\d{2}$/;
+  const isValidCalendarDate = (value: string): boolean => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+    const [y, m, d] = value.split('-').map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+  };
   const rawFrom = typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : null;
   const rawTo = typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : null;
-  if ((rawFrom && !isoDateRe.test(rawFrom)) || (rawTo && !isoDateRe.test(rawTo))) {
-    res.status(400).json({ error: 'Format de date invalide (attendu AAAA-MM-JJ).' });
+  if ((rawFrom && !isValidCalendarDate(rawFrom)) || (rawTo && !isValidCalendarDate(rawTo))) {
+    res.status(400).json({ error: 'Date invalide (attendu date calendaire réelle AAAA-MM-JJ).' });
+    return;
+  }
+  if (rawFrom && rawTo && rawFrom > rawTo) {
+    res.status(400).json({ error: 'La date de début ne peut pas être postérieure à la date de fin.' });
     return;
   }
   const fromDate = rawFrom;
@@ -789,17 +798,56 @@ coreRouter.get('/projects/:id/profitability', requirePermission('projects', 'vie
   const invoicedRow = db
     .prepare("SELECT COALESCE(SUM(total_ht_minor), 0) AS ht, COALESCE(SUM(total_ttc_minor), 0) AS ttc, COALESCE(SUM(paid_minor), 0) AS paid FROM invoices WHERE project_id = ? AND type = 'INVOICE' AND status != 'CANCELLED'")
     .get(id) as { ht: number; ttc: number; paid: number };
-  const expensesRow = db
-    .prepare('SELECT COALESCE(SUM(amount_ht_minor), 0) AS ht, COALESCE(SUM(amount_ttc_minor), 0) AS ttc FROM expenses WHERE project_id = ?')
-    .get(id) as { ht: number; ttc: number };
+  const expensesBreakdownRows = db
+    .prepare(
+      `SELECT status,
+              COALESCE(SUM(amount_ht_minor), 0) AS ht,
+              COALESCE(SUM(amount_ttc_minor), 0) AS ttc,
+              COALESCE(COUNT(*), 0) AS cnt
+       FROM expenses
+       WHERE project_id = ?
+       GROUP BY status`
+    )
+    .all(id) as Array<{ status: string; ht: number; ttc: number; cnt: number }>;
+
+  let confirmedExpensesHtMinor = 0;
+  let confirmedExpensesTtcMinor = 0;
+  let confirmedExpensesCount = 0;
+  let pendingExpensesHtMinor = 0;
+  let pendingExpensesTtcMinor = 0;
+  let pendingExpensesCount = 0;
+  let rejectedExpensesHtMinor = 0;
+  let rejectedExpensesTtcMinor = 0;
+  let rejectedExpensesCount = 0;
+
+  for (const row of expensesBreakdownRows) {
+    const st = String(row.status);
+    if (st === 'APPROVED' || st === 'PAID') {
+      confirmedExpensesHtMinor += Number(row.ht);
+      confirmedExpensesTtcMinor += Number(row.ttc);
+      confirmedExpensesCount += Number(row.cnt);
+    } else if (st === 'REJECTED') {
+      rejectedExpensesHtMinor += Number(row.ht);
+      rejectedExpensesTtcMinor += Number(row.ttc);
+      rejectedExpensesCount += Number(row.cnt);
+    } else {
+      pendingExpensesHtMinor += Number(row.ht);
+      pendingExpensesTtcMinor += Number(row.ttc);
+      pendingExpensesCount += Number(row.cnt);
+    }
+  }
+
   const stockCostRow = db
     .prepare(
-      `SELECT COALESCE(SUM(ROUND(m.quantity * p.unit_cost_minor)), 0) AS cost_minor, COALESCE(COUNT(*), 0) AS movement_count
+      `SELECT COALESCE(SUM(ROUND(m.quantity * COALESCE(m.unit_cost_minor, p.unit_cost_minor))), 0) AS cost_minor,
+              COALESCE(COUNT(*), 0) AS movement_count,
+              COALESCE(SUM(CASE WHEN m.unit_cost_minor IS NOT NULL THEN 1 ELSE 0 END), 0) AS snapshot_count,
+              COALESCE(SUM(CASE WHEN m.unit_cost_minor IS NULL THEN 1 ELSE 0 END), 0) AS fallback_count
        FROM stock_movements m
        JOIN stock_products p ON p.id = m.product_id
        WHERE m.project_id = ? AND m.kind = 'OUT'`
     )
-    .get(id) as { cost_minor: number; movement_count: number };
+    .get(id) as { cost_minor: number; movement_count: number; snapshot_count: number; fallback_count: number };
   const workHoursRow = db
     .prepare('SELECT COALESCE(SUM(hours_worked), 0) AS hours FROM work_logs WHERE project_id = ?')
     .get(id) as { hours: number };
@@ -812,10 +860,9 @@ coreRouter.get('/projects/:id/profitability', requirePermission('projects', 'vie
   const invoicedHtMinor = Number(invoicedRow.ht);
   const invoicedTtcMinor = Number(invoicedRow.ttc);
   const collectedTtcMinor = Number(invoicedRow.paid);
-  const expensesHtMinor = Number(expensesRow.ht);
-  const expensesTtcMinor = Number(expensesRow.ttc);
   const materialsCostMinor = Math.trunc(Number(stockCostRow.cost_minor));
-  const trackedCostMinor = materialsCostMinor + expensesHtMinor;
+  // Only APPROVED/PAID expenses enter confirmed project cost; PENDING and REJECTED are strictly separated.
+  const trackedCostMinor = materialsCostMinor + confirmedExpensesHtMinor;
   const effectiveCostMinor = Math.max(trackedCostMinor, recordedProjectCostMinor);
   const effectiveRevenueHtMinor = invoicedHtMinor > 0 ? invoicedHtMinor : plannedRevenueHtMinor > 0 ? plannedRevenueHtMinor : quotedHtMinor;
   const marginMinor = effectiveRevenueHtMinor - effectiveCostMinor;
@@ -839,14 +886,27 @@ coreRouter.get('/projects/:id/profitability', requirePermission('projects', 'vie
     unpaidTtcMinor: Math.max(0, invoicedTtcMinor - collectedTtcMinor),
     materialsCostMinor,
     materialsMovementCount: Number(stockCostRow.movement_count),
-    expensesHtMinor,
-    expensesTtcMinor,
+    materialsSnapshotCount: Number(stockCostRow.snapshot_count),
+    materialsEstimatedFallbackCount: Number(stockCostRow.fallback_count),
+    expensesHtMinor: confirmedExpensesHtMinor,
+    expensesTtcMinor: confirmedExpensesTtcMinor,
+    confirmedExpensesHtMinor,
+    confirmedExpensesTtcMinor,
+    confirmedExpensesCount,
+    pendingExpensesHtMinor,
+    pendingExpensesTtcMinor,
+    pendingExpensesCount,
+    rejectedExpensesHtMinor,
+    rejectedExpensesTtcMinor,
+    rejectedExpensesCount,
     recordedProjectCostMinor,
     trackedCostMinor,
     effectiveCostMinor,
     effectiveRevenueHtMinor,
     hasConfirmedRevenue,
     laborHours: Math.round(Number(workHoursRow.hours) * 100) / 100,
+    laborCostIncluded: false,
+    marginBasis: 'EXCLUDING_LABOR',
     marginMinor,
     marginPercent,
     budgetVarianceMinor,

@@ -725,6 +725,7 @@ function runMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'documents', 'description', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'documents', 'tags', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'documents', 'updated_at', 'TEXT');
+  ensureColumn(db, 'stock_movements', 'unit_cost_minor', 'INTEGER');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS contracts (
