@@ -191,8 +191,8 @@ jobs:
             Cette version regroupe les téléchargements Windows et Android.
 
             ### Fichiers
-            - **Windows** — installateur `Revetement-Setup-${{ github.ref_name }}.exe` (Windows 11 x64).
-            - **Android** — application compagnon `Revetement-Android-${{ github.ref_name }}.apk`.
+            - **Windows** — installateur `Revetement-Setup-<version>.exe` (Windows 11 x64).
+            - **Android** — application compagnon `Revetement-Android-<version>.apk`.
             - **SHA-256** — `SHA256SUMS.txt` pour vérifier l’intégrité des fichiers.
 
             ### Installation
