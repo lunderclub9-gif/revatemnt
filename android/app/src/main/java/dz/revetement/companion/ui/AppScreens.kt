@@ -1511,58 +1511,6 @@ private fun ModulesTab(
         }
     }
 
-    if (updateInfo != null) {
-        AlertDialog(
-            onDismissRequest = { if (!updateDownloading) updateInfo = null },
-            containerColor = RvtNav,
-            title = { Text("Mise à jour disponible", color = RvtTextPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("La version ${updateInfo!!.version} est prête à être téléchargée.", color = RvtTextSecondary)
-                    if (updateInfo!!.releaseNotes.isNotBlank()) Text(updateInfo!!.releaseNotes, color = RvtTextSecondary, fontSize = 12.sp)
-                    if (updateDownloading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = RvtAccentText)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !updateDownloading, onClick = {
-                    val selected = updateInfo ?: return@TextButton
-                    updateScope.launch {
-                        updateDownloading = true
-                        updateStatus = "Téléchargement de la mise à jour…"
-                        runCatching {
-                            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                            val id = AndroidUpdateManager.downloadAndInstall(context, selected)
-                            var completed = false
-                            repeat(400) {
-                                val query = DownloadManager.Query().setFilterById(id)
-                                manager.query(query).use { cursor ->
-                                    if (cursor.moveToFirst()) {
-                                        val statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                                        val status = cursor.getInt(statusIndex)
-                                        if (status == DownloadManager.STATUS_SUCCESSFUL) completed = true
-                                        if (status == DownloadManager.STATUS_FAILED) error("Échec du téléchargement (code ${cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))}).")
-                                    }
-                                }
-                                if (!completed) delay(1500)
-                            }
-                            if (!completed) error("Le téléchargement prend trop de temps. Vous pouvez réessayer.")
-                            val apk = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "Revetement-Android-${selected.version}.apk")
-                            if (!apk.isFile || apk.length() < 1024 * 1024) error("Le fichier téléchargé est incomplet.")
-                            AndroidUpdateManager.openDownloadedApk(context, apk)
-                        }.onSuccess {
-                            updateStatus = "Téléchargement terminé. Confirmez l’installation Android."
-                            updateInfo = null
-                        }.onFailure { error ->
-                            updateStatus = error.message ?: "Impossible de préparer l’installation."
-                        }
-                        updateDownloading = false
-                    }
-                }) { Text(if (updateDownloading) "Téléchargement…" else "Télécharger et installer") }
-            },
-            dismissButton = { TextButton(enabled = !updateDownloading, onClick = { updateInfo = null }) { Text("Plus tard") } }
-        )
-    }
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -3499,6 +3447,59 @@ private fun ProfileTab(
     var updateStatus by remember { mutableStateOf("") }
     var updateChecking by remember { mutableStateOf(false) }
     var updateDownloading by remember { mutableStateOf(false) }
+
+    if (updateInfo != null) {
+        AlertDialog(
+            onDismissRequest = { if (!updateDownloading) updateInfo = null },
+            containerColor = RvtNav,
+            title = { Text("Mise à jour disponible", color = RvtTextPrimary, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("La version ${updateInfo!!.version} est prête à être téléchargée.", color = RvtTextSecondary)
+                    if (updateInfo!!.releaseNotes.isNotBlank()) Text(updateInfo!!.releaseNotes, color = RvtTextSecondary, fontSize = 12.sp)
+                    if (updateDownloading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = RvtAccentText)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = !updateDownloading, onClick = {
+                    val selected = updateInfo ?: return@TextButton
+                    updateScope.launch {
+                        updateDownloading = true
+                        updateStatus = "Téléchargement de la mise à jour…"
+                        runCatching {
+                            val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                            val id = AndroidUpdateManager.downloadAndInstall(context, selected)
+                            var completed = false
+                            repeat(400) {
+                                val query = DownloadManager.Query().setFilterById(id)
+                                manager.query(query).use { cursor ->
+                                    if (cursor.moveToFirst()) {
+                                        val statusIndex = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                                        val status = cursor.getInt(statusIndex)
+                                        if (status == DownloadManager.STATUS_SUCCESSFUL) completed = true
+                                        if (status == DownloadManager.STATUS_FAILED) error("Échec du téléchargement (code ${cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))}).")
+                                    }
+                                }
+                                if (!completed) delay(1500)
+                            }
+                            if (!completed) error("Le téléchargement prend trop de temps. Vous pouvez réessayer.")
+                            val apk = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS), "Revetement-Android-${selected.version}.apk")
+                            if (!apk.isFile || apk.length() < 1024 * 1024) error("Le fichier téléchargé est incomplet.")
+                            AndroidUpdateManager.openDownloadedApk(context, apk)
+                        }.onSuccess {
+                            updateStatus = "Téléchargement terminé. Confirmez l’installation Android."
+                            updateInfo = null
+                        }.onFailure { error ->
+                            updateStatus = error.message ?: "Impossible de préparer l’installation."
+                        }
+                        updateDownloading = false
+                    }
+                }) { Text(if (updateDownloading) "Téléchargement…" else "Télécharger et installer") }
+            },
+            dismissButton = { TextButton(enabled = !updateDownloading, onClick = { updateInfo = null }) { Text("Plus tard") } }
+        )
+    }
+
 
     LazyColumn(
         modifier = Modifier
