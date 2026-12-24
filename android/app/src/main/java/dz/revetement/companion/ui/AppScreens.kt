@@ -42,6 +42,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import dz.revetement.companion.R
 import dz.revetement.companion.data.*
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +50,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -1622,12 +1624,19 @@ private fun ProjectDetailScreen(
     var workLogError by remember { mutableStateOf("") }
     var uploadingPhoto by remember { mutableStateOf(false) }
 
-    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-        if (bitmap == null) return@rememberLauncherForActivityResult
+    var cameraPhotoFile by remember { mutableStateOf<File?>(null) }
+    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+        val photoFile = cameraPhotoFile
+        cameraPhotoFile = null
+        if (!captured || photoFile == null) {
+            photoFile?.delete()
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             uploadingPhoto = true
             try {
-                val prepared = withContext(Dispatchers.IO) { formatPhotoPayload(bitmap) }
+                val photoUri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", photoFile)
+                val prepared = withContext(Dispatchers.IO) { formatPhotoPayload(context, photoUri) }
                 if (prepared == null) {
                     onMessage("Photo invalide ou supérieure à 8 Mo.")
                     return@launch
@@ -1641,10 +1650,11 @@ private fun ProjectDetailScreen(
                     projectId = detail.summary.id,
                     projectLabel = "${detail.summary.reference} — ${detail.summary.name}"
                 )
-                onMessage("Photo prise et ajoutée au dossier chantier.")
+                onMessage("Photo haute résolution ajoutée au dossier chantier.")
             } catch (err: Exception) {
                 onError(err)
             } finally {
+                photoFile.delete()
                 uploadingPhoto = false
             }
         }
@@ -1725,7 +1735,19 @@ private fun ProjectDetailScreen(
                         trackColor = RvtPanelElevated
                     )
                     Button(
-                        onClick = { cameraCapture.launch(null) },
+                        onClick = {
+                            try {
+                                val cameraDirectory = File(context.cacheDir, "camera").apply { mkdirs() }
+                                val photoFile = File.createTempFile("revetement_site_", ".jpg", cameraDirectory)
+                                cameraPhotoFile = photoFile
+                                val photoUri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", photoFile)
+                                cameraCapture.launch(photoUri)
+                            } catch (err: Exception) {
+                                cameraPhotoFile?.delete()
+                                cameraPhotoFile = null
+                                onError(err)
+                            }
+                        },
                         enabled = !uploadingPhoto,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary),
