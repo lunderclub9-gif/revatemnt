@@ -972,6 +972,7 @@ private fun MainShell(
     onSessionExpired: () -> Unit,
     onLogout: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var projects by remember { mutableStateOf<List<ProjectSummaryDto>>(emptyList()) }
