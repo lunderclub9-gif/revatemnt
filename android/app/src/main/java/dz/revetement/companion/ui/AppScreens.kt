@@ -1447,7 +1447,8 @@ private fun ProjectsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("PORTFOLIO TERRAIN", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Text("Chantiers", color = RvtTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
                         "${filteredProjects.size} chantier(s) affiché(s) sur ${projects.size}",
@@ -1855,7 +1856,8 @@ private fun TasksTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("EXÉCUTION & SUIVI", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Text("Tâches terrain", color = RvtTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text("${filtered.size} tâche(s) affichée(s) sur ${tasks.size}", color = RvtTextSecondary, fontSize = 12.sp)
                 }
@@ -2020,7 +2022,8 @@ private fun AlertsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("SURVEILLANCE SYSTÈME", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Text("Centre des alertes", color = RvtTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text("$unreadCount notification(s) non lue(s)", color = RvtTextSecondary, fontSize = 12.sp)
                 }
@@ -2310,7 +2313,10 @@ private fun ProfileTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Profil & Synchronisation", color = RvtTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("COMPTE & APPAREIL", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("Profil & Synchronisation", color = RvtTextPrimary, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            }
         }
         item {
             Card(
