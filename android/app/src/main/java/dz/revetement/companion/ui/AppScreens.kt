@@ -3448,6 +3448,17 @@ private fun ProfileTab(
     var updateChecking by remember { mutableStateOf(false) }
     var updateDownloading by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        updateChecking = true
+        runCatching { AndroidUpdateManager.check(appVersion) }
+            .onSuccess { found ->
+                updateInfo = found
+                updateStatus = if (found == null) "Votre application est à jour." else "Version ${found.version} disponible."
+            }
+            .onFailure { error -> updateStatus = error.message ?: "Vérification impossible." }
+        updateChecking = false
+    }
+
     if (updateInfo != null) {
         AlertDialog(
             onDismissRequest = { if (!updateDownloading) updateInfo = null },
