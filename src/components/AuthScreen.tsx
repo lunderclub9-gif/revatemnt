@@ -134,7 +134,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
             </div>
           </div>
           <div className="max-w-xl space-y-6">
-            <p className="text-[10px] font-bold uppercase tracking-[0.28em] text-[#e69abd]">NOIR IMPÉRIAL · ESPACE DE PILOTAGE</p>
+            <p className="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.28em] text-[#e69abd]">NOIR IMPÉRIAL · ESPACE DE PILOTAGE</p>
             <h1 className="font-display text-4xl xl:text-5xl font-bold leading-[1.12] tracking-[-0.035em] text-[#F9F1F5]">
               Pilotage centralisé de vos chantiers et opérations.
             </h1>
@@ -154,7 +154,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
 
       {/* Form panel */}
       <div className="relative z-10 lg:col-span-6 flex items-center justify-center p-6 sm:p-12 xl:p-16">
-        <div className="w-full max-w-md space-y-8 rounded-[30px] border border-white/[0.09] bg-gradient-to-br from-[#211521]/90 via-[#130f18]/95 to-[#0d0b11]/95 p-7 sm:p-9 shadow-[0_30px_100px_-45px_rgba(0,0,0,.95),0_0_55px_-35px_rgba(148,27,75,.55)] backdrop-blur-2xl">
+        <div className="w-full max-w-md space-y-8 rounded-[32px] border border-[#d98bad]/15 bg-[linear-gradient(145deg,rgba(39,24,39,.94),rgba(18,14,22,.97)_52%,rgba(11,10,15,.98))] p-7 sm:p-10 shadow-[0_34px_110px_-48px_rgba(0,0,0,.98),0_0_70px_-38px_rgba(148,27,75,.62),inset_0_1px_0_rgba(255,255,255,.055)] backdrop-blur-2xl">
           <div className="space-y-2">
             <div className="lg:hidden mb-6 flex items-center gap-3">
               <img src="/icon.svg" alt="" className="h-9 w-9 rounded-xl" />
