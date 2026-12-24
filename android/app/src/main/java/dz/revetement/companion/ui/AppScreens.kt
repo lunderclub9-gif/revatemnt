@@ -1201,24 +1201,25 @@ private fun ModulesTab(
     onNavigate: (MainTab) -> Unit,
     onOpenProfile: () -> Unit
 ) {
+    // Keep this directory aligned with the 12 ERP modules exposed by the Web companion.
     val groups = listOf(
         "OPÉRATIONS & TERRAIN" to listOf(
-            Triple("Projets & Chantiers", "Projets, phases et suivi terrain", MainTab.PROJECTS),
-            Triple("Contrats & Accords", "Contrats, échéances et renouvellements", null),
-            Triple("Clients & Fournisseurs", "Répertoire et suivi CRM", null),
-            Triple("Approbations", "Demandes et validations", null),
-            Triple("Notes terrain", "Observations et comptes rendus", null)
+            Triple("Projets & Chantiers", "Phases, activités, qualité et documents", MainTab.PROJECTS),
+            Triple("Contrats & Accords", "Échéances et renouvellements", null),
+            Triple("Clients & Fournisseurs", "Répertoire CRM et pièces jointes", null),
+            Triple("Approbations", "Demandes et validations en attente", null),
+            Triple("Notes terrain", "Notes et observations hors ligne", null)
         ),
         "GESTION & RESSOURCES" to listOf(
             Triple("Finance & Facturation", "Devis, factures et paiements", null),
             Triple("Stock & Achats", "Produits, seuils et commandes", null),
-            Triple("Ressources humaines", "Employés, contrats et congés", null),
-            Triple("Parc & Matériel", "Véhicules, équipements et maintenance", null),
-            Triple("Documents & Archive", "Fichiers, versions et échéances", null)
+            Triple("RH & Congés", "Employés, contrats et absences", null),
+            Triple("Parc & Matériel", "Véhicules, contrôles et maintenance", null),
+            Triple("Documents & Archive", "Versions, aperçu et expirations", null)
         ),
         "PILOTAGE & SYSTÈME" to listOf(
-            Triple("Rapports & Exports", "Indicateurs et exports", null),
-            Triple("Administration", "Entreprise, utilisateurs et paramètres", null)
+            Triple("Rapports & Exports", "Excel, CSV et PDF", null),
+            Triple("Administration", "Entreprise, utilisateurs et sauvegardes", null)
         )
     )
 
@@ -1231,7 +1232,7 @@ private fun ModulesTab(
             Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text("ESPACE DE GESTION", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                 Text("Tous les modules", color = RvtTextPrimary, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                Text("12 modules organisés comme dans l’ERP Web.", color = RvtTextSecondary, fontSize = 12.sp)
+                Text("Les 12 modules de l’ERP Web, regroupés par activité.", color = RvtTextSecondary, fontSize = 12.sp)
             }
         }
         groups.forEach { (groupTitle, modules) ->
