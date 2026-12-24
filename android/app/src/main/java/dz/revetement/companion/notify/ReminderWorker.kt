@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -28,6 +29,28 @@ class ReminderWorker(
             if (outbox.pendingCount > 0) {
                 outbox.flushDetailed { item ->
                     api.postWithIdempotencyResult(item.path, item.payloadJson, item.idempotencyKey)
+                }
+            }
+            val photoQueue = PhotoUploadQueue.shared(applicationContext)
+            if (photoQueue.pendingCount > 0) {
+                photoQueue.flush { item, bytes ->
+                    runCatching {
+                        api.uploadPhotoDocument(
+                            title = item.title,
+                            fileName = item.fileName,
+                            mimeType = item.mimeType,
+                            contentBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP),
+                            projectId = item.projectId,
+                            projectLabel = item.projectLabel,
+                            clientDocumentId = item.clientDocumentId
+                        )
+                        dz.revetement.companion.data.SendAttemptResult(ok = true)
+                    }.getOrElse { error ->
+                        dz.revetement.companion.data.SendAttemptResult(
+                            ok = false,
+                            error = error.message ?: "Téléversement photo différé."
+                        )
+                    }
                 }
             }
             val unread = api.fetchUnreadNotificationsCount()
