@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Trash2, Pencil, Paperclip, CheckCircle2, XCircle, CalendarClock, Search, Users, UserCheck, CalendarAlert } from 'lucide-react';
+import { Plus, Trash2, Pencil, Paperclip, CheckCircle2, XCircle, CalendarClock, Search, Users, UserCheck } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { hasPermission } from '../../domain/rbac';
 import type { Employee, LeaveRequest, RoleKey } from '../../types/domain';
@@ -200,7 +200,7 @@ export function HrModule({ role }: { role: RoleKey }) {
         <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">Effectif total</span><Users className="h-4 w-4 text-[var(--accent)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{employees.length}</p><p className="text-xs text-[var(--text-muted)]">Collaborateurs enregistrés</p></Panel>
         <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">En activité</span><UserCheck className="h-4 w-4 text-[var(--success)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{activeCount}</p><p className="text-xs text-[var(--text-muted)]">Statut actif</p></Panel>
         <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">En congé</span><CalendarClock className="h-4 w-4 text-[var(--warning)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{leaveCount}</p><p className="text-xs text-[var(--text-muted)]">Collaborateurs absents</p></Panel>
-        <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">Contrats à surveiller</span><CalendarAlert className="h-4 w-4 text-[var(--warning)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{contractAlertCount}</p><p className="text-xs text-[var(--text-muted)]">Échéance dans les 45 jours</p></Panel>
+        <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">Contrats à surveiller</span><CalendarClock className="h-4 w-4 text-[var(--warning)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{contractAlertCount}</p><p className="text-xs text-[var(--text-muted)]">Échéance dans les 45 jours</p></Panel>
       </div>
 
       <Panel className="p-4">
