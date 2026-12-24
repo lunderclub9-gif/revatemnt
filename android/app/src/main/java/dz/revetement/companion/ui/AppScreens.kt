@@ -1423,10 +1423,10 @@ private fun KpiCard(
         modifier = modifier.clickable { onClick() },
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
-        border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
+        border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.98f))
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 15.dp, vertical = 16.dp),
+            modifier = Modifier.padding(horizontal = 17.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             Box(
@@ -1662,9 +1662,9 @@ private fun ProjectDetailScreen(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
-                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
+                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.96f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${detail.summary.customerName} · ${detail.summary.siteAddress}", color = RvtTextSecondary, fontSize = 12.sp)
@@ -1816,9 +1816,9 @@ private fun ProjectDetailScreen(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
+                    shape = RoundedCornerShape(21.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.94f))
                 ) {
                     Text(
                         "Aucune entrée de journal pour ce chantier.",
