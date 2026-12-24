@@ -1895,7 +1895,7 @@ operationsRouter.post('/notifications/deliveries', requirePermission('notificati
 
 operationsRouter.get('/notifications/runs', requirePermission('notifications', 'view'), (_req, res) => {
   const rows = getDb()
-    .prepare('SELECT * FROM monitor_runs ORDER BY finished_at DESC LIMIT 25')
+    .prepare('SELECT * FROM monitor_runs ORDER BY finished_at DESC, rowid DESC LIMIT 25')
     .all() as Array<Record<string, unknown>>;
   res.json(
     rows.map((r) => ({
