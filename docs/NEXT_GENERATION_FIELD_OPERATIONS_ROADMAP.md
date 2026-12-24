@@ -21,6 +21,9 @@ Implemented in this branch:
 - Android project detail now launches the system camera with a scoped FileProvider URI and stores a full-resolution capture in app cache.
 - Camera/gallery image payloads are resized and JPEG-compressed before upload, with a client-side 7 MiB payload ceiling.
 - Existing authenticated project-document upload API is reused; temporary camera files are deleted after the upload attempt.
+- Offline photo queue now stores compressed JPEG binaries as separate app-private files and keeps metadata only in an atomic JSON index (maximum 20 queued photos / 100 MiB total).
+- Android camera/gallery uploads receive a stable client document ID; the server returns the existing document on a retry by the same uploader instead of creating a duplicate.
+- The existing network-constrained WorkManager worker retries queued photo uploads when connectivity returns.
 - HR dashboard now includes workforce summary cards, employee search, status/department filters, and a no-results state.
 - Employee create/edit supports assigning an existing project/site through the existing API field; no schema migration is required.
 
@@ -31,7 +34,7 @@ Not yet implemented:
 - Expanded employee onboarding fields and crew scheduling.
 
 Validation caveats:
-- CI must pass on the latest PR head before merge.
+- CI must pass on the latest PR head before merge (the latest run is currently in progress).
 - Camera capture, device-specific camera behavior, upload, and offline retry still require real-device QA.
 - This PR is not a release and does not claim the remaining workstreams are complete.
 
