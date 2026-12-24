@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
@@ -148,17 +149,32 @@ private fun formatPhotoPayload(bitmap: Bitmap): Triple<String, String, String>? 
 }
 
 private fun formatPhotoPayload(context: Context, uri: Uri): Triple<String, String, String>? {
-    val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-    val ext = when {
-        mime.contains("png", ignoreCase = true) -> ".png"
-        mime.contains("webp", ignoreCase = true) -> ".webp"
-        else -> ".jpg"
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 2560) sampleSize *= 2
+    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+    } ?: return null
+    return try {
+        var encoded: ByteArray? = null
+        for (quality in listOf(86, 80, 74, 68, 62)) {
+            val output = ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) return null
+            val candidate = output.toByteArray()
+            if (candidate.isNotEmpty() && candidate.size <= 7 * 1024 * 1024) {
+                encoded = candidate
+                break
+            }
+        }
+        val bytes = encoded ?: return null
+        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val fileName = "photo_chantier_${System.currentTimeMillis()}_optimized.jpg"
+        Triple(fileName, "image/jpeg", base64)
+    } finally {
+        bitmap.recycle()
     }
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
-    if (bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) return null
-    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-    val fileName = "photo_chantier_${System.currentTimeMillis()}$ext"
-    return Triple(fileName, mime, base64)
 }
 
 @Composable
