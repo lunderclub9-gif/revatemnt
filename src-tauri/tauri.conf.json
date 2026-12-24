@@ -1,25 +1,21 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "REVÊTEMENT ERP",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "identifier": "dz.revetement.erp",
-  "build": {
-    "frontendDist": "./launcher"
-  },
+  "build": { "frontendDist": "./launcher" },
   "app": {
     "withGlobalTauri": false,
-    "windows": [
-      {
-        "title": "REVÊTEMENT — ERP Bureau",
-        "userAgent": "REVETEMENT-ERP/1.2.5",
-        "width": 1360,
-        "height": 840,
-        "minWidth": 1024,
-        "minHeight": 640,
-        "resizable": true,
-        "center": true
-      }
-    ],
+    "windows": [{
+      "title": "REVÊTEMENT — ERP Bureau",
+      "userAgent": "REVETEMENT-ERP/1.2.6",
+      "width": 1360,
+      "height": 840,
+      "minWidth": 1024,
+      "minHeight": 640,
+      "resizable": true,
+      "center": true
+    }],
     "security": {
       "csp": "default-src 'self' https://revetement-dz.shares.zrok.io data: blob:; script-src 'self' https://revetement-dz.shares.zrok.io; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://revetement-dz.shares.zrok.io; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' https://revetement-dz.shares.zrok.io data: blob:; connect-src 'self' https://revetement-dz.shares.zrok.io https: http://127.0.0.1:* http://localhost:*; base-uri 'self'; form-action 'self' https://revetement-dz.shares.zrok.io; object-src 'none'"
     }
@@ -31,14 +27,8 @@
     "shortDescription": "ERP REVÊTEMENT — Traitement de surfaces et revêtements industriels",
     "longDescription": "Client bureau léger Windows 11 connecté au serveur central REVÊTEMENT ERP.",
     "windows": {
-      "webviewInstallMode": {
-        "type": "embedBootstrapper"
-      },
-      "nsis": {
-        "installMode": "currentUser",
-        "languages": ["French"],
-        "displayLanguageSelector": false
-      }
+      "webviewInstallMode": { "type": "embedBootstrapper" },
+      "nsis": { "installMode": "currentUser", "languages": ["French"], "displayLanguageSelector": false }
     }
   }
 }
