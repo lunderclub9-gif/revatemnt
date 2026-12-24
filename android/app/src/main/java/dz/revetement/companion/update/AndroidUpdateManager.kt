@@ -43,7 +43,7 @@ object AndroidUpdateManager {
             val body = response.body?.string() ?: error("Réponse de mise à jour vide.")
             val json = JSONObject(body)
             val latest = json.optString("tag_name").removePrefix("v")
-            if (!isNewer(latest, currentVersion)) return@withContext null
+            if (!isNewerVersion(latest, currentVersion)) return@withContext null
             val assets = json.optJSONArray("assets") ?: error("Aucun fichier de mise à jour publié.")
             var apkUrl: String? = null
             for (index in 0 until assets.length()) {
@@ -116,7 +116,7 @@ object AndroidUpdateManager {
         }.toSet()
     }
 
-    private fun isNewer(candidate: String, current: String): Boolean {
+    internal fun isNewerVersion(candidate: String, current: String): Boolean {
         fun parts(value: String) = value.substringBefore("-").split(".").map { it.toIntOrNull() ?: 0 }
         val a = parts(candidate)
         val b = parts(current)
