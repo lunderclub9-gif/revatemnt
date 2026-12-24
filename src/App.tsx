@@ -545,7 +545,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col relative isolate">
       {/* Global ERP Command Header — Clean, single-row, desktop-focused */}
-      <header className="sticky top-0 z-30 flex h-16 items-center justify-between gap-4 border-b border-[var(--border-subtle)] bg-[var(--bg-nav-glass)]/90 backdrop-blur-2xl shadow-[0_10px_40px_-28px_rgba(218,75,142,.35)] px-4 lg:px-6 no-print">
+      <header className="sticky top-0 z-30 flex h-[76px] items-center justify-between gap-4 border-b border-white/[0.07] bg-[#0b090e]/85 backdrop-blur-2xl shadow-[0_18px_55px_-35px_rgba(148,27,75,.75)] px-4 lg:px-7 no-print">
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
@@ -561,7 +561,7 @@ export default function App() {
             className="flex items-center gap-2.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg shrink-0" />
-            <span className="font-display text-base font-bold tracking-[0.16em] text-[var(--text-primary)]">
+            <span className="font-display text-base font-extrabold tracking-[0.19em] bg-gradient-to-r from-white via-[#f3dce7] to-[#d875a1] bg-clip-text text-transparent">
               {t.brand}
             </span>
           </button>
@@ -570,7 +570,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
-          className="hidden md:flex w-full max-w-md items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3.5 py-2 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-hover)]/50 transition-colors cursor-pointer"
+          className="hidden md:flex w-full max-w-lg items-center justify-between gap-2.5 rounded-2xl border border-white/[0.08] bg-white/[0.035] px-4 py-3 text-xs text-[var(--text-secondary)] shadow-[inset_0_1px_0_rgba(255,255,255,.035)] hover:border-[#a52b5e]/60 hover:bg-white/[0.055] transition-all cursor-pointer"
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <Search className="h-4 w-4 shrink-0" />
@@ -740,18 +740,18 @@ export default function App() {
       </header>
 
       {/* Main Workspace Frame */}
-      <div className="flex flex-1 min-h-0">
+      <div className="flex flex-1 min-h-0 bg-[radial-gradient(ellipse_at_48%_0%,rgba(126,25,68,.10),transparent_48%)]">
         {/* Left Grouped Workspace Navigation */}
         <aside
           className={`${
             sidebarOpen ? 'fixed inset-y-16 left-0 z-40 flex shadow-2xl' : 'hidden lg:flex'
           } ${
             sidebarCollapsed ? 'lg:w-[72px]' : 'w-64'
-          } shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-nav)]/90 shadow-[12px_0_40px_-32px_rgba(210,65,130,.4)] overflow-y-auto px-3 py-4 transition-[width] duration-200 no-print`}
+          } shrink-0 flex-col border-r border-white/[0.065] bg-gradient-to-b from-[#120d15]/95 via-[#0e0b11]/95 to-[#09080c]/95 shadow-[18px_0_60px_-42px_rgba(148,27,75,.65)] overflow-y-auto px-3.5 py-5 transition-[width] duration-300 no-print`}
         >
           {!sidebarCollapsed && (
-            <div className="mb-4 px-3 pb-3 border-b border-[var(--border-subtle)]">
-              <p className="text-[10px] font-medium tracking-[0.14em] text-[var(--text-muted)]">
+            <div className="mb-5 rounded-2xl border border-white/[0.07] bg-gradient-to-br from-[#341326]/70 via-[#1a111b]/70 to-[#100d14]/70 px-4 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,.045),0_14px_30px_-24px_rgba(148,27,75,.7)]">
+              <p className="mb-2 text-[9px] font-bold tracking-[0.22em] text-[#d98bad]">NOIR IMPÉRIAL</p>\n              <p className="text-[10px] font-medium leading-relaxed tracking-[0.13em] text-[var(--text-muted)]">
                 PEINTURE · DÉCORATION · PROTECTION
               </p>
             </div>
@@ -766,9 +766,9 @@ export default function App() {
               );
               if (visibleItems.length === 0) return null;
               return (
-                <div key={group.label} className="space-y-0.5">
+                <div key={group.label} className="space-y-1.5">
                   {!sidebarCollapsed && (
-                    <p className="px-3 pb-1 text-[11px] font-medium text-[var(--text-muted)]">
+                    <p className="px-3 pb-1.5 text-[9px] font-bold uppercase tracking-[0.2em] text-[#8f7d8a]">
                       {group.label}
                     </p>
                   )}
@@ -787,9 +787,9 @@ export default function App() {
                         }}
                         className={`flex w-full items-center ${
                           sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
-                        } rounded-xl py-2.5 text-sm font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                        } rounded-[15px] py-3 text-[13px] font-semibold transition-all duration-200 whitespace-nowrap cursor-pointer ${
                           active
-                            ? 'bg-gradient-to-r from-[var(--accent-soft)] to-fuchsia-500/5 text-[var(--accent-text)] ring-1 ring-inset ring-[var(--accent-hover)]/25 shadow-[0_0_24px_-14px_rgba(220,65,135,.65)]'
+                            ? 'bg-gradient-to-r from-[#6f163d]/55 via-[#40152d]/35 to-transparent text-[#f3a6c5] ring-1 ring-inset ring-[#bd4d7e]/25 shadow-[0_8px_28px_-18px_rgba(190,55,112,.8)]'
                             : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]'
                         }`}
                       >
@@ -820,7 +820,7 @@ export default function App() {
         </aside>
 
         {/* Primary Work Surface */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-5 lg:p-8 xl:p-9">
+        <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-9 xl:p-10">
           <Suspense fallback={<LoadingRows count={5} />}>{renderModule()}</Suspense>
         </main>
 
@@ -829,7 +829,7 @@ export default function App() {
       </div>
 
       {/* Concise Status Footer (real connection & outbox state only) */}
-      <footer className="flex h-9 items-center justify-between gap-4 border-t border-[var(--border-subtle)] bg-[var(--bg-nav-glass)]/90 backdrop-blur-xl px-4 lg:px-6 text-xs text-[var(--text-secondary)] no-print">
+      <footer className="flex h-10 items-center justify-between gap-4 border-t border-white/[0.07] bg-[#0b090e]/90 backdrop-blur-xl px-4 lg:px-7 text-[11px] text-[var(--text-secondary)] no-print">
         <div className="flex items-center gap-4">
           <button
             type="button"
