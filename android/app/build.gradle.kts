@@ -12,8 +12,8 @@ android {
         applicationId = "dz.revetement.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 128
-        versionName = "1.2.8"
+        versionCode = 129
+        versionName = "1.2.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
