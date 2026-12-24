@@ -50,20 +50,22 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val RvtCanvas = Color(0xFF0A080A)
-private val RvtNav = Color(0xFF120E12)
-private val RvtPanel = Color(0xFF191318)
-private val RvtPanelElevated = Color(0xFF221A20)
-private val RvtBorder = Color(0xFF34272D)
-private val RvtAccent = Color(0xFF8F1D35)
-private val RvtAccentSoft = Color(0x388F1D35)
-private val RvtAccentText = Color(0xFFEB96A9)
-private val RvtTextPrimary = Color(0xFFF5EFF1)
-private val RvtTextSecondary = Color(0xFFB7A6AC)
-private val RvtGold = Color(0xFFC9A97E)
-private val RvtSuccess = Color(0xFF5BB381)
-private val RvtWarning = Color(0xFFD8A45E)
-private val RvtDanger = Color(0xFFE16B7A)
+private val RvtCanvas = Color(0xFF08080C)
+private val RvtNav = Color(0xFF100D14)
+private val RvtPanel = Color(0xFF17131C)
+private val RvtPanelElevated = Color(0xFF211925)
+private val RvtBorder = Color(0xFF382635)
+private val RvtAccent = Color(0xFF941B4B)
+private val RvtAccentSoft = Color(0x36941B4B)
+private val RvtAccentText = Color(0xFFF09ABD)
+private val RvtTextPrimary = Color(0xFFF7F0F4)
+private val RvtTextSecondary = Color(0xFFB8A8B3)
+private val RvtGold = Color(0xFFD4B27D)
+private val RvtSuccess = Color(0xFF62BE91)
+private val RvtWarning = Color(0xFFE0A45F)
+private val RvtDanger = Color(0xFFE66D83)
+private val RvtGlassTop = Color(0xFF2A1B2A)
+private val RvtGlassBottom = Color(0xFF121019)
 
 private val RevetementColorScheme = darkColorScheme(
     primary = RvtAccent,
@@ -217,7 +219,26 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
         runStartupCheck()
     }
 
-    MaterialTheme(colorScheme = RevetementColorScheme) {
+    MaterialTheme(
+        colorScheme = RevetementColorScheme,
+        typography = Typography(
+            displayLarge = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
+            headlineLarge = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.45).sp),
+            headlineMedium = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+            titleLarge = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            titleMedium = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            bodyLarge = MaterialTheme.typography.bodyLarge.copy(letterSpacing = 0.05.sp),
+            bodyMedium = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.05.sp),
+            labelLarge = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+        ),
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(9.dp),
+            small = RoundedCornerShape(13.dp),
+            medium = RoundedCornerShape(23.dp),
+            large = RoundedCornerShape(24.dp),
+            extraLarge = RoundedCornerShape(30.dp)
+        )
+    ) {
         Surface(modifier = Modifier.fillMaxSize(), color = RvtCanvas) {
             when {
                 startupChecking -> StartupSplashScreen()
@@ -400,7 +421,7 @@ private fun ConnectionRetryScreen(
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(25.dp),
             colors = CardDefaults.cardColors(containerColor = RvtPanel),
             border = BorderStroke(1.dp, RvtBorder)
         ) {
@@ -433,7 +454,7 @@ private fun ConnectionRetryScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(19.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
                 ) {
                     Text("Réessayer", fontWeight = FontWeight.SemiBold)
@@ -918,7 +939,7 @@ private fun MainShell(
     Scaffold(
         containerColor = RvtCanvas,
         bottomBar = {
-            NavigationBar(containerColor = RvtNav, tonalElevation = 0.dp) {
+            NavigationBar(containerColor = RvtNav.copy(alpha = 0.98f), tonalElevation = 0.dp, windowInsets = NavigationBarDefaults.windowInsets) {
                 MainTab.entries.forEach { tab ->
                     val selected = activeTab == tab
                     NavigationBarItem(
@@ -952,7 +973,7 @@ private fun MainShell(
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = RvtAccentText,
                             selectedTextColor = RvtAccentText,
-                            indicatorColor = RvtAccentSoft,
+                            indicatorColor = RvtAccent.copy(alpha = 0.24f),
                             unselectedIconColor = RvtTextSecondary,
                             unselectedTextColor = RvtTextSecondary
                         )
@@ -1245,7 +1266,7 @@ private fun HomeTab(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(21.dp),
                 colors = CardDefaults.cardColors(containerColor = RvtPanel),
                 border = BorderStroke(1.dp, RvtBorder)
             ) {
@@ -1277,7 +1298,7 @@ private fun HomeTab(
                                 }
                             },
                             enabled = noteText.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
                         ) {
                             Text("Enregistrer")
