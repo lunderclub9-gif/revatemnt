@@ -273,3 +273,75 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* REVÊTEMENT — complete desktop premium glass refinement */
+:root {
+  --rvt-burgundy: #941B4B;
+  --rvt-magenta: #C43B7D;
+  --rvt-charcoal: #09080D;
+  --rvt-glass: rgba(25, 17, 29, .82);
+}
+.dark body {
+  background:
+    radial-gradient(ellipse at 8% 0%, rgba(148, 27, 75, .20), transparent 32%),
+    radial-gradient(ellipse at 92% 12%, rgba(116, 42, 117, .14), transparent 30%),
+    linear-gradient(145deg, #08070B 0%, #100B13 48%, #09080D 100%);
+  background-attachment: fixed;
+}
+.dark aside {
+  border-right: 1px solid rgba(221, 151, 190, .12);
+  box-shadow: 18px 0 60px -42px rgba(0,0,0,.9), inset -1px 0 rgba(255,255,255,.025);
+}
+.dark header {
+  border-bottom: 1px solid rgba(221, 151, 190, .10);
+  background: rgba(12, 9, 16, .72);
+}
+.dark main {
+  background:
+    radial-gradient(ellipse at 78% 2%, rgba(180, 42, 112, .075), transparent 34%),
+    transparent;
+}
+.dark .surface-card {
+  border: 1px solid rgba(226, 174, 204, .13) !important;
+  border-radius: 20px !important;
+  background: linear-gradient(145deg, rgba(39, 26, 42, .86), rgba(17, 13, 22, .88)) !important;
+  box-shadow: 0 1px 0 rgba(255,255,255,.055) inset, 0 18px 48px -34px rgba(0,0,0,.95), 0 0 28px -22px rgba(196,59,125,.48);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+.dark .surface-card-interactive:hover {
+  border-color: rgba(224, 104, 158, .48) !important;
+  box-shadow: 0 22px 56px -32px rgba(0,0,0,.96), 0 0 0 1px rgba(215,75,139,.22), 0 0 36px -18px rgba(194,49,119,.52);
+}
+.dark main button:not([aria-label]):not([role="switch"]) {
+  transition: transform .18s ease, border-color .18s ease, background .18s ease, box-shadow .18s ease;
+}
+.dark main button:active {
+  transform: translateY(1px) scale(.985);
+}
+.dark main input, .dark main select, .dark main textarea {
+  border-radius: 13px;
+}
+.dark main table {
+  border-collapse: separate;
+  border-spacing: 0;
+  overflow: hidden;
+  border-radius: 15px;
+}
+.dark main table thead th {
+  padding-top: 14px;
+  padding-bottom: 14px;
+  color: #D9B8C8;
+}
+.dark main table tbody td {
+  padding-top: 13px;
+  padding-bottom: 13px;
+}
+.dark [role="dialog"] > div {
+  border: 1px solid rgba(226, 174, 204, .16);
+  border-radius: 24px;
+}
+@media (max-width: 720px) {
+  .dark .surface-card { border-radius: 17px !important; }
+}
