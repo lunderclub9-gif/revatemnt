@@ -3,6 +3,7 @@ package dz.revetement.companion.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
@@ -47,6 +48,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -130,6 +132,17 @@ private fun allowedNextTaskStatuses(current: String): List<String> = when (curre
     "BLOCKED" -> listOf("IN_PROGRESS", "TODO")
     "DONE" -> listOf("IN_PROGRESS")
     else -> emptyList()
+}
+
+
+private fun formatPhotoPayload(bitmap: Bitmap): Triple<String, String, String>? {
+    val output = ByteArrayOutputStream()
+    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 86, output)) return null
+    val bytes = output.toByteArray()
+    if (bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) return null
+    val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    val fileName = "photo_chantier_${System.currentTimeMillis()}_camera.jpg"
+    return Triple(fileName, "image/jpeg", base64)
 }
 
 private fun formatPhotoPayload(context: Context, uri: Uri): Triple<String, String, String>? {
@@ -1609,6 +1622,34 @@ private fun ProjectDetailScreen(
     var workLogError by remember { mutableStateOf("") }
     var uploadingPhoto by remember { mutableStateOf(false) }
 
+    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if (bitmap == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            uploadingPhoto = true
+            try {
+                val prepared = withContext(Dispatchers.IO) { formatPhotoPayload(bitmap) }
+                if (prepared == null) {
+                    onMessage("Photo invalide ou supérieure à 8 Mo.")
+                    return@launch
+                }
+                val (fileName, mimeType, base64) = prepared
+                api.uploadPhotoDocument(
+                    title = "Photo ${detail.summary.reference}",
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    contentBase64 = base64,
+                    projectId = detail.summary.id,
+                    projectLabel = "${detail.summary.reference} — ${detail.summary.name}"
+                )
+                onMessage("Photo prise et ajoutée au dossier chantier.")
+            } catch (err: Exception) {
+                onError(err)
+            } finally {
+                uploadingPhoto = false
+            }
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -1683,6 +1724,22 @@ private fun ProjectDetailScreen(
                         color = RvtAccent,
                         trackColor = RvtPanelElevated
                     )
+                    Button(
+                        onClick = { cameraCapture.launch(null) },
+                        enabled = !uploadingPhoto,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_camera),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = RvtTextPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (uploadingPhoto) "Envoi de la photo…" else "Prendre une photo maintenant")
+                    }
                     Button(
                         onClick = { photoPicker.launch("image/*") },
                         enabled = !uploadingPhoto,
