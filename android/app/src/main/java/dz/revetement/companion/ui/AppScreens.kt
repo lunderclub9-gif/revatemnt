@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -2892,8 +2893,11 @@ private fun TasksTab(
                                 }
                             }
                             HorizontalDivider(color = RvtBorder.copy(alpha = 0.65f), thickness = 1.dp)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(allowedNextTaskStatuses(t.status)) { next ->
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                allowedNextTaskStatuses(t.status).forEach { next ->
                                     OutlinedButton(
                                         onClick = { onTransition(t.id, next) },
                                         shape = RoundedCornerShape(11.dp),
