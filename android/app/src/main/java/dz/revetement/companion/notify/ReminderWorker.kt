@@ -11,6 +11,7 @@ import androidx.work.WorkerParameters
 import dz.revetement.companion.R
 import dz.revetement.companion.data.ApiClient
 import dz.revetement.companion.data.OfflineOutbox
+import dz.revetement.companion.data.PhotoUploadQueue
 import dz.revetement.companion.data.SessionStore
 
 class ReminderWorker(
