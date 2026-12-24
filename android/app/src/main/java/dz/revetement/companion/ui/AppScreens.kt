@@ -138,6 +138,50 @@ private fun allowedNextTaskStatuses(current: String): List<String> = when (curre
 }
 
 
+private suspend fun uploadPhotoOrQueue(
+    api: ApiClient,
+    queue: PhotoUploadQueue,
+    prepared: Triple<String, String, String>,
+    title: String,
+    projectId: String,
+    projectLabel: String
+): Boolean {
+    val (fileName, mimeType, base64) = prepared
+    val clientDocumentId = "doc-mobile-${java.util.UUID.randomUUID()}"
+    try {
+        api.uploadPhotoDocument(
+            title = title,
+            fileName = fileName,
+            mimeType = mimeType,
+            contentBase64 = base64,
+            projectId = projectId,
+            projectLabel = projectLabel,
+            clientDocumentId = clientDocumentId
+        )
+        return false
+    } catch (error: Exception) {
+        val message = error.message.orEmpty()
+        val retryable = message.contains("Connexion au service indisponible", ignoreCase = true) ||
+            message.contains("Impossible de contacter le service", ignoreCase = true) ||
+            message.contains("met trop de temps", ignoreCase = true) ||
+            message.contains("Connexion sécurisée impossible", ignoreCase = true) ||
+            Regex("HTTP 5[0-9]{2}").containsMatchIn(message)
+        if (!retryable) throw error
+
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        queue.enqueue(
+            jpegBytes = bytes,
+            title = title,
+            fileName = fileName,
+            mimeType = mimeType,
+            projectId = projectId,
+            projectLabel = projectLabel,
+            clientDocumentId = clientDocumentId
+        )
+        return true
+    }
+}
+
 private fun formatPhotoPayload(bitmap: Bitmap): Triple<String, String, String>? {
     val output = ByteArrayOutputStream()
     if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 86, output)) return null
@@ -1635,6 +1679,7 @@ private fun ProjectDetailScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val photoQueue = remember { PhotoUploadQueue.shared(context) }
     var logSummary by remember { mutableStateOf("") }
     var logHours by remember { mutableStateOf("4") }
     var savingWorkLog by remember { mutableStateOf(false) }
@@ -1659,15 +1704,18 @@ private fun ProjectDetailScreen(
                     return@launch
                 }
                 val (fileName, mimeType, base64) = prepared
-                api.uploadPhotoDocument(
+                val queued = uploadPhotoOrQueue(
+                    api = api,
+                    queue = photoQueue,
+                    prepared = prepared,
                     title = "Photo ${detail.summary.reference}",
-                    fileName = fileName,
-                    mimeType = mimeType,
-                    contentBase64 = base64,
                     projectId = detail.summary.id,
                     projectLabel = "${detail.summary.reference} — ${detail.summary.name}"
                 )
-                onMessage("Photo haute résolution ajoutée au dossier chantier.")
+                onMessage(
+                    if (queued) "Photo enregistrée hors ligne. Envoi automatique dès le retour d'Internet."
+                    else "Photo haute résolution ajoutée au dossier chantier."
+                )
             } catch (err: Exception) {
                 onError(err)
             } finally {
@@ -1688,15 +1736,18 @@ private fun ProjectDetailScreen(
                     return@launch
                 }
                 val (fileName, mimeType, base64) = prepared
-                api.uploadPhotoDocument(
+                val queued = uploadPhotoOrQueue(
+                    api = api,
+                    queue = photoQueue,
+                    prepared = prepared,
                     title = "Photo ${detail.summary.reference}",
-                    fileName = fileName,
-                    mimeType = mimeType,
-                    contentBase64 = base64,
                     projectId = detail.summary.id,
                     projectLabel = "${detail.summary.reference} — ${detail.summary.name}"
                 )
-                onMessage("Photo ajoutée au dossier chantier.")
+                onMessage(
+                    if (queued) "Photo enregistrée hors ligne. Envoi automatique dès le retour d'Internet."
+                    else "Photo ajoutée au dossier chantier."
+                )
             } catch (err: Exception) {
                 onError(err)
             } finally {
