@@ -22,7 +22,7 @@ export function Panel({
 }) {
   return (
     <div
-      className={`surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] ${className}`}
+      className={`surface-card relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] before:pointer-events-none before:absolute before:inset-x-8 before:top-0 before:h-px before:bg-gradient-to-r before:from-transparent before:via-[var(--accent-hover)]/45 before:to-transparent ${className}`}
     >
       {children}
     </div>
@@ -73,9 +73,9 @@ export function SectionHeader({
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0 space-y-1">
         {eyebrow && (
-          <p className="text-xs font-medium text-[var(--accent-text)]">{eyebrow}</p>
+          <p className="text-[10px] font-bold tracking-[0.18em] uppercase text-[var(--accent-text)]">{eyebrow}</p>
         )}
-        <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+        <h2 className="font-display text-xl sm:text-[26px] font-bold tracking-tight text-[var(--text-primary)]">
           {title}
         </h2>
         {subtitle && <p className="text-sm text-[var(--text-secondary)]">{subtitle}</p>}
@@ -97,7 +97,7 @@ export function PageHeader({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="space-y-2 border-b border-[var(--border-subtle)] pb-5">
+    <div className="relative space-y-3 border-b border-[var(--border-subtle)] pb-6 before:absolute before:bottom-0 before:left-0 before:h-px before:w-24 before:bg-gradient-to-r before:from-[var(--accent)] before:to-transparent">
       {breadcrumbs && breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} />}
       <SectionHeader title={title} subtitle={subtitle} action={action} />
     </div>
@@ -163,7 +163,7 @@ export function MetricTile({
       <button
         type="button"
         onClick={onClick}
-        className="surface-card surface-card-interactive w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 hover:border-[var(--accent-hover)]/50 hover:bg-[var(--bg-panel-elevated)] cursor-pointer"
+        className="surface-card surface-card-interactive relative w-full overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 hover:border-[var(--accent-hover)]/50 hover:bg-[var(--bg-panel-elevated)] cursor-pointer"
       >
         {content}
       </button>
