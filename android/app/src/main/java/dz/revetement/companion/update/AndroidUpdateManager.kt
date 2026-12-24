@@ -3,6 +3,10 @@ package dz.revetement.companion.update
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.os.Build
+import android.provider.Settings
 import android.net.Uri
 import android.os.Environment
 import androidx.core.content.FileProvider
@@ -67,12 +71,49 @@ object AndroidUpdateManager {
     }
 
     fun openDownloadedApk(context: Context, file: File) {
+        require(file.isFile && file.length() > 1024 * 1024) { "Le fichier APK est absent ou incomplet." }
+        verifyInstalledSigningCertificate(context, file)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            val settingsIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settingsIntent)
+            error("Autorisez REVÊTEMENT à installer les mises à jour, puis relancez l'installation.")
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyInstalledSigningCertificate(context: Context, apk: File) {
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
+        val installed = context.packageManager.getPackageInfo(context.packageName, flags)
+        val candidate = context.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
+            ?: error("Le fichier téléchargé n'est pas un APK Android valide.")
+        val installedSigners = signerCertificates(installed)
+        val candidateSigners = signerCertificates(candidate)
+        require(installedSigners.isNotEmpty() && installedSigners == candidateSigners) {
+            "Signature différente : cette mise à jour ne provient pas du certificat de l'application installée."
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun signerCertificates(info: PackageInfo): Set<String> {
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners
+        } else {
+            info.signatures
+        } ?: return emptySet()
+        return signatures.map { signature ->
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(signature.toByteArray())
+                .joinToString("") { byte -> "%02x".format(byte) }
+        }.toSet()
     }
 
     private fun isNewer(candidate: String, current: String): Boolean {
