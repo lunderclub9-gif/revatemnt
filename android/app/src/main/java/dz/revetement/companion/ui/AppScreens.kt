@@ -2,6 +2,7 @@ package dz.revetement.companion.ui
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -378,6 +379,7 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                 )
                 else -> MainShell(
                     userName = store.userName,
+                    serverUrl = store.serverUrl,
                     userRole = store.userRole,
                     offlineBanner = offlineBanner,
                     api = api,
@@ -960,6 +962,7 @@ private fun LoginScreen(
 @Composable
 private fun MainShell(
     userName: String,
+    serverUrl: String,
     userRole: String,
     offlineBanner: String,
     api: ApiClient,
@@ -1159,6 +1162,11 @@ private fun MainShell(
                 )
                 activeTab == MainTab.MODULES -> ModulesTab(
                     onNavigate = { destination -> activeTab = destination },
+                    onOpenWeb = {
+                        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(serverUrl.trimEnd('/') + "/"))
+                        runCatching { context.startActivity(webIntent) }
+                            .onFailure { feedback = "Impossible d’ouvrir l’ERP Web sur cet appareil." }
+                    },
                     onOpenProfile = { activeTab = MainTab.PROFILE }
                 )
                 activeTab == MainTab.PROFILE -> ProfileTab(
@@ -1199,6 +1207,7 @@ private fun MainShell(
 @Composable
 private fun ModulesTab(
     onNavigate: (MainTab) -> Unit,
+    onOpenWeb: () -> Unit,
     onOpenProfile: () -> Unit
 ) {
     // Keep this directory aligned with the 12 ERP modules exposed by the Web companion.
@@ -1253,7 +1262,7 @@ private fun ModulesTab(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
                     border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.85f)),
-                    onClick = { destination?.let(onNavigate) }
+                    onClick = { if (destination != null) onNavigate(destination) else onOpenWeb() }
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
@@ -1271,7 +1280,7 @@ private fun ModulesTab(
                             Text(subtitle, color = RvtTextSecondary, fontSize = 11.sp)
                         }
                         Text(
-                            if (destination != null) "Ouvrir" else "Web uniquement",
+                            if (destination != null) "Ouvrir" else "Ouvrir le Web",
                             color = if (destination != null) RvtAccentText else RvtTextSecondary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
