@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "REVÊTEMENT ERP",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "identifier": "dz.revetement.erp",
   "build": {
     "frontendDist": "./launcher"
@@ -11,7 +11,7 @@
     "windows": [
       {
         "title": "REVÊTEMENT — ERP Bureau",
-        "userAgent": "REVETEMENT-ERP/1.2.4",
+        "userAgent": "REVETEMENT-ERP/1.2.5",
         "width": 1360,
         "height": 840,
         "minWidth": 1024,
