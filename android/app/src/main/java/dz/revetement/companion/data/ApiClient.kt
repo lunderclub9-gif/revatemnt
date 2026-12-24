@@ -526,7 +526,8 @@ class ApiClient(private val sessionStore: SessionStore) {
         mimeType: String,
         contentBase64: String,
         projectId: String,
-        projectLabel: String
+        projectLabel: String,
+        clientDocumentId: String? = null
     ) {
         val payload = JSONObject()
             .put("title", title.trim().ifBlank { "Photo chantier" })
@@ -538,8 +539,10 @@ class ApiClient(private val sessionStore: SessionStore) {
             .put("linkedId", projectId)
             .put("linkedLabel", projectLabel)
             .put("accessLevel", "COMPANY")
-            .toString()
-        sendJson("POST", "/api/documents", payload)
+        if (!clientDocumentId.isNullOrBlank()) {
+            payload.put("clientDocumentId", clientDocumentId)
+        }
+        sendJson("POST", "/api/documents", payload.toString())
     }
 
     suspend fun fetchTasks(): List<TaskItemDto> {
