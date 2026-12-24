@@ -303,7 +303,7 @@ internal fun AdminScreen(
     ) {
         item {
             ModuleTopBar(
-                eyebrow = "PILOTAGE & SYSTÈME",
+                groupLabel = "PILOTAGE & SYSTÈME",
                 title = if (canAccessFullAdmin) "Administration" else "Activités & approbations",
                 onBack = onBack,
                 onRefresh = { loadAll() }
