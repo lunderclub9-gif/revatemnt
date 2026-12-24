@@ -19,6 +19,7 @@ export function HrModule({ role }: { role: RoleKey }) {
   const [fullName, setFullName] = useState('');
   const [roleTitle, setRoleTitle] = useState('');
   const [department, setDepartment] = useState('Opérations');
+  const [assignedProject, setAssignedProject] = useState('');
   const [contractType, setContractType] = useState<'CDI' | 'CDD' | 'MISSION'>('CDI');
   const [contractEndDate, setContractEndDate] = useState('');
   const [phone, setPhone] = useState('');
@@ -65,6 +66,7 @@ export function HrModule({ role }: { role: RoleKey }) {
     setFullName('');
     setRoleTitle('');
     setDepartment('Opérations');
+    setAssignedProject('');
     setContractType('CDI');
     setContractEndDate('');
     setPhone('');
@@ -79,6 +81,7 @@ export function HrModule({ role }: { role: RoleKey }) {
     setFullName(emp.fullName);
     setRoleTitle(emp.roleTitle);
     setDepartment(emp.department);
+    setAssignedProject(emp.assignedProject || '');
     setContractType(emp.contractType);
     setContractEndDate(emp.contractEndDate || '');
     setPhone(emp.phone);
@@ -94,6 +97,7 @@ export function HrModule({ role }: { role: RoleKey }) {
       fullName: fullName.trim(),
       roleTitle: roleTitle.trim(),
       department: department.trim(),
+      assignedProject: assignedProject.trim() || null,
       contractType,
       contractEndDate: contractEndDate || null,
       phone: phone.trim(),
@@ -333,6 +337,7 @@ export function HrModule({ role }: { role: RoleKey }) {
             <Field label="Nom complet"><input required value={fullName} onChange={(e) => setFullName(e.target.value)} className={inputCls} /></Field>
             <Field label="Intitulé du poste"><input required value={roleTitle} onChange={(e) => setRoleTitle(e.target.value)} className={inputCls} /></Field>
             <Field label="Département"><input required value={department} onChange={(e) => setDepartment(e.target.value)} className={inputCls} /></Field>
+            <Field label="Chantier affecté"><input value={assignedProject} onChange={(e) => setAssignedProject(e.target.value)} placeholder="Nom ou référence du chantier" className={inputCls} /></Field>
             <Field label="Contrat">
               <select value={contractType} onChange={(e) => setContractType(e.target.value as typeof contractType)} className={inputCls}>
                 <option value="CDI">CDI</option>
