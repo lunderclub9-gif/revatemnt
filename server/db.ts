@@ -726,6 +726,11 @@ function runMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'documents', 'tags', "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, 'documents', 'updated_at', 'TEXT');
   ensureColumn(db, 'stock_movements', 'unit_cost_minor', 'INTEGER');
+  ensureColumn(db, 'notifications', 'category', "TEXT NOT NULL DEFAULT 'GENERAL'");
+  ensureColumn(db, 'notifications', 'rule_key', 'TEXT');
+  ensureColumn(db, 'notifications', 'event_key', 'TEXT');
+  ensureColumn(db, 'notifications', 'interval_days', 'INTEGER');
+  ensureColumn(db, 'notifications', 'due_date', 'TEXT');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS contracts (
@@ -779,6 +784,42 @@ function runMigrations(db: DatabaseSync): void {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS user_notification_preferences (
+      user_id TEXT PRIMARY KEY,
+      desktop_enabled INTEGER NOT NULL DEFAULT 1,
+      mobile_enabled INTEGER NOT NULL DEFAULT 1,
+      min_priority TEXT NOT NULL DEFAULT 'LOW',
+      quiet_hours_enabled INTEGER NOT NULL DEFAULT 0,
+      quiet_start_hour INTEGER NOT NULL DEFAULT 22,
+      quiet_end_hour INTEGER NOT NULL DEFAULT 7,
+      categories_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS notification_deliveries (
+      id TEXT PRIMARY KEY,
+      notification_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      channel TEXT NOT NULL CHECK (channel IN ('IN_APP','WINDOWS_DESKTOP','ANDROID_PUSH')),
+      status TEXT NOT NULL CHECK (status IN ('DELIVERED','SKIPPED','PERMISSION_DENIED','ERROR')),
+      detail TEXT NOT NULL DEFAULT '',
+      attempted_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS monitor_runs (
+      id TEXT PRIMARY KEY,
+      trigger_source TEXT NOT NULL CHECK (trigger_source IN ('boot','interval','manual','catchup')),
+      started_at TEXT NOT NULL,
+      finished_at TEXT NOT NULL,
+      scanned_count INTEGER NOT NULL DEFAULT 0,
+      inserted_count INTEGER NOT NULL DEFAULT 0,
+      skipped_duplicates INTEGER NOT NULL DEFAULT 0,
+      error_count INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT,
+      gap_minutes INTEGER
+    );
+
     -- Targeted secondary indexes (additive, idempotent; avoids redundant PK/UNIQUE indexes)
     CREATE INDEX IF NOT EXISTS idx_sessions_user_last_active ON sessions(user_id, last_active_at DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
@@ -795,29 +836,50 @@ function runMigrations(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_documents_trashed_access ON documents(is_trashed, access_level);
     CREATE INDEX IF NOT EXISTS idx_documents_linked ON documents(linked_type, linked_id);
     CREATE INDEX IF NOT EXISTS idx_notifications_read_created ON notifications(is_read, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notifications_category ON notifications(category, is_archived, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_notification_deliveries_attempted ON notification_deliveries(attempted_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_monitor_runs_finished ON monitor_runs(finished_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_events_created_at ON audit_events(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_events_entity ON audit_events(entity_type, entity_id);
   `);
+
+  ensureColumn(db, 'notification_rules', 'intervals_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(db, 'notification_rules', 'overdue_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'notification_rules', 'category', "TEXT NOT NULL DEFAULT 'DEADLINE'");
 }
 
 function seedUpgradeDefaults(db: DatabaseSync): void {
   // Application-level monitoring defaults only; never seed company or demo records.
-  const ruleCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM notification_rules').get() as { cnt: number }).cnt);
-  if (ruleCount > 0) return;
+  const defaults: Array<[string, string, string, number, string, number, string, number[]]> = [
+    ['ASSET_MAINTENANCE', 'Maintenance véhicules & matériel', 'Alerte avant l’échéance de révision ou d’entretien planifié.', 30, 'HIGH', 24, 'DEADLINE', [30, 15, 7, 3, 0]],
+    ['ASSET_INSPECTION', 'Contrôle technique', 'Alerte avant expiration du contrôle technique réglementaire.', 30, 'HIGH', 24, 'DEADLINE', [30, 15, 7, 3, 0]],
+    ['ASSET_INSURANCE', 'Expiration assurances', 'Alerte de renouvellement des polices d’assurance flotte et matériel.', 45, 'HIGH', 168, 'DEADLINE', [45, 30, 15, 7, 3, 0]],
+    ['CONTRACT_EXPIRY', 'Échéance des contrats & accords', 'Surveille la date de fin et le délai de préavis de renouvellement.', 30, 'HIGH', 168, 'DEADLINE', [30, 15, 7, 3, 0]],
+    ['EMPLOYEE_CONTRACT_EXPIRY', 'Fin de contrat collaborateurs (CDD/Mission)', 'Prévient les responsables RH avant l’échéance d’un CDD ou mission.', 30, 'HIGH', 168, 'HR', [30, 15, 7, 3, 0]],
+    ['DOCUMENT_EXPIRY', 'Renouvellement de documents', 'Alerte sur les certificats, attestations et fiches avec date d’expiration.', 30, 'MEDIUM', 168, 'DEADLINE', [30, 15, 7, 3, 0]],
+    ['STOCK_LOW', 'Stock minimum atteint', 'Signale tout article dont la quantité disponible atteint le seuil minimum.', 0, 'HIGH', 24, 'STOCK', [0]],
+    ['STOCK_OUT', 'Rupture de stock critique', 'Signale immédiatement tout produit ou matériau épuisé (quantité ≤ 0).', 0, 'URGENT', 12, 'STOCK', [0]],
+    ['INVOICE_DUE', 'Échéances & factures impayées', 'Rappelle les factures arrivant à échéance ou en retard de paiement.', 15, 'URGENT', 24, 'FINANCE', [15, 7, 3, 0]],
+    ['TASK_OVERDUE', 'Tâches en retard ou imminentes', 'Suit les échéances opérationnelles des tâches non terminées.', 3, 'MEDIUM', 24, 'DEADLINE', [3, 1, 0]],
+    ['PROJECT_DEADLINE', 'Échéances de chantiers', 'Alerte avant et après la date de livraison prévue d’un chantier actif.', 15, 'HIGH', 24, 'DEADLINE', [15, 7, 3, 0]],
+    ['CALENDAR_EVENT', 'Rendez-vous & agenda', 'Rappelle les réunions, visites techniques et événements planifiés.', 1, 'MEDIUM', 12, 'DEADLINE', [1, 0]],
+    ['LEAVE_REQUEST_PENDING', 'Demandes de congé en attente', 'Rappelle aux responsables les demandes de congé à arbitrer avant départ.', 7, 'MEDIUM', 24, 'HR', [7, 3, 0]],
+  ];
 
   const insRule = db.prepare(
-    `INSERT OR IGNORE INTO notification_rules (rule_key, label, description, days_ahead, priority, enabled, repeat_interval_hours)
-     VALUES (?, ?, ?, ?, ?, 1, ?)`
+    `INSERT OR IGNORE INTO notification_rules (rule_key, label, description, days_ahead, priority, enabled, repeat_interval_hours, category, intervals_json, overdue_enabled)
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, 1)`
   );
-  insRule.run('ASSET_MAINTENANCE', 'Maintenance véhicules & matériel', 'Alerte avant l’échéance de révision ou d’entretien planifié.', 30, 'HIGH', 24);
-  insRule.run('ASSET_INSPECTION', 'Contrôle technique', 'Alerte avant expiration du contrôle technique réglementaire.', 30, 'HIGH', 24);
-  insRule.run('ASSET_INSURANCE', 'Expiration assurances', 'Alerte de renouvellement des polices d’assurance flotte et matériel.', 45, 'HIGH', 168);
-  insRule.run('CONTRACT_EXPIRY', 'Échéance des contrats & accords', 'Surveille la date de fin et le délai de préavis de renouvellement.', 30, 'HIGH', 168);
-  insRule.run('EMPLOYEE_CONTRACT_EXPIRY', 'Fin de contrat collaborateurs (CDD/Mission)', 'Prévient les responsables RH avant l’échéance d’un CDD ou mission.', 30, 'HIGH', 168);
-  insRule.run('DOCUMENT_EXPIRY', 'Renouvellement de documents', 'Alerte sur les certificats, attestations et fiches avec date d’expiration.', 30, 'MEDIUM', 168);
-  insRule.run('STOCK_LOW', 'Rupture & stock minimum', 'Signale immédiatement tout article dont la quantité disponible atteint le seuil.', 0, 'HIGH', 24);
-  insRule.run('INVOICE_DUE', 'Échéances & factures impayées', 'Rappelle les factures arrivant à échéance ou en retard de paiement.', 7, 'URGENT', 24);
-  insRule.run('TASK_OVERDUE', 'Tâches en retard ou imminentes', 'Suit les échéances opérationnelles des tâches non terminées.', 2, 'MEDIUM', 24);
+  const backfillIntervals = db.prepare(
+    `UPDATE notification_rules
+     SET category = ?, intervals_json = ?
+     WHERE rule_key = ? AND (intervals_json IS NULL OR intervals_json = '' OR intervals_json = '[]')`
+  );
+  for (const [key, label, desc, daysAhead, priority, repeatHours, category, intervals] of defaults) {
+    const intervalsJson = JSON.stringify(intervals);
+    insRule.run(key, label, desc, daysAhead, priority, repeatHours, category, intervalsJson);
+    backfillIntervals.run(category, intervalsJson, key);
+  }
 }
 
 function seedIfEmpty(db: DatabaseSync): void {
@@ -853,14 +915,22 @@ export function createNotification(params: {
   title: string;
   summary: string;
   priority?: 'LOW' | 'MEDIUM' | 'HIGH' | 'URGENT';
+  category?: string;
+  ruleKey?: string | null;
+  eventKey?: string | null;
+  intervalDays?: number | null;
+  dueDate?: string | null;
   sensitive?: boolean;
   linkedModule: string;
   linkedId?: string | null;
-}): void {
+}): boolean {
   const db = getDb();
-  db.prepare(
-    `INSERT OR IGNORE INTO notifications (id, dedupe_key, recipient_role, title, summary, priority, is_read, is_archived, sensitive, linked_module, linked_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`
+  const result = db.prepare(
+    `INSERT OR IGNORE INTO notifications (
+       id, dedupe_key, recipient_role, title, summary, priority, category, rule_key, event_key, interval_days, due_date,
+       is_read, is_archived, sensitive, linked_module, linked_id, created_at
+     )
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)`
   ).run(
     `ntf-${crypto.randomUUID().slice(0, 8)}`,
     params.dedupeKey,
@@ -868,9 +938,15 @@ export function createNotification(params: {
     params.title,
     params.summary,
     params.priority || 'MEDIUM',
+    params.category || 'GENERAL',
+    params.ruleKey || null,
+    params.eventKey || null,
+    params.intervalDays ?? null,
+    params.dueDate || null,
     params.sensitive ? 1 : 0,
     params.linkedModule,
     params.linkedId || null,
     new Date().toISOString()
   );
+  return Number(result.changes ?? 0) > 0;
 }

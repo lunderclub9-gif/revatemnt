@@ -482,12 +482,34 @@ export interface ApprovalItem {
   createdAt: string;
 }
 
+export type NotificationCategory = 'URGENT' | 'DEADLINE' | 'STOCK' | 'FINANCE' | 'HR' | 'GENERAL';
+
+export type NotificationRuleKey =
+  | 'ASSET_MAINTENANCE'
+  | 'ASSET_INSPECTION'
+  | 'ASSET_INSURANCE'
+  | 'CONTRACT_EXPIRY'
+  | 'EMPLOYEE_CONTRACT_EXPIRY'
+  | 'DOCUMENT_EXPIRY'
+  | 'STOCK_LOW'
+  | 'STOCK_OUT'
+  | 'INVOICE_DUE'
+  | 'TASK_OVERDUE'
+  | 'PROJECT_DEADLINE'
+  | 'CALENDAR_EVENT'
+  | 'LEAVE_REQUEST_PENDING';
+
 export interface NotificationItem {
   id: string;
   dedupeKey: string;
   title: string;
   summary: string;
   priority: PriorityLevel;
+  category?: NotificationCategory;
+  ruleKey?: string | null;
+  eventKey?: string | null;
+  intervalDays?: number | null;
+  dueDate?: string | null;
   isRead: boolean;
   isArchived: boolean;
   sensitive: boolean;
@@ -497,23 +519,52 @@ export interface NotificationItem {
 }
 
 export interface NotificationRule {
-  ruleKey:
-    | 'ASSET_MAINTENANCE'
-    | 'ASSET_INSPECTION'
-    | 'ASSET_INSURANCE'
-    | 'CONTRACT_EXPIRY'
-    | 'EMPLOYEE_CONTRACT_EXPIRY'
-    | 'DOCUMENT_EXPIRY'
-    | 'STOCK_LOW'
-    | 'INVOICE_DUE'
-    | 'TASK_OVERDUE';
+  ruleKey: NotificationRuleKey;
   label: string;
   description: string;
+  category?: NotificationCategory;
   daysAhead: number;
+  intervalsDays?: number[];
+  overdueEnabled?: boolean;
   priority: PriorityLevel;
   enabled: boolean;
   repeatIntervalHours: number;
   lastRunAt: string | null;
+}
+
+export interface UserNotificationPreferences {
+  desktopEnabled: boolean;
+  mobileEnabled: boolean;
+  minPriority: PriorityLevel;
+  quietHoursEnabled: boolean;
+  quietStartHour: number;
+  quietEndHour: number;
+  categories: Record<NotificationCategory, boolean>;
+  updatedAt?: string;
+}
+
+export interface NotificationDeliveryLog {
+  id: string;
+  notificationId: string;
+  notificationTitle?: string;
+  userId: string;
+  channel: 'IN_APP' | 'WINDOWS_DESKTOP' | 'ANDROID_PUSH';
+  status: 'DELIVERED' | 'SKIPPED' | 'PERMISSION_DENIED' | 'ERROR';
+  detail: string;
+  attemptedAt: string;
+}
+
+export interface MonitorRunSummary {
+  id: string;
+  triggerSource: 'boot' | 'interval' | 'manual' | 'catchup';
+  startedAt: string;
+  finishedAt: string;
+  scannedCount: number;
+  insertedCount: number;
+  skippedDuplicates: number;
+  errorCount: number;
+  errorMessage: string | null;
+  gapMinutes: number | null;
 }
 
 export interface DashboardWidgetConfig {

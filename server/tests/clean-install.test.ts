@@ -132,7 +132,7 @@ describe('Clean production installation (zero demo data)', () => {
     assert.equal(company.default_language, 'fr');
 
     const rulesCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM notification_rules').get() as { cnt: number }).cnt);
-    assert.equal(rulesCount, 9, 'System monitoring rules must be preserved');
+    assert.equal(rulesCount, 13, 'System monitoring rules must be preserved');
 
     const check = runMonitoringChecks();
     assert.equal(check.inserted, 0, 'Empty DB must not generate fake notifications');

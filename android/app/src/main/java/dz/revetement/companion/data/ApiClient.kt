@@ -72,8 +72,30 @@ data class NotificationItemDto(
     val title: String,
     val summary: String,
     val priority: String,
+    val category: String = "GENERAL",
+    val linkedModule: String = "notifications",
+    val linkedId: String? = null,
+    val dueDate: String? = null,
+    val intervalDays: Int? = null,
     val isRead: Boolean,
     val createdAt: String
+)
+
+data class NotificationPrefsDto(
+    val desktopEnabled: Boolean = true,
+    val mobileEnabled: Boolean = true,
+    val minPriority: String = "LOW",
+    val quietHoursEnabled: Boolean = false,
+    val quietStartHour: Int = 22,
+    val quietEndHour: Int = 7,
+    val categories: Map<String, Boolean> = mapOf(
+        "URGENT" to true,
+        "DEADLINE" to true,
+        "STOCK" to true,
+        "FINANCE" to true,
+        "HR" to true,
+        "GENERAL" to true
+    )
 )
 
 data class NoteItemDto(
@@ -368,7 +390,7 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
     }
 
-    private suspend fun sendJson(method: String, path: String, jsonBody: String, idempotencyKey: String? = null): String =
+    internal suspend fun sendJson(method: String, path: String, jsonBody: String, idempotencyKey: String? = null): String =
         withContext(Dispatchers.IO) {
             val builder = Request.Builder()
                 .url("${baseUrl()}$path")
@@ -379,6 +401,7 @@ class ApiClient(private val sessionStore: SessionStore) {
             val body = jsonBody.toRequestBody(jsonMedia)
             val req = when (method) {
                 "PATCH" -> builder.patch(body).build()
+                "PUT" -> builder.put(body).build()
                 "DELETE" -> builder.delete().build()
                 else -> builder.post(body).build()
             }
@@ -599,13 +622,70 @@ class ApiClient(private val sessionStore: SessionStore) {
                         id = obj.optString("id"),
                         title = obj.optString("title"),
                         summary = obj.optString("summary"),
-                        priority = obj.optString("priority", "NORMAL"),
+                        priority = obj.optString("priority", "MEDIUM"),
+                        category = obj.optString("category", "GENERAL").ifBlank { "GENERAL" },
+                        linkedModule = obj.optString("linkedModule", "notifications").ifBlank { "notifications" },
+                        linkedId = obj.optString("linkedId").ifBlank { null },
+                        dueDate = obj.optString("dueDate").ifBlank { null },
+                        intervalDays = if (obj.has("intervalDays") && !obj.isNull("intervalDays")) obj.optInt("intervalDays") else null,
                         isRead = obj.optBoolean("isRead", true),
                         createdAt = obj.optString("createdAt")
                     )
                 )
             }
         }
+    }
+
+    suspend fun fetchNotificationPreferences(): NotificationPrefsDto {
+        val raw = getJson("/api/notifications/preferences")
+        val obj = JSONObject(raw)
+        val catsObj = obj.optJSONObject("categories")
+        val cats = mutableMapOf<String, Boolean>()
+        listOf("URGENT", "DEADLINE", "STOCK", "FINANCE", "HR", "GENERAL").forEach { key ->
+            cats[key] = catsObj?.optBoolean(key, true) ?: true
+        }
+        return NotificationPrefsDto(
+            desktopEnabled = obj.optBoolean("desktopEnabled", true),
+            mobileEnabled = obj.optBoolean("mobileEnabled", true),
+            minPriority = obj.optString("minPriority", "LOW"),
+            quietHoursEnabled = obj.optBoolean("quietHoursEnabled", false),
+            quietStartHour = obj.optInt("quietStartHour", 22),
+            quietEndHour = obj.optInt("quietEndHour", 7),
+            categories = cats
+        )
+    }
+
+    suspend fun saveNotificationPreferences(prefs: NotificationPrefsDto) {
+        val catsJson = JSONObject()
+        prefs.categories.forEach { (k, v) -> catsJson.put(k, v) }
+        val payload = JSONObject()
+            .put("desktopEnabled", prefs.desktopEnabled)
+            .put("mobileEnabled", prefs.mobileEnabled)
+            .put("minPriority", prefs.minPriority)
+            .put("quietHoursEnabled", prefs.quietHoursEnabled)
+            .put("quietStartHour", prefs.quietStartHour)
+            .put("quietEndHour", prefs.quietEndHour)
+            .put("categories", catsJson)
+        sendJson("PUT", "/api/notifications/preferences", payload.toString())
+    }
+
+    suspend fun runMonitoringChecks(): Pair<Int, Int> {
+        val raw = sendJson("POST", "/api/notifications/run-checks", "{}")
+        val obj = JSONObject(raw)
+        return obj.optInt("created", 0) to obj.optInt("scanned", 0)
+    }
+
+    suspend fun reportNotificationDelivery(
+        notificationId: String,
+        status: String,
+        detail: String
+    ) {
+        val payload = JSONObject()
+            .put("notificationId", notificationId)
+            .put("channel", "ANDROID_PUSH")
+            .put("status", status)
+            .put("detail", detail.take(220))
+        sendJson("POST", "/api/notifications/deliveries", payload.toString())
     }
 
     suspend fun markNotificationRead(id: String) {

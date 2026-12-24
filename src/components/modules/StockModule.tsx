@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowLeftRight, CheckCircle2, Calculator, Trash2, Plus, Pencil, ShoppingCart } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { ArrowLeftRight, CheckCircle2, Calculator, Trash2, Plus, Pencil, Search, ShoppingCart } from 'lucide-react';
 import { apiRequest } from '../../api/client';
+import { matchesSearch, sortItems } from '../../domain/collectionTools';
 import { computeLineAmounts, estimateMaterialQuantity } from '../../domain/finance';
 import { hasPermission } from '../../domain/rbac';
 import type { Partner, PurchaseOrder, RoleKey, StockMovement, StockProduct } from '../../types/domain';
@@ -30,6 +31,9 @@ export function StockModule({ role }: { role: RoleKey }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [productQuery, setProductQuery] = useState('');
+  const [stockFilter, setStockFilter] = useState<'ALL' | 'LOW'>('ALL');
+  const [productSort, setProductSort] = useState<'name' | 'qty' | 'cost'>('name');
 
   const [moveOpen, setMoveOpen] = useState(false);
   const [moveProductId, setMoveProductId] = useState('');
@@ -262,6 +266,16 @@ export function StockModule({ role }: { role: RoleKey }) {
     }
   }
 
+  const visibleProducts = useMemo(() => {
+    const base = (data?.products ?? []).filter((p) => {
+      if (stockFilter === 'LOW' && p.availableQty > p.minQty) return false;
+      return matchesSearch([p.name, p.sku, p.category, p.warehouse, p.supplierName], productQuery);
+    });
+    if (productSort === 'qty') return sortItems(base, (p) => p.availableQty, 'asc');
+    if (productSort === 'cost') return sortItems(base, (p) => p.unitCostMinor, 'desc');
+    return sortItems(base, (p) => p.name, 'asc');
+  }, [data?.products, productQuery, stockFilter, productSort]);
+
   if (loading || !data) return <LoadingRows count={5} />;
 
   const calcProd = data.products.find((p) => p.id === calcProductId);
@@ -380,6 +394,42 @@ export function StockModule({ role }: { role: RoleKey }) {
       </div>
 
       {tab === 'products' && (
+        <div className="space-y-3">
+          <Panel className="p-3.5 grid gap-3 sm:grid-cols-12 items-center">
+            <label className="relative block sm:col-span-6">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                aria-label="Rechercher un article"
+                value={productQuery}
+                onChange={(e) => setProductQuery(e.target.value)}
+                placeholder="SKU, article, catégorie, entrepôt…"
+                className={`pl-9 ${inputCls}`}
+              />
+            </label>
+            <div className="sm:col-span-3">
+              <select
+                aria-label="Filtrer par seuil"
+                value={stockFilter}
+                onChange={(e) => setStockFilter(e.target.value as 'ALL' | 'LOW')}
+                className={inputCls}
+              >
+                <option value="ALL">Tous les articles</option>
+                <option value="LOW">Stock bas uniquement</option>
+              </select>
+            </div>
+            <div className="sm:col-span-3">
+              <select
+                aria-label="Trier les articles"
+                value={productSort}
+                onChange={(e) => setProductSort(e.target.value as 'name' | 'qty' | 'cost')}
+                className={inputCls}
+              >
+                <option value="name">Nom (A–Z)</option>
+                <option value="qty">Quantité croissante</option>
+                <option value="cost">Coût décroissant</option>
+              </select>
+            </div>
+          </Panel>
         <Panel className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -395,7 +445,7 @@ export function StockModule({ role }: { role: RoleKey }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {data.products.map((p) => {
+              {visibleProducts.map((p) => {
                 const low = p.availableQty <= p.minQty;
                 return (
                   <tr key={p.id} className="hover:bg-[var(--bg-panel-elevated)]/35 transition-colors">
@@ -454,16 +504,19 @@ export function StockModule({ role }: { role: RoleKey }) {
                   </tr>
                 );
               })}
-              {data.products.length === 0 && (
+              {visibleProducts.length === 0 && (
                 <tr>
                   <td colSpan={6} className="px-5 py-10 text-center text-sm text-[var(--text-secondary)]">
-                    Aucun article en stock. Cliquez sur « Nouvel article » pour démarrer votre catalogue.
+                    {data.products.length === 0
+                      ? 'Aucun article en stock. Cliquez sur « Nouvel article » pour démarrer votre catalogue.'
+                      : 'Aucun article ne correspond à votre recherche ou au filtre sélectionné.'}
                   </td>
                 </tr>
               )}
             </tbody>
           </table>
         </Panel>
+        </div>
       )}
 
       {tab === 'movements' && (

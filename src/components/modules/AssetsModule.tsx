@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
-import { Paperclip, Pencil, Plus, Trash2, Wrench } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Paperclip, Pencil, Plus, Search, Trash2, Wrench } from 'lucide-react';
 import { apiRequest } from '../../api/client';
+import { matchesSearch, sortItems } from '../../domain/collectionTools';
 import { hasPermission } from '../../domain/rbac';
 import type { Asset, MaintenanceRecord, RoleKey } from '../../types/domain';
-import { Button, ConfirmDeleteModal, CurrencyText, Field, LoadingRows, Modal, Panel, SectionHeader, StatusText, inputCls } from '../ui/Primitives';
+import { Button, ConfirmDeleteModal, CurrencyText, EmptyState, Field, LoadingRows, Modal, Panel, SectionHeader, StatusText, inputCls } from '../ui/Primitives';
 import { EntityDocumentsDrawer } from '../EntityDocumentsDrawer';
 
 const CONDITION_META: Record<Asset['conditionState'], { label: string; tone: 'success' | 'warning' | 'danger' }> = {
@@ -38,6 +39,10 @@ export function AssetsModule({
   const [maintenance, setMaintenance] = useState<MaintenanceRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [kindFilter, setKindFilter] = useState<'ALL' | Asset['kind']>('ALL');
+  const [conditionFilter, setConditionFilter] = useState<'ALL' | Asset['conditionState']>('ALL');
+  const [sortBy, setSortBy] = useState<'name' | 'maintenance' | 'cost' | 'usage'>('name');
 
   // Create / edit asset modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -270,6 +275,27 @@ export function AssetsModule({
     }
   }
 
+  const visibleAssets = useMemo(() => {
+    const filtered = assets.filter((a) => {
+      if (kindFilter !== 'ALL' && a.kind !== kindFilter) return false;
+      if (conditionFilter !== 'ALL' && a.conditionState !== conditionFilter) return false;
+      return matchesSearch(
+        [a.code, a.name, a.category, a.registrationNumber, a.assignedTo, a.notes],
+        searchQuery
+      );
+    });
+    switch (sortBy) {
+      case 'maintenance':
+        return sortItems(filtered, (a) => a.nextMaintenanceDate || '9999-12-31', 'asc');
+      case 'cost':
+        return sortItems(filtered, (a) => a.totalCostMinor, 'desc');
+      case 'usage':
+        return sortItems(filtered, (a) => a.usageHoursOrKm, 'desc');
+      default:
+        return sortItems(filtered, (a) => a.name, 'asc');
+    }
+  }, [assets, searchQuery, kindFilter, conditionFilter, sortBy]);
+
   if (loading) return <LoadingRows count={4} />;
 
   return (
@@ -288,13 +314,71 @@ export function AssetsModule({
       />
 
       {loadError && (
-        <Panel className="border border-red-500/40 bg-red-500/10 p-4 text-sm text-red-400">
+        <Panel className="border border-[var(--danger)]/40 bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger)]">
           {loadError}
         </Panel>
       )}
 
+      <Panel className="p-3.5 grid gap-3 md:grid-cols-12 items-center">
+        <label className="relative block md:col-span-5">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+          <input
+            aria-label="Rechercher un véhicule ou équipement"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Code, nom, immatriculation, affectation…"
+            className={`pl-9 ${inputCls}`}
+          />
+        </label>
+        <div className="md:col-span-2">
+          <select
+            aria-label="Filtrer par type"
+            value={kindFilter}
+            onChange={(e) => setKindFilter(e.target.value as 'ALL' | Asset['kind'])}
+            className={inputCls}
+          >
+            <option value="ALL">Tous types</option>
+            <option value="VEHICLE">Véhicules</option>
+            <option value="EQUIPMENT">Équipements</option>
+          </select>
+        </div>
+        <div className="md:col-span-3">
+          <select
+            aria-label="Filtrer par état"
+            value={conditionFilter}
+            onChange={(e) => setConditionFilter(e.target.value as 'ALL' | Asset['conditionState'])}
+            className={inputCls}
+          >
+            <option value="ALL">Tous états</option>
+            <option value="EXCELLENT">Excellent</option>
+            <option value="GOOD">Opérationnel</option>
+            <option value="MAINTENANCE">En maintenance</option>
+            <option value="OUT_OF_SERVICE">Hors service</option>
+          </select>
+        </div>
+        <div className="md:col-span-2">
+          <select
+            aria-label="Trier le parc"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'name' | 'maintenance' | 'cost' | 'usage')}
+            className={inputCls}
+          >
+            <option value="name">Nom (A–Z)</option>
+            <option value="maintenance">Maintenance proche</option>
+            <option value="cost">Coût décroissant</option>
+            <option value="usage">Compteur élevé</option>
+          </select>
+        </div>
+      </Panel>
+
+      {visibleAssets.length === 0 ? (
+        <EmptyState
+          title="Aucun véhicule ou équipement trouvé"
+          description={assets.length === 0 ? 'Ajoutez votre premier véhicule ou équipement pour suivre sa maintenance.' : 'Ajustez votre recherche ou vos filtres pour afficher des éléments.'}
+        />
+      ) : (
       <div className="grid gap-4 md:grid-cols-2">
-        {assets.map((a) => {
+        {visibleAssets.map((a) => {
           const meta = CONDITION_META[a.conditionState] || { label: a.conditionState, tone: 'warning' as const };
           return (
             <Panel key={a.id} className="p-5 space-y-3">
@@ -384,6 +468,7 @@ export function AssetsModule({
           );
         })}
       </div>
+      )}
 
       <Panel className="p-6 space-y-3">
         <h3 className="font-display text-base font-semibold text-[var(--text-primary)]">Historique de maintenance</h3>

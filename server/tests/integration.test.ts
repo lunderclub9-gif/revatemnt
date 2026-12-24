@@ -198,7 +198,7 @@ describe('API auth, document lifecycle, safe deletions, and admin guards', () =>
     for (const table of ['users', 'partners', 'projects', 'activities', 'invoices', 'contracts', 'employees', 'assets', 'stock_products', 'tasks', 'calendar_events', 'documents', 'notifications']) {
       assert.equal(count(table), 0, `Expected ${table} to start empty`);
     }
-    assert.equal(count('notification_rules'), 9);
+    assert.equal(count('notification_rules'), 13);
     const settings = db.prepare('SELECT company_name, legal_form, tax_id, address, phone, email, currency FROM company_settings WHERE id = ?').get('default') as Record<string, string>;
     assert.equal(settings.company_name, '');
     assert.equal(settings.legal_form, '');

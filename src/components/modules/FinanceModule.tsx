@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
-import { Plus, Trash2, CreditCard, Download, Printer, Receipt, Paperclip, ArrowRightLeft, Briefcase } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Plus, Trash2, CreditCard, Download, Printer, Receipt, Paperclip, ArrowRightLeft, Briefcase, Search } from 'lucide-react';
 import { apiRequest, downloadCsv } from '../../api/client';
+import { matchesSearch, sortItems } from '../../domain/collectionTools';
 import { computeInvoiceTotals, computeLineAmounts, formatMoney } from '../../domain/finance';
 import { INVOICE_STATUS_LABELS } from '../../i18n/strings';
 import { hasPermission } from '../../domain/rbac';
@@ -44,6 +45,10 @@ export function FinanceModule({
   const [tab, setTab] = useState<'invoices' | 'payments' | 'expenses' | 'accounts'>('invoices');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [invoiceQuery, setInvoiceQuery] = useState('');
+  const [invTypeFilter, setInvTypeFilter] = useState<'ALL' | 'INVOICE' | 'QUOTE'>('ALL');
+  const [invStatusFilter, setInvStatusFilter] = useState<'ALL' | Invoice['status']>('ALL');
+  const [invSort, setInvSort] = useState<'date' | 'amount' | 'due'>('date');
 
   const [invModalOpen, setInvModalOpen] = useState(false);
   const [invType, setInvType] = useState<'INVOICE' | 'QUOTE'>('INVOICE');
@@ -289,6 +294,17 @@ export function FinanceModule({
     }
   }
 
+  const visibleInvoices = useMemo(() => {
+    const base = (data?.invoices ?? []).filter((inv) => {
+      if (invTypeFilter !== 'ALL' && inv.type !== invTypeFilter) return false;
+      if (invStatusFilter !== 'ALL' && inv.status !== invStatusFilter) return false;
+      return matchesSearch([inv.number, inv.customerName, inv.projectName, inv.notes], invoiceQuery);
+    });
+    if (invSort === 'amount') return sortItems(base, (inv) => inv.totalTtcMinor, 'desc');
+    if (invSort === 'due') return sortItems(base, (inv) => inv.dueDate || '9999-12-31', 'asc');
+    return sortItems(base, (inv) => inv.issueDate, 'desc');
+  }, [data?.invoices, invoiceQuery, invTypeFilter, invStatusFilter, invSort]);
+
   if (loading || !data) return <LoadingRows count={6} />;
 
   const totalBilled = data.invoices
@@ -406,6 +422,59 @@ export function FinanceModule({
       </div>
 
       {tab === 'invoices' && (
+        <div className="space-y-3">
+          <Panel className="p-3.5 grid gap-3 md:grid-cols-12 items-center">
+            <label className="relative block md:col-span-5">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                aria-label="Rechercher une facture ou un devis"
+                value={invoiceQuery}
+                onChange={(e) => setInvoiceQuery(e.target.value)}
+                placeholder="Numéro, client, chantier…"
+                className={`pl-9 ${inputCls}`}
+              />
+            </label>
+            <div className="md:col-span-2">
+              <select
+                aria-label="Filtrer par type de pièce"
+                value={invTypeFilter}
+                onChange={(e) => setInvTypeFilter(e.target.value as 'ALL' | 'INVOICE' | 'QUOTE')}
+                className={inputCls}
+              >
+                <option value="ALL">Tout</option>
+                <option value="INVOICE">Factures</option>
+                <option value="QUOTE">Devis</option>
+              </select>
+            </div>
+            <div className="md:col-span-3">
+              <select
+                aria-label="Filtrer par statut"
+                value={invStatusFilter}
+                onChange={(e) => setInvStatusFilter(e.target.value as 'ALL' | Invoice['status'])}
+                className={inputCls}
+              >
+                <option value="ALL">Tous statuts</option>
+                <option value="DRAFT">Brouillon</option>
+                <option value="SENT">Envoyée</option>
+                <option value="PARTIAL">Partielle</option>
+                <option value="PAID">Payée</option>
+                <option value="OVERDUE">En retard</option>
+                <option value="CANCELLED">Annulée</option>
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <select
+                aria-label="Trier les pièces"
+                value={invSort}
+                onChange={(e) => setInvSort(e.target.value as 'date' | 'amount' | 'due')}
+                className={inputCls}
+              >
+                <option value="date">Date récente</option>
+                <option value="amount">Montant TTC</option>
+                <option value="due">Échéance proche</option>
+              </select>
+            </div>
+          </Panel>
         <Panel className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead>
@@ -420,7 +489,7 @@ export function FinanceModule({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {data.invoices.map((inv) => {
+              {visibleInvoices.map((inv) => {
                 const remaining = inv.totalTtcMinor - inv.paidMinor;
                 const tone =
                   inv.status === 'PAID'
@@ -531,9 +600,19 @@ export function FinanceModule({
                   </tr>
                 );
               })}
+              {visibleInvoices.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-5 py-8 text-center text-xs text-[var(--text-secondary)]">
+                    {data.invoices.length === 0
+                      ? 'Aucune pièce enregistrée. Cliquez sur « Devis / facture » pour commencer.'
+                      : 'Aucune pièce ne correspond à votre recherche ou à vos filtres.'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </Panel>
+        </div>
       )}
 
       {tab === 'payments' && (

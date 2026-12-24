@@ -50,8 +50,10 @@ import type {
   ModuleResource,
   NotificationItem,
   OutboxOperation,
+  UserNotificationPreferences,
   UserProfile,
 } from './types/domain';
+import { dispatchDesktopNotifications } from './services/desktopNotifications';
 import { AccountModal } from './components/AccountModal';
 import { AuthScreen } from './components/AuthScreen';
 import { ContextPanel, type ContextSelection } from './components/ContextPanel';
@@ -227,9 +229,30 @@ export default function App() {
 
   useEffect(() => {
     if (!user || isOffline) return;
-    apiRequest<NotificationItem[]>('/api/notifications')
-      .then(setNotifications)
-      .catch(() => {});
+    let active = true;
+    const syncNotifications = async () => {
+      try {
+        const [list, prefs] = await Promise.all([
+          apiRequest<NotificationItem[]>('/api/notifications'),
+          apiRequest<UserNotificationPreferences>('/api/notifications/preferences').catch(() => null),
+        ]);
+        if (!active) return;
+        setNotifications(list);
+        await dispatchDesktopNotifications(list, prefs, (targetModule) => {
+          navigateTo(targetModule);
+        });
+      } catch {
+        // Ignore transient network errors during background poll
+      }
+    };
+    void syncNotifications();
+    const timer = window.setInterval(() => {
+      void syncNotifications();
+    }, 60_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [user, activeModule, isOffline]);
 
   async function handleLogout() {
@@ -519,7 +542,7 @@ export default function App() {
           />
         );
       case 'notifications':
-        return <NotificationsModule role={user.role} onNavigate={navigateTo} />;
+        return <NotificationsModule role={user.role} onNavigate={navigateTo} onNotificationsChanged={setNotifications} />;
       case 'contracts':
         return <ContractsModule role={user.role} />;
       case 'documents':

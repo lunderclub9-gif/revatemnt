@@ -6,6 +6,8 @@ import { requireAuth, requirePermission } from '../auth';
 import { runMonitoringChecks } from '../monitor';
 import { computeInvoiceTotals, computeLineAmounts, resolvePaymentStatus } from '../../src/domain/finance';
 import { hasPermission } from '../../src/domain/rbac';
+import { classifyNotificationCategory, normalizeIntervals, shouldNotifyForPreferences } from '../../src/domain/reminders';
+import type { NotificationCategory, PriorityLevel } from '../../src/types/domain';
 
 export const operationsRouter = Router();
 operationsRouter.use(requireAuth);
@@ -1554,30 +1556,291 @@ operationsRouter.post('/approvals/:id/decide', requirePermission('approvals', 'a
 });
 
 // --- NOTIFICATIONS & REMINDER RULES ---
+const DEFAULT_NOTIF_CATEGORIES: Record<NotificationCategory, boolean> = {
+  URGENT: true,
+  DEADLINE: true,
+  STOCK: true,
+  FINANCE: true,
+  HR: true,
+  GENERAL: true,
+};
+
+function loadUserNotificationPrefs(userId: string) {
+  const db = getDb();
+  const row = db
+    .prepare('SELECT * FROM user_notification_preferences WHERE user_id = ?')
+    .get(userId) as Record<string, unknown> | undefined;
+  let categories: Record<NotificationCategory, boolean> = { ...DEFAULT_NOTIF_CATEGORIES };
+  if (row?.categories_json && typeof row.categories_json === 'string') {
+    try {
+      const parsed = JSON.parse(row.categories_json) as Partial<Record<NotificationCategory, boolean>>;
+      categories = {
+        URGENT: parsed.URGENT !== false,
+        DEADLINE: parsed.DEADLINE !== false,
+        STOCK: parsed.STOCK !== false,
+        FINANCE: parsed.FINANCE !== false,
+        HR: parsed.HR !== false,
+        GENERAL: parsed.GENERAL !== false,
+      };
+    } catch {
+      categories = { ...DEFAULT_NOTIF_CATEGORIES };
+    }
+  }
+  const minPriority = (row?.min_priority ? String(row.min_priority) : 'LOW') as PriorityLevel;
+  return {
+    desktopEnabled: row ? Number(row.desktop_enabled) === 1 : true,
+    mobileEnabled: row ? Number(row.mobile_enabled) === 1 : true,
+    minPriority: (['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(minPriority) ? minPriority : 'LOW') as PriorityLevel,
+    quietHoursEnabled: row ? Number(row.quiet_hours_enabled) === 1 : false,
+    quietStartHour: row ? Number(row.quiet_start_hour) : 22,
+    quietEndHour: row ? Number(row.quiet_end_hour) : 7,
+    categories,
+    updatedAt: row?.updated_at ? String(row.updated_at) : undefined,
+  };
+}
+
+function mapNotificationRow(n: Record<string, unknown>) {
+  const priority = String(n.priority) as PriorityLevel;
+  const linkedModule = String(n.linked_module);
+  const title = String(n.title);
+  const rawCategory = n.category ? String(n.category) : '';
+  const category = (['URGENT', 'DEADLINE', 'STOCK', 'FINANCE', 'HR', 'GENERAL'].includes(rawCategory) && rawCategory !== 'GENERAL'
+    ? rawCategory
+    : classifyNotificationCategory(linkedModule, priority, title)) as NotificationCategory;
+  return {
+    id: String(n.id),
+    dedupeKey: String(n.dedupe_key),
+    title,
+    summary: String(n.summary),
+    priority,
+    category,
+    ruleKey: n.rule_key ? String(n.rule_key) : null,
+    eventKey: n.event_key ? String(n.event_key) : null,
+    intervalDays: n.interval_days !== null && n.interval_days !== undefined ? Number(n.interval_days) : null,
+    dueDate: n.due_date ? String(n.due_date) : null,
+    isRead: Number(n.is_read) === 1,
+    isArchived: Number(n.is_archived) === 1,
+    sensitive: Number(n.sensitive) === 1,
+    linkedModule,
+    linkedId: n.linked_id ? String(n.linked_id) : null,
+    createdAt: String(n.created_at),
+  };
+}
+
 operationsRouter.get('/notifications', requirePermission('notifications', 'view'), (req, res) => {
   const db = getDb();
   const role = req.auth!.user.role;
   const includeArchived = req.query.includeArchived === 'true';
+  const unreadOnly = req.query.unreadOnly === 'true';
+  const categoryFilter = typeof req.query.category === 'string' ? req.query.category.toUpperCase() : '';
+  const filter = typeof req.query.filter === 'string' ? req.query.filter.toLowerCase() : '';
+
   const rows = db
     .prepare(
       `SELECT * FROM notifications
-       WHERE ${includeArchived ? '1=1' : 'is_archived = 0'} AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))
-       ORDER BY created_at DESC LIMIT 120`
+       WHERE ${includeArchived || filter === 'archived' ? '1=1' : 'is_archived = 0'}
+         AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))
+       ORDER BY created_at DESC LIMIT 200`
     )
-    .all(role, role);
+    .all(role, role) as Array<Record<string, unknown>>;
+
+  let items = rows.map(mapNotificationRow);
+  if (unreadOnly || filter === 'unread') {
+    items = items.filter((n) => !n.isArchived && !n.isRead);
+  } else if (filter === 'archived') {
+    items = items.filter((n) => n.isArchived);
+  } else if (filter === 'urgent') {
+    items = items.filter((n) => !n.isArchived && (n.priority === 'URGENT' || n.priority === 'HIGH' || n.category === 'URGENT'));
+  } else if (filter === 'deadlines') {
+    items = items.filter((n) => !n.isArchived && (n.category === 'DEADLINE' || n.linkedModule === 'contracts' || n.linkedModule === 'assets' || n.linkedModule === 'documents' || n.linkedModule === 'projects' || n.linkedModule === 'planning' || n.linkedModule === 'calendar'));
+  } else if (filter === 'stock') {
+    items = items.filter((n) => !n.isArchived && (n.category === 'STOCK' || n.linkedModule === 'stock'));
+  } else if (filter === 'finance') {
+    items = items.filter((n) => !n.isArchived && (n.category === 'FINANCE' || n.linkedModule === 'finance'));
+  } else if (filter === 'hr') {
+    items = items.filter((n) => !n.isArchived && (n.category === 'HR' || n.linkedModule === 'hr'));
+  }
+
+  if (categoryFilter && ['URGENT', 'DEADLINE', 'STOCK', 'FINANCE', 'HR', 'GENERAL'].includes(categoryFilter)) {
+    items = items.filter((n) => n.category === categoryFilter);
+  }
+
+  res.json(items);
+});
+
+operationsRouter.get('/notifications/unread-count', requirePermission('notifications', 'view'), (req, res) => {
+  const db = getDb();
+  const role = req.auth!.user.role;
+  const rows = db
+    .prepare(
+      `SELECT id, linked_module, priority, category, title FROM notifications
+       WHERE is_archived = 0 AND is_read = 0 AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))`
+    )
+    .all(role, role) as Array<Record<string, unknown>>;
+  const prefs = loadUserNotificationPrefs(req.auth!.user.id);
+  let urgent = 0;
+  let matchingPrefs = 0;
+  for (const row of rows) {
+    const priority = String(row.priority) as PriorityLevel;
+    const category = (row.category && String(row.category) !== 'GENERAL'
+      ? String(row.category)
+      : classifyNotificationCategory(String(row.linked_module), priority, String(row.title))) as NotificationCategory;
+    if (priority === 'URGENT' || priority === 'HIGH') urgent += 1;
+    if (shouldNotifyForPreferences(priority, category, prefs)) matchingPrefs += 1;
+  }
+  res.json({ unread: rows.length, urgent, matchingPrefs });
+});
+
+operationsRouter.get('/notifications/preferences', requirePermission('notifications', 'view'), (req, res) => {
+  res.json(loadUserNotificationPrefs(req.auth!.user.id));
+});
+
+operationsRouter.put('/notifications/preferences', requirePermission('notifications', 'view'), (req, res) => {
+  const schema = z.object({
+    desktopEnabled: z.boolean().optional(),
+    mobileEnabled: z.boolean().optional(),
+    minPriority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
+    quietHoursEnabled: z.boolean().optional(),
+    quietStartHour: z.number().int().min(0).max(23).optional(),
+    quietEndHour: z.number().int().min(0).max(23).optional(),
+    categories: z
+      .object({
+        URGENT: z.boolean().optional(),
+        DEADLINE: z.boolean().optional(),
+        STOCK: z.boolean().optional(),
+        FINANCE: z.boolean().optional(),
+        HR: z.boolean().optional(),
+        GENERAL: z.boolean().optional(),
+      })
+      .optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Préférences invalides.' });
+    return;
+  }
+  const current = loadUserNotificationPrefs(req.auth!.user.id);
+  const d = parsed.data;
+  const next = {
+    desktopEnabled: d.desktopEnabled ?? current.desktopEnabled,
+    mobileEnabled: d.mobileEnabled ?? current.mobileEnabled,
+    minPriority: d.minPriority ?? current.minPriority,
+    quietHoursEnabled: d.quietHoursEnabled ?? current.quietHoursEnabled,
+    quietStartHour: d.quietStartHour ?? current.quietStartHour,
+    quietEndHour: d.quietEndHour ?? current.quietEndHour,
+    categories: {
+      ...current.categories,
+      ...(d.categories || {}),
+    },
+  };
+  const now = new Date().toISOString();
+  getDb()
+    .prepare(
+      `INSERT INTO user_notification_preferences (user_id, desktop_enabled, mobile_enabled, min_priority, quiet_hours_enabled, quiet_start_hour, quiet_end_hour, categories_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(user_id) DO UPDATE SET
+         desktop_enabled = excluded.desktop_enabled,
+         mobile_enabled = excluded.mobile_enabled,
+         min_priority = excluded.min_priority,
+         quiet_hours_enabled = excluded.quiet_hours_enabled,
+         quiet_start_hour = excluded.quiet_start_hour,
+         quiet_end_hour = excluded.quiet_end_hour,
+         categories_json = excluded.categories_json,
+         updated_at = excluded.updated_at`
+    )
+    .run(
+      req.auth!.user.id,
+      next.desktopEnabled ? 1 : 0,
+      next.mobileEnabled ? 1 : 0,
+      next.minPriority,
+      next.quietHoursEnabled ? 1 : 0,
+      next.quietStartHour,
+      next.quietEndHour,
+      JSON.stringify(next.categories),
+      now
+    );
+  res.json({ ...next, updatedAt: now });
+});
+
+operationsRouter.get('/notifications/deliveries', requirePermission('notifications', 'view'), (req, res) => {
+  const db = getDb();
+  const isAdmin = req.auth!.user.role === 'OWNER' || req.auth!.user.role === 'ADMIN';
+  const rows = (
+    isAdmin
+      ? db
+          .prepare(
+            `SELECT d.*, n.title AS notification_title
+             FROM notification_deliveries d
+             LEFT JOIN notifications n ON n.id = d.notification_id
+             ORDER BY d.attempted_at DESC LIMIT 60`
+          )
+          .all()
+      : db
+          .prepare(
+            `SELECT d.*, n.title AS notification_title
+             FROM notification_deliveries d
+             LEFT JOIN notifications n ON n.id = d.notification_id
+             WHERE d.user_id = ?
+             ORDER BY d.attempted_at DESC LIMIT 60`
+          )
+          .all(req.auth!.user.id)
+  ) as Array<Record<string, unknown>>;
+
   res.json(
-    rows.map((n) => ({
-      id: String(n.id),
-      dedupeKey: String(n.dedupe_key),
-      title: String(n.title),
-      summary: String(n.summary),
-      priority: String(n.priority),
-      isRead: Number(n.is_read) === 1,
-      isArchived: Number(n.is_archived) === 1,
-      sensitive: Number(n.sensitive) === 1,
-      linkedModule: String(n.linked_module),
-      linkedId: n.linked_id ? String(n.linked_id) : null,
-      createdAt: String(n.created_at),
+    rows.map((r) => ({
+      id: String(r.id),
+      notificationId: String(r.notification_id),
+      notificationTitle: r.notification_title ? String(r.notification_title) : undefined,
+      userId: String(r.user_id),
+      channel: String(r.channel),
+      status: String(r.status),
+      detail: String(r.detail || ''),
+      attemptedAt: String(r.attempted_at),
+    }))
+  );
+});
+
+operationsRouter.post('/notifications/deliveries', requirePermission('notifications', 'view'), (req, res) => {
+  const schema = z.object({
+    notificationId: z.string().min(1).max(80),
+    channel: z.enum(['IN_APP', 'WINDOWS_DESKTOP', 'ANDROID_PUSH']),
+    status: z.enum(['DELIVERED', 'SKIPPED', 'PERMISSION_DENIED', 'ERROR']),
+    detail: z.string().max(240).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Rapport de livraison invalide.' });
+    return;
+  }
+  const db = getDb();
+  const id = `dlv-${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO notification_deliveries (id, notification_id, user_id, channel, status, detail, attempted_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, parsed.data.notificationId, req.auth!.user.id, parsed.data.channel, parsed.data.status, parsed.data.detail || '', now);
+  db.prepare(
+    'DELETE FROM notification_deliveries WHERE id NOT IN (SELECT id FROM notification_deliveries ORDER BY attempted_at DESC LIMIT 500)'
+  ).run();
+  res.status(201).json({ ok: true, id, attemptedAt: now });
+});
+
+operationsRouter.get('/notifications/runs', requirePermission('notifications', 'view'), (_req, res) => {
+  const rows = getDb()
+    .prepare('SELECT * FROM monitor_runs ORDER BY finished_at DESC LIMIT 25')
+    .all() as Array<Record<string, unknown>>;
+  res.json(
+    rows.map((r) => ({
+      id: String(r.id),
+      triggerSource: String(r.trigger_source),
+      startedAt: String(r.started_at),
+      finishedAt: String(r.finished_at),
+      scannedCount: Number(r.scanned_count),
+      insertedCount: Number(r.inserted_count),
+      skippedDuplicates: Number(r.skipped_duplicates),
+      errorCount: Number(r.error_count),
+      errorMessage: r.error_message ? String(r.error_message) : null,
+      gapMinutes: r.gap_minutes !== null && r.gap_minutes !== undefined ? Number(r.gap_minutes) : null,
     }))
   );
 });
@@ -1585,27 +1848,44 @@ operationsRouter.get('/notifications', requirePermission('notifications', 'view'
 operationsRouter.post('/notifications/mark-all-read', requirePermission('notifications', 'edit'), (req, res) => {
   const db = getDb();
   const role = req.auth!.user.role;
-  db.prepare(
+  const result = db.prepare(
     `UPDATE notifications SET is_read = 1
      WHERE is_archived = 0 AND is_read = 0 AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))`
   ).run(role, role);
-  res.json({ ok: true });
+  res.json({ ok: true, updated: Number(result.changes ?? 0) });
 });
 
 operationsRouter.get('/notifications/rules', requirePermission('notifications', 'view'), (_req, res) => {
   const db = getDb();
-  const rows = db.prepare('SELECT * FROM notification_rules ORDER BY rule_key ASC').all();
+  const rows = db.prepare('SELECT * FROM notification_rules ORDER BY rule_key ASC').all() as Array<Record<string, unknown>>;
   res.json(
-    rows.map((r) => ({
-      ruleKey: String(r.rule_key),
-      label: String(r.label),
-      description: String(r.description),
-      daysAhead: Number(r.days_ahead),
-      priority: String(r.priority),
-      enabled: Number(r.enabled) === 1,
-      repeatIntervalHours: Number(r.repeat_interval_hours),
-      lastRunAt: r.last_run_at ? String(r.last_run_at) : null,
-    }))
+    rows.map((r) => {
+      const daysAhead = Number(r.days_ahead);
+      let intervalsDays: number[] = [daysAhead];
+      if (typeof r.intervals_json === 'string' && r.intervals_json.trim().startsWith('[')) {
+        try {
+          const parsed = JSON.parse(r.intervals_json);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            intervalsDays = normalizeIntervals(parsed.map(Number), daysAhead);
+          }
+        } catch {
+          intervalsDays = [daysAhead];
+        }
+      }
+      return {
+        ruleKey: String(r.rule_key),
+        label: String(r.label),
+        description: String(r.description),
+        category: (r.category ? String(r.category) : 'DEADLINE') as NotificationCategory,
+        daysAhead,
+        intervalsDays,
+        overdueEnabled: r.overdue_enabled === undefined ? true : Number(r.overdue_enabled) === 1,
+        priority: String(r.priority),
+        enabled: Number(r.enabled) === 1,
+        repeatIntervalHours: Number(r.repeat_interval_hours),
+        lastRunAt: r.last_run_at ? String(r.last_run_at) : null,
+      };
+    })
   );
 });
 
@@ -1613,6 +1893,8 @@ operationsRouter.patch('/notifications/rules/:ruleKey', requirePermission('admin
   const ruleKey = String(req.params.ruleKey);
   const schema = z.object({
     daysAhead: z.number().int().min(0).max(365).optional(),
+    intervalsDays: z.array(z.number().int().min(0).max(365)).min(1).max(12).optional(),
+    overdueEnabled: z.boolean().optional(),
     priority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
     enabled: z.boolean().optional(),
     repeatIntervalHours: z.number().int().min(1).max(720).optional(),
@@ -1629,33 +1911,49 @@ operationsRouter.patch('/notifications/rules/:ruleKey', requirePermission('admin
     return;
   }
   const d = parsed.data;
+  const nextIntervals = d.intervalsDays
+    ? normalizeIntervals(d.intervalsDays, d.daysAhead ?? Number(existing.days_ahead))
+    : undefined;
+  const nextDaysAhead = nextIntervals ? nextIntervals[0] : (d.daysAhead ?? Number(existing.days_ahead));
+  const nextIntervalsJson = nextIntervals
+    ? JSON.stringify(nextIntervals)
+    : (d.daysAhead !== undefined ? JSON.stringify([d.daysAhead]) : String(existing.intervals_json || JSON.stringify([nextDaysAhead])));
+
   db.prepare(
     `UPDATE notification_rules
-     SET days_ahead = ?, priority = ?, enabled = ?, repeat_interval_hours = ?
+     SET days_ahead = ?, intervals_json = ?, overdue_enabled = ?, priority = ?, enabled = ?, repeat_interval_hours = ?
      WHERE rule_key = ?`
   ).run(
-    d.daysAhead ?? Number(existing.days_ahead),
+    nextDaysAhead,
+    nextIntervalsJson,
+    d.overdueEnabled === undefined ? Number(existing.overdue_enabled ?? 1) : (d.overdueEnabled ? 1 : 0),
     d.priority ?? String(existing.priority),
     d.enabled === undefined ? Number(existing.enabled) : d.enabled ? 1 : 0,
     d.repeatIntervalHours ?? Number(existing.repeat_interval_hours),
     ruleKey
   );
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'NOTIFICATION_RULE_UPDATED', 'notifications', ruleKey, `Règle « ${String(existing.label)} » mise à jour.`);
-  res.json({ ok: true, ruleKey });
+  res.json({ ok: true, ruleKey, daysAhead: nextDaysAhead, intervalsDays: JSON.parse(nextIntervalsJson) });
 });
 
 operationsRouter.post('/notifications/run-checks', requirePermission('notifications', 'edit'), (req, res) => {
-  const result = runMonitoringChecks();
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MONITORING_RUN', 'notifications', 'scheduler', `Contrôle manuel des échéances (${result.inserted} alerte(s) générée(s)).`);
+  const result = runMonitoringChecks('manual');
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MONITORING_RUN', 'notifications', 'scheduler', `Contrôle manuel des échéances (${result.inserted} alerte(s) générée(s), ${result.skippedDuplicates} doublon(s) ignoré(s)).`);
   res.json({ ok: true, ...result, created: result.inserted, scanned: result.alertsEvaluated });
 });
 
 operationsRouter.patch('/notifications/:id', requirePermission('notifications', 'edit'), (req, res) => {
+  const id = String(req.params.id);
   const db = getDb();
+  const existing = db.prepare('SELECT id FROM notifications WHERE id = ?').get(id);
+  if (!existing) {
+    res.status(404).json({ error: 'Notification introuvable.' });
+    return;
+  }
   const isRead = req.body?.isRead !== undefined ? (req.body.isRead ? 1 : 0) : null;
   const isArchived = req.body?.isArchived !== undefined ? (req.body.isArchived ? 1 : 0) : null;
-  if (isRead !== null) db.prepare('UPDATE notifications SET is_read = ? WHERE id = ?').run(isRead, String(req.params.id));
-  if (isArchived !== null) db.prepare('UPDATE notifications SET is_archived = ? WHERE id = ?').run(isArchived, String(req.params.id));
+  if (isRead !== null) db.prepare('UPDATE notifications SET is_read = ? WHERE id = ?').run(isRead, id);
+  if (isArchived !== null) db.prepare('UPDATE notifications SET is_archived = ? WHERE id = ?').run(isArchived, id);
   res.json({ ok: true });
 });
 

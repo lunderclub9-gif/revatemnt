@@ -751,7 +751,7 @@ export function AdminModule({
                         <span className="truncate">{label}</span>
                       </span>
                       {typeof badge === 'number' && badge > 0 && (
-                        <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                        <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on)]">
                           {badge}
                         </span>
                       )}
