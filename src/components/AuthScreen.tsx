@@ -134,7 +134,8 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
             </div>
           </div>
           <div className="max-w-xl space-y-6">
-            <p className="text-[10px] font-bold uppercase tracking-[0.28em] text-[#e69abd]">NOIR IMPÉRIAL · ESPACE DE PILOTAGE</p>\n            <h1 className="font-display text-4xl xl:text-5xl font-bold leading-[1.12] tracking-[-0.035em] text-[#F9F1F5]">
+            <p className="text-[10px] font-bold uppercase tracking-[0.28em] text-[#e69abd]">NOIR IMPÉRIAL · ESPACE DE PILOTAGE</p>
+            <h1 className="font-display text-4xl xl:text-5xl font-bold leading-[1.12] tracking-[-0.035em] text-[#F9F1F5]">
               Pilotage centralisé de vos chantiers et opérations.
             </h1>
             <p className="max-w-md text-[15px] leading-7 text-[#D8CBD0]">
