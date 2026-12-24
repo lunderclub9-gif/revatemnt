@@ -106,6 +106,7 @@ documentsRouter.get('/documents', requirePermission('documents', 'view'), (req, 
 documentsRouter.post('/documents', requirePermission('documents', 'create'), (req, res) => {
   const schema = z.object({
     title: z.string().min(2).max(160),
+    clientDocumentId: z.string().regex(/^doc-mobile-[0-9a-fA-F-]{36}$/).optional(),
     category: z.enum(DOC_CATEGORIES),
     fileName: z.string().min(3).max(160),
     mimeType: z.string().max(120).optional(),
@@ -150,7 +151,27 @@ documentsRouter.post('/documents', requirePermission('documents', 'create'), (re
     return;
   }
 
-  const id = `doc-${crypto.randomUUID().slice(0, 8)}`;
+  const db = getDb();
+  const requestedDocumentId = parsed.data.clientDocumentId;
+  if (requestedDocumentId) {
+    const existing = db.prepare('SELECT id, uploaded_by, size_bytes, mime_type FROM documents WHERE id = ?')
+      .get(requestedDocumentId) as Record<string, unknown> | undefined;
+    if (existing) {
+      if (String(existing.uploaded_by) !== req.auth!.user.fullName) {
+        res.status(409).json({ error: 'Identifiant de téléversement déjà utilisé.' });
+        return;
+      }
+      res.status(200).json({
+        id: String(existing.id),
+        sizeBytes: Number(existing.size_bytes),
+        mimeType: String(existing.mime_type),
+        duplicate: true
+      });
+      return;
+    }
+  }
+
+  const id = requestedDocumentId || `doc-${crypto.randomUUID().slice(0, 8)}`;
   const safeStoredName = `${id}_v1${ext}`;
   const targetPath = path.resolve(UPLOAD_DIR, safeStoredName);
   if (!targetPath.startsWith(UPLOAD_DIR + path.sep)) {
@@ -160,7 +181,6 @@ documentsRouter.post('/documents', requirePermission('documents', 'create'), (re
 
   fs.writeFileSync(targetPath, buffer);
 
-  const db = getDb();
   const resolvedMime = contentCheck.detectedMimeType || parsed.data.mimeType || 'application/octet-stream';
   const isImage = resolvedMime.startsWith('image/');
   const now = new Date().toISOString();

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Trash2, Pencil, Paperclip, CheckCircle2, XCircle, CalendarClock } from 'lucide-react';
+import { Plus, Trash2, Pencil, Paperclip, CheckCircle2, XCircle, CalendarClock, Search, Users, UserCheck } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { hasPermission } from '../../domain/rbac';
 import type { Employee, LeaveRequest, RoleKey } from '../../types/domain';
@@ -10,12 +10,16 @@ export function HrModule({ role }: { role: RoleKey }) {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [loading, setLoading] = useState(true);
+  const [employeeSearch, setEmployeeSearch] = useState('');
+  const [employeeStatusFilter, setEmployeeStatusFilter] = useState<'ALL' | Employee['status']>('ALL');
+  const [employeeDepartmentFilter, setEmployeeDepartmentFilter] = useState('ALL');
 
   const [empModalOpen, setEmpModalOpen] = useState(false);
   const [editingEmp, setEditingEmp] = useState<Employee | null>(null);
   const [fullName, setFullName] = useState('');
   const [roleTitle, setRoleTitle] = useState('');
   const [department, setDepartment] = useState('Opérations');
+  const [assignedProject, setAssignedProject] = useState('');
   const [contractType, setContractType] = useState<'CDI' | 'CDD' | 'MISSION'>('CDI');
   const [contractEndDate, setContractEndDate] = useState('');
   const [phone, setPhone] = useState('');
@@ -62,6 +66,7 @@ export function HrModule({ role }: { role: RoleKey }) {
     setFullName('');
     setRoleTitle('');
     setDepartment('Opérations');
+    setAssignedProject('');
     setContractType('CDI');
     setContractEndDate('');
     setPhone('');
@@ -76,6 +81,7 @@ export function HrModule({ role }: { role: RoleKey }) {
     setFullName(emp.fullName);
     setRoleTitle(emp.roleTitle);
     setDepartment(emp.department);
+    setAssignedProject(emp.assignedProject || '');
     setContractType(emp.contractType);
     setContractEndDate(emp.contractEndDate || '');
     setPhone(emp.phone);
@@ -91,6 +97,7 @@ export function HrModule({ role }: { role: RoleKey }) {
       fullName: fullName.trim(),
       roleTitle: roleTitle.trim(),
       department: department.trim(),
+      assignedProject: assignedProject.trim() || null,
       contractType,
       contractEndDate: contractEndDate || null,
       phone: phone.trim(),
@@ -152,6 +159,19 @@ export function HrModule({ role }: { role: RoleKey }) {
   if (loading) return <LoadingRows count={4} />;
 
   const todayIso = new Date().toISOString().slice(0, 10);
+  const contractAlertDate = new Date(Date.now() + 45 * 86_400_000).toISOString().slice(0, 10);
+  const departments = Array.from(new Set(employees.map((employee) => employee.department).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'fr'));
+  const normalizedSearch = employeeSearch.trim().toLocaleLowerCase('fr');
+  const filteredEmployees = employees.filter((employee) => {
+    const matchesSearch = !normalizedSearch || [employee.fullName, employee.employeeCode, employee.phone, employee.roleTitle, employee.skills, employee.assignedProject || '']
+      .some((value) => value.toLocaleLowerCase('fr').includes(normalizedSearch));
+    const matchesStatus = employeeStatusFilter === 'ALL' || employee.status === employeeStatusFilter;
+    const matchesDepartment = employeeDepartmentFilter === 'ALL' || employee.department === employeeDepartmentFilter;
+    return matchesSearch && matchesStatus && matchesDepartment;
+  });
+  const activeCount = employees.filter((employee) => employee.status === 'ACTIVE').length;
+  const leaveCount = employees.filter((employee) => employee.status === 'ON_LEAVE').length;
+  const contractAlertCount = employees.filter((employee) => employee.contractEndDate && employee.contractEndDate >= todayIso && employee.contractEndDate <= contractAlertDate).length;
 
   return (
     <div className="space-y-6">
@@ -176,6 +196,22 @@ export function HrModule({ role }: { role: RoleKey }) {
         }
       />
 
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">Effectif total</span><Users className="h-4 w-4 text-[var(--accent)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{employees.length}</p><p className="text-xs text-[var(--text-muted)]">Collaborateurs enregistrés</p></Panel>
+        <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">En activité</span><UserCheck className="h-4 w-4 text-[var(--success)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{activeCount}</p><p className="text-xs text-[var(--text-muted)]">Statut actif</p></Panel>
+        <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">En congé</span><CalendarClock className="h-4 w-4 text-[var(--warning)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{leaveCount}</p><p className="text-xs text-[var(--text-muted)]">Collaborateurs absents</p></Panel>
+        <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">Contrats à surveiller</span><CalendarClock className="h-4 w-4 text-[var(--warning)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{contractAlertCount}</p><p className="text-xs text-[var(--text-muted)]">Échéance dans les 45 jours</p></Panel>
+      </div>
+
+      <Panel className="p-4">
+        <div className="grid gap-3 md:grid-cols-[minmax(220px,1fr)_190px_190px]">
+          <label className="relative block"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" /><input aria-label="Rechercher un collaborateur" value={employeeSearch} onChange={(event) => setEmployeeSearch(event.target.value)} placeholder="Nom, matricule, poste, téléphone, chantier…" className={"pl-9 " + inputCls} /></label>
+          <select aria-label="Filtrer par statut" value={employeeStatusFilter} onChange={(event) => setEmployeeStatusFilter(event.target.value as typeof employeeStatusFilter)} className={inputCls}><option value="ALL">Tous les statuts</option><option value="ACTIVE">Actifs</option><option value="ON_LEAVE">En congé</option><option value="INACTIVE">Inactifs</option></select>
+          <select aria-label="Filtrer par département" value={employeeDepartmentFilter} onChange={(event) => setEmployeeDepartmentFilter(event.target.value)} className={inputCls}><option value="ALL">Tous les départements</option>{departments.map((departmentName) => <option key={departmentName} value={departmentName}>{departmentName}</option>)}</select>
+        </div>
+        <div className="mt-3 flex items-center justify-between gap-3 text-xs text-[var(--text-muted)]"><span>{filteredEmployees.length} / {employees.length} collaborateur(s)</span><button type="button" className="font-medium text-[var(--accent)] hover:underline" onClick={() => { setEmployeeSearch(''); setEmployeeStatusFilter('ALL'); setEmployeeDepartmentFilter('ALL'); }}>Réinitialiser les filtres</button></div>
+      </Panel>
+
       <Panel className="overflow-x-auto">
         <table className="w-full text-left text-sm min-w-[820px]">
           <thead>
@@ -190,7 +226,7 @@ export function HrModule({ role }: { role: RoleKey }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--border-subtle)]">
-            {employees.map((e) => {
+            {filteredEmployees.map((e) => {
               const contractExpiring = Boolean(e.contractEndDate && e.contractEndDate <= new Date(Date.now() + 45 * 86_400_000).toISOString().slice(0, 10));
               return (
                 <tr key={e.id}>
@@ -247,6 +283,9 @@ export function HrModule({ role }: { role: RoleKey }) {
                 </tr>
               );
             })}
+            {filteredEmployees.length === 0 && (
+              <tr><td colSpan={7} className="px-5 py-10 text-center text-sm text-[var(--text-secondary)]">Aucun collaborateur ne correspond à ces filtres.</td></tr>
+            )}
           </tbody>
         </table>
       </Panel>
@@ -298,6 +337,7 @@ export function HrModule({ role }: { role: RoleKey }) {
             <Field label="Nom complet"><input required value={fullName} onChange={(e) => setFullName(e.target.value)} className={inputCls} /></Field>
             <Field label="Intitulé du poste"><input required value={roleTitle} onChange={(e) => setRoleTitle(e.target.value)} className={inputCls} /></Field>
             <Field label="Département"><input required value={department} onChange={(e) => setDepartment(e.target.value)} className={inputCls} /></Field>
+            <Field label="Chantier affecté"><input value={assignedProject} onChange={(e) => setAssignedProject(e.target.value)} placeholder="Nom ou référence du chantier" className={inputCls} /></Field>
             <Field label="Contrat">
               <select value={contractType} onChange={(e) => setContractType(e.target.value as typeof contractType)} className={inputCls}>
                 <option value="CDI">CDI</option>

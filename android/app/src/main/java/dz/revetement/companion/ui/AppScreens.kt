@@ -3,6 +3,8 @@ package dz.revetement.companion.ui
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.util.Base64
@@ -41,12 +43,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import dz.revetement.companion.R
 import dz.revetement.companion.data.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -132,18 +137,89 @@ private fun allowedNextTaskStatuses(current: String): List<String> = when (curre
     else -> emptyList()
 }
 
-private fun formatPhotoPayload(context: Context, uri: Uri): Triple<String, String, String>? {
-    val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-    val ext = when {
-        mime.contains("png", ignoreCase = true) -> ".png"
-        mime.contains("webp", ignoreCase = true) -> ".webp"
-        else -> ".jpg"
+
+private suspend fun uploadPhotoOrQueue(
+    api: ApiClient,
+    queue: PhotoUploadQueue,
+    prepared: Triple<String, String, String>,
+    title: String,
+    projectId: String,
+    projectLabel: String
+): Boolean {
+    val (fileName, mimeType, base64) = prepared
+    val clientDocumentId = "doc-mobile-${java.util.UUID.randomUUID()}"
+    try {
+        api.uploadPhotoDocument(
+            title = title,
+            fileName = fileName,
+            mimeType = mimeType,
+            contentBase64 = base64,
+            projectId = projectId,
+            projectLabel = projectLabel,
+            clientDocumentId = clientDocumentId
+        )
+        return false
+    } catch (error: Exception) {
+        val message = error.message.orEmpty()
+        val retryable = message.contains("Connexion au service indisponible", ignoreCase = true) ||
+            message.contains("Impossible de contacter le service", ignoreCase = true) ||
+            message.contains("met trop de temps", ignoreCase = true) ||
+            message.contains("Connexion sécurisée impossible", ignoreCase = true) ||
+            Regex("HTTP 5[0-9]{2}").containsMatchIn(message)
+        if (!retryable) throw error
+
+        val bytes = Base64.decode(base64, Base64.DEFAULT)
+        queue.enqueue(
+            jpegBytes = bytes,
+            title = title,
+            fileName = fileName,
+            mimeType = mimeType,
+            projectId = projectId,
+            projectLabel = projectLabel,
+            clientDocumentId = clientDocumentId
+        )
+        return true
     }
-    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
+}
+
+private fun formatPhotoPayload(bitmap: Bitmap): Triple<String, String, String>? {
+    val output = ByteArrayOutputStream()
+    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 86, output)) return null
+    val bytes = output.toByteArray()
     if (bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) return null
     val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-    val fileName = "photo_chantier_${System.currentTimeMillis()}$ext"
-    return Triple(fileName, mime, base64)
+    val fileName = "photo_chantier_${System.currentTimeMillis()}_camera.jpg"
+    return Triple(fileName, "image/jpeg", base64)
+}
+
+private fun formatPhotoPayload(context: Context, uri: Uri): Triple<String, String, String>? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    val boundsStream = context.contentResolver.openInputStream(uri) ?: return null
+    boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sampleSize = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > 2560) sampleSize *= 2
+    val bitmap = context.contentResolver.openInputStream(uri)?.use {
+        BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sampleSize })
+    } ?: return null
+    return try {
+        var encoded: ByteArray? = null
+        for (quality in listOf(86, 80, 74, 68, 62)) {
+            val output = ByteArrayOutputStream()
+            if (!bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)) return null
+            val candidate = output.toByteArray()
+            if (candidate.isNotEmpty() && candidate.size <= 7 * 1024 * 1024) {
+                encoded = candidate
+                break
+            }
+        }
+        val bytes = encoded ?: return null
+        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val fileName = "photo_chantier_${System.currentTimeMillis()}_optimized.jpg"
+        Triple(fileName, "image/jpeg", base64)
+    } finally {
+        bitmap.recycle()
+    }
 }
 
 @Composable
@@ -1603,11 +1679,51 @@ private fun ProjectDetailScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val photoQueue = remember { PhotoUploadQueue.shared(context) }
     var logSummary by remember { mutableStateOf("") }
     var logHours by remember { mutableStateOf("4") }
     var savingWorkLog by remember { mutableStateOf(false) }
     var workLogError by remember { mutableStateOf("") }
     var uploadingPhoto by remember { mutableStateOf(false) }
+
+    var cameraPhotoFile by remember { mutableStateOf<File?>(null) }
+    val cameraCapture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { captured ->
+        val photoFile = cameraPhotoFile
+        cameraPhotoFile = null
+        if (!captured || photoFile == null) {
+            photoFile?.delete()
+            return@rememberLauncherForActivityResult
+        }
+        scope.launch {
+            uploadingPhoto = true
+            try {
+                val photoUri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", photoFile)
+                val prepared = withContext(Dispatchers.IO) { formatPhotoPayload(context, photoUri) }
+                if (prepared == null) {
+                    onMessage("Photo invalide ou supérieure à 8 Mo.")
+                    return@launch
+                }
+                val (fileName, mimeType, base64) = prepared
+                val queued = uploadPhotoOrQueue(
+                    api = api,
+                    queue = photoQueue,
+                    prepared = prepared,
+                    title = "Photo ${detail.summary.reference}",
+                    projectId = detail.summary.id,
+                    projectLabel = "${detail.summary.reference} — ${detail.summary.name}"
+                )
+                onMessage(
+                    if (queued) "Photo enregistrée hors ligne. Envoi automatique dès le retour d'Internet."
+                    else "Photo haute résolution ajoutée au dossier chantier."
+                )
+            } catch (err: Exception) {
+                onError(err)
+            } finally {
+                photoFile.delete()
+                uploadingPhoto = false
+            }
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -1620,15 +1736,18 @@ private fun ProjectDetailScreen(
                     return@launch
                 }
                 val (fileName, mimeType, base64) = prepared
-                api.uploadPhotoDocument(
+                val queued = uploadPhotoOrQueue(
+                    api = api,
+                    queue = photoQueue,
+                    prepared = prepared,
                     title = "Photo ${detail.summary.reference}",
-                    fileName = fileName,
-                    mimeType = mimeType,
-                    contentBase64 = base64,
                     projectId = detail.summary.id,
                     projectLabel = "${detail.summary.reference} — ${detail.summary.name}"
                 )
-                onMessage("Photo ajoutée au dossier chantier.")
+                onMessage(
+                    if (queued) "Photo enregistrée hors ligne. Envoi automatique dès le retour d'Internet."
+                    else "Photo ajoutée au dossier chantier."
+                )
             } catch (err: Exception) {
                 onError(err)
             } finally {
@@ -1683,6 +1802,34 @@ private fun ProjectDetailScreen(
                         color = RvtAccent,
                         trackColor = RvtPanelElevated
                     )
+                    Button(
+                        onClick = {
+                            try {
+                                val cameraDirectory = File(context.cacheDir, "camera").apply { mkdirs() }
+                                val photoFile = File.createTempFile("revetement_site_", ".jpg", cameraDirectory)
+                                cameraPhotoFile = photoFile
+                                val photoUri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", photoFile)
+                                cameraCapture.launch(photoUri)
+                            } catch (err: Exception) {
+                                cameraPhotoFile?.delete()
+                                cameraPhotoFile = null
+                                onError(err)
+                            }
+                        },
+                        enabled = !uploadingPhoto,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_camera),
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = RvtTextPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (uploadingPhoto) "Envoi de la photo…" else "Prendre une photo maintenant")
+                    }
                     Button(
                         onClick = { photoPicker.launch("image/*") },
                         enabled = !uploadingPhoto,
