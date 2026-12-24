@@ -1197,12 +1197,12 @@ private fun HomeTab(
                     .clip(RoundedCornerShape(24.dp))
                     .background(
                         Brush.linearGradient(
-                            listOf(Color(0xFF32182C), Color(0xFF1B1421), Color(0xFF111019))
+                            listOf(Color(0xFF3A1A31), Color(0xFF211522), Color(0xFF111019))
                         )
                     )
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.border(1.dp, Color(0xFFB85B83).copy(alpha = 0.24f), RoundedCornerShape(24.dp))
+                    .border(1.dp, Color(0xFFB85B83).copy(alpha = 0.30f), RoundedCornerShape(24.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1542,11 +1542,11 @@ private fun ProjectsTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelectProject(p) },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.95f))
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
