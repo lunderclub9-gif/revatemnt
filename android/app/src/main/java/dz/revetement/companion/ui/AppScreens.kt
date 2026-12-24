@@ -1201,14 +1201,15 @@ private fun HomeTab(
                         )
                     )
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.border(1.dp, Color(0xFFB85B83).copy(alpha = 0.24f), RoundedCornerShape(24.dp))
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = userName.ifBlank { "Collaborateur" },
                         color = RvtTextPrimary,
@@ -1347,12 +1348,25 @@ private fun HomeTab(
         }
 
         item {
-            Text(
-                "Tâches prioritaires",
-                color = RvtTextPrimary,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    "VOTRE ACTIVITÉ",
+                    color = RvtAccentText,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.8.sp
+                )
+                Text(
+                    "Tâches prioritaires",
+                    color = RvtTextPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    Modifier.width(54.dp).height(2.dp)
+                        .background(Brush.horizontalGradient(listOf(RvtAccent, RvtAccent.copy(alpha = 0.05f))), RoundedCornerShape(2.dp))
+                )
+            }
         }
 
         val topTasks = tasks.filter { it.status != "DONE" }.take(3)
@@ -1411,9 +1425,16 @@ private fun KpiCard(
         colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
         border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(label, color = RvtTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(value, color = accent, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        Column(
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Box(
+                Modifier.width(30.dp).height(3.dp)
+                    .background(Brush.horizontalGradient(listOf(accent, accent.copy(alpha = 0.12f))), RoundedCornerShape(4.dp))
+            )
+            Text(label, color = RvtTextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.35.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(value, color = accent, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp)
         }
     }
 }
