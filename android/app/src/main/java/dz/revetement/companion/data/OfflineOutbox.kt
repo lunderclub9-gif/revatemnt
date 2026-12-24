@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.UUID
 
-enum class OutboxMethod { POST }
+enum class OutboxMethod { POST, PATCH }
 
 enum class OutboxItemStatus {
     PENDING,
@@ -34,7 +34,10 @@ data class OutboxItem(
     val createdAtEpochMs: Long = System.currentTimeMillis(),
     val status: OutboxItemStatus = OutboxItemStatus.PENDING,
     val attempts: Int = 0,
-    val lastError: String? = null
+    val lastError: String? = null,
+    val expectedVersion: Int? = null,
+    val nextRetryAtEpochMs: Long = 0L,
+    val deviceId: String? = null
 )
 
 data class SendAttemptResult(
@@ -50,7 +53,18 @@ fun friendlyOutboxLabel(path: String): String = when {
     path.startsWith("/api/notes") -> "Note terrain"
     path.startsWith("/api/tasks") -> "Mise à jour de tâche"
     path.startsWith("/api/calendar") -> "Événement planning"
+    path.startsWith("/api/hr/employees") -> "Fiche collaborateur"
+    path.startsWith("/api/projects") -> "Chantier"
     else -> "Opération en attente"
+}
+
+/**
+ * Capped exponential backoff matching the web client (2s, 4s, 8s... capped at 5 min).
+ */
+fun computeOutboxRetryDelayMs(attempts: Int): Long {
+    val safe = attempts.coerceIn(0, 10)
+    if (safe == 0) return 0L
+    return (2_000L shl (safe - 1)).coerceAtMost(300_000L)
 }
 
 /**
@@ -85,12 +99,24 @@ class OfflineOutbox(private val storageFile: File? = null) {
         }
     }
 
-    fun enqueue(path: String, payloadJson: String): OutboxItem {
-        // Server enforces online confirmation for approvals, payments, and stock moves.
+    fun enqueue(
+        path: String,
+        payloadJson: String,
+        method: OutboxMethod = OutboxMethod.POST,
+        expectedVersion: Int? = null,
+        deviceId: String? = null
+    ): OutboxItem {
+        // Server enforces online confirmation for approvals, payments, payroll, and stock moves.
         require(ALLOWED_OFFLINE_PATHS.any { path.startsWith(it) }) {
             "Cette opération nécessite une confirmation serveur en ligne."
         }
-        val item = OutboxItem(path = path, payloadJson = payloadJson)
+        val item = OutboxItem(
+            path = path,
+            payloadJson = payloadJson,
+            method = method,
+            expectedVersion = expectedVersion,
+            deviceId = deviceId
+        )
         synchronized(stateLock) {
             queue.addLast(item)
             saveToDiskLocked()
@@ -148,9 +174,12 @@ class OfflineOutbox(private val storageFile: File? = null) {
                         queue.removeAt(idx)
                         synced += 1
                     } else {
+                        val nextAttempts = queue[idx].attempts
+                        val backoffMs = if (result.conflict) 0L else computeOutboxRetryDelayMs(nextAttempts)
                         queue[idx] = queue[idx].copy(
                             status = if (result.conflict) OutboxItemStatus.CONFLICT else OutboxItemStatus.FAILED,
-                            lastError = result.error ?: "Échec de synchronisation."
+                            lastError = result.error ?: "Échec de synchronisation.",
+                            nextRetryAtEpochMs = if (backoffMs > 0L) System.currentTimeMillis() + backoffMs else 0L
                         )
                         // Stop draining sequentially after a transport failure to preserve causal order.
                         if (!result.conflict) shouldBreak = true
@@ -213,16 +242,23 @@ class OfflineOutbox(private val storageFile: File? = null) {
                     val statusName = obj.optString("status", OutboxItemStatus.PENDING.name)
                     val parsedStatus = runCatching { OutboxItemStatus.valueOf(statusName) }
                         .getOrDefault(OutboxItemStatus.PENDING)
+                    val methodName = obj.optString("method", OutboxMethod.POST.name)
+                    val parsedMethod = runCatching { OutboxMethod.valueOf(methodName) }
+                        .getOrDefault(OutboxMethod.POST)
                     queue.addLast(
                         OutboxItem(
                             id = obj.getString("id"),
                             path = obj.getString("path"),
                             payloadJson = obj.getString("payloadJson"),
                             idempotencyKey = obj.getString("idempotencyKey"),
+                            method = parsedMethod,
                             createdAtEpochMs = obj.optLong("createdAtEpochMs", System.currentTimeMillis()),
                             status = if (parsedStatus == OutboxItemStatus.SYNCING) OutboxItemStatus.PENDING else parsedStatus,
                             attempts = obj.optInt("attempts", 0),
-                            lastError = obj.optString("lastError").ifBlank { null }
+                            lastError = obj.optString("lastError").ifBlank { null },
+                            expectedVersion = if (obj.has("expectedVersion") && !obj.isNull("expectedVersion")) obj.optInt("expectedVersion") else null,
+                            nextRetryAtEpochMs = obj.optLong("nextRetryAtEpochMs", 0L),
+                            deviceId = obj.optString("deviceId").ifBlank { null }
                         )
                     )
                 }
@@ -240,11 +276,19 @@ class OfflineOutbox(private val storageFile: File? = null) {
                     .put("path", item.path)
                     .put("payloadJson", item.payloadJson)
                     .put("idempotencyKey", item.idempotencyKey)
+                    .put("method", item.method.name)
                     .put("createdAtEpochMs", item.createdAtEpochMs)
                     .put("status", item.status.name)
                     .put("attempts", item.attempts)
+                    .put("nextRetryAtEpochMs", item.nextRetryAtEpochMs)
                 if (!item.lastError.isNullOrBlank()) {
                     obj.put("lastError", item.lastError)
+                }
+                if (item.expectedVersion != null) {
+                    obj.put("expectedVersion", item.expectedVersion)
+                }
+                if (!item.deviceId.isNullOrBlank()) {
+                    obj.put("deviceId", item.deviceId)
                 }
                 arr.put(obj)
             }
@@ -262,7 +306,13 @@ class OfflineOutbox(private val storageFile: File? = null) {
     }
 
     companion object {
-        val ALLOWED_OFFLINE_PATHS = setOf("/api/notes", "/api/tasks", "/api/calendar")
+        val ALLOWED_OFFLINE_PATHS = setOf(
+            "/api/notes",
+            "/api/tasks",
+            "/api/calendar",
+            "/api/hr/employees",
+            "/api/projects"
+        )
 
         @Volatile
         private var sharedInstance: OfflineOutbox? = null

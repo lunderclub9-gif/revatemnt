@@ -13,10 +13,14 @@ import {
   Printer,
   CalendarClock,
   Lock,
+  Camera,
 } from 'lucide-react';
-import { apiRequest, downloadAuthorizedFile, fetchAuthorizedBlobUrl } from '../../api/client';
+import { ApiError, apiRequest, downloadAuthorizedFile, fetchAuthorizedBlobUrl } from '../../api/client';
 import { hasPermission } from '../../domain/rbac';
+import { buildMobileDocumentId, compressedImageToFile, type CompressedImageResult } from '../../services/cameraService';
+import { enqueuePendingPhoto, loadOfflineSnapshot } from '../../services/offlineStore';
 import type { DocumentRecord, DocumentVersion, RoleKey } from '../../types/domain';
+import { CameraCaptureModal } from '../CameraCaptureModal';
 import { Button, ConfirmDeleteModal, Field, LoadingRows, Modal, Panel, SectionHeader, StatusText, inputCls } from '../ui/Primitives';
 
 const DOC_CATEGORIES: Array<{ k: 'ALL' | DocumentRecord['category']; l: string }> = [
@@ -79,6 +83,9 @@ export function DocumentsModule({ role }: { role: RoleKey }) {
   const [tags, setTags] = useState('');
   const [description, setDescription] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [capturedMeta, setCapturedMeta] = useState<CompressedImageResult | null>(null);
+  const [syncNotice, setSyncNotice] = useState('');
 
   const [editTarget, setEditTarget] = useState<DocumentRecord | null>(null);
   const [replaceTarget, setReplaceTarget] = useState<DocumentRecord | null>(null);
@@ -104,6 +111,14 @@ export function DocumentsModule({ role }: { role: RoleKey }) {
       const res = await apiRequest<DocumentRecord[]>(`/api/documents?${qs.toString()}`);
       setDocs(res);
     } catch (err) {
+      if (err instanceof ApiError && err.isNetworkError) {
+        const snap = await loadOfflineSnapshot();
+        if (snap.documents.length > 0) {
+          setDocs(snap.documents as unknown as DocumentRecord[]);
+          setSyncNotice('Hors ligne : affichage des métadonnées documentaires en cache. Les nouvelles photos capturées seront mises en file d’attente.');
+          return;
+        }
+      }
       setError(err instanceof Error ? err.message : 'Erreur chargement documents.');
     } finally {
       setLoading(false);
@@ -122,23 +137,31 @@ export function DocumentsModule({ role }: { role: RoleKey }) {
 
   async function handleUpload(e: React.FormEvent) {
     e.preventDefault();
-    if (!file) {
-      setError('Sélectionnez un fichier.');
+    if (!file && !capturedMeta) {
+      setError('Sélectionnez un fichier ou prenez une photo.');
       return;
     }
     setUploading(true);
     setError(null);
+    setSyncNotice('');
+    const clientDocumentId = buildMobileDocumentId();
+    const docTitle = title.trim() || capturedMeta?.fileName || file?.name || 'Photo terrain';
+    const docFileName = capturedMeta?.fileName || file?.name || 'photo.jpg';
+    const docMimeType = capturedMeta?.mimeType || file?.type || 'application/octet-stream';
+    const docAccessLevel = category === 'HR_RESTRICTED' ? 'RESTRICTED_HR' : accessLevel;
+    let contentBase64 = '';
     try {
-      const contentBase64 = await fileToBase64(file);
+      contentBase64 = capturedMeta ? capturedMeta.contentBase64 : await fileToBase64(file!);
       await apiRequest('/api/documents', {
         method: 'POST',
         body: JSON.stringify({
-          title: title.trim() || file.name,
+          clientDocumentId,
+          title: docTitle,
           category,
-          fileName: file.name,
-          mimeType: file.type || 'application/octet-stream',
+          fileName: docFileName,
+          mimeType: docMimeType,
           contentBase64,
-          accessLevel: category === 'HR_RESTRICTED' ? 'RESTRICTED_HR' : accessLevel,
+          accessLevel: docAccessLevel,
           expiresAt: expiresAt || null,
           tags: tags.trim(),
           description: description.trim(),
@@ -150,8 +173,44 @@ export function DocumentsModule({ role }: { role: RoleKey }) {
       setTags('');
       setDescription('');
       setFile(null);
+      setCapturedMeta(null);
       await load();
     } catch (err) {
+      if (err instanceof ApiError && err.isNetworkError && contentBase64) {
+        const sizeBytes = capturedMeta?.sizeBytes || file?.size || Math.floor((contentBase64.length * 3) / 4);
+        await enqueuePendingPhoto({
+          id: clientDocumentId,
+          clientDocumentId,
+          title: docTitle,
+          category,
+          fileName: docFileName,
+          mimeType: docMimeType,
+          contentBase64,
+          sizeBytes,
+          originalSizeBytes: capturedMeta?.originalSizeBytes || sizeBytes,
+          linkedType: 'GENERAL',
+          linkedId: null,
+          linkedLabel: 'Archive générale',
+          accessLevel: docAccessLevel,
+          expiresAt: expiresAt || null,
+          tags: tags.trim(),
+          description: description.trim(),
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+          errorMessage: null,
+          state: 'PENDING',
+        });
+        window.dispatchEvent(new CustomEvent('rvt:outbox-updated'));
+        setUploadOpen(false);
+        setTitle('');
+        setExpiresAt('');
+        setTags('');
+        setDescription('');
+        setFile(null);
+        setCapturedMeta(null);
+        setSyncNotice('Hors ligne : photo enregistrée localement — envoi automatique dès le retour de la connexion.');
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Téléversement refusé.');
     } finally {
       setUploading(false);
@@ -280,14 +339,26 @@ export function DocumentsModule({ role }: { role: RoleKey }) {
               <span>{showTrash ? 'Voir actifs' : 'Corbeille'}</span>
             </Button>
             {canCreate && (
-              <Button variant="primary" size="sm" onClick={() => setUploadOpen(true)}>
-                <Upload className="h-3.5 w-3.5" />
-                <span>Téléverser</span>
-              </Button>
+              <>
+                <Button variant="secondary" size="sm" onClick={() => setCameraOpen(true)}>
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>Prendre une photo</span>
+                </Button>
+                <Button variant="primary" size="sm" onClick={() => setUploadOpen(true)}>
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Téléverser</span>
+                </Button>
+              </>
             )}
           </div>
         }
       />
+
+      {syncNotice && (
+        <div className="rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-3 text-xs text-[var(--text-primary)]">
+          {syncNotice}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 text-xs text-[var(--danger)]">
@@ -487,14 +558,48 @@ export function DocumentsModule({ role }: { role: RoleKey }) {
           <Field label="Description">
             <input value={description} onChange={(e) => setDescription(e.target.value)} className={inputCls} />
           </Field>
-          <Field label="Fichier (PDF, Office, images, CSV, TXT)">
-            <input
-              type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods"
-              required
-              onChange={(e) => setFile(e.target.files?.[0] || null)}
-              className={inputCls}
-            />
+          <Field label="Fichier (PDF, Office, images, CSV, TXT) ou capture caméra">
+            <div className="space-y-2">
+              {capturedMeta ? (
+                <div className="flex items-center gap-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2.5">
+                  <img
+                    src={capturedMeta.previewDataUrl}
+                    alt="Capture"
+                    className="h-14 w-14 rounded-lg object-cover shrink-0"
+                  />
+                  <div className="min-w-0 flex-1 text-xs">
+                    <p className="font-medium text-[var(--text-primary)] truncate">{capturedMeta.fileName}</p>
+                    <p className="text-[var(--text-muted)] font-mono-tabular">
+                      {capturedMeta.width}×{capturedMeta.height}px · {formatSize(capturedMeta.sizeBytes)}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setCapturedMeta(null);
+                      setFile(null);
+                    }}
+                  >
+                    Retirer
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods"
+                    required={!capturedMeta}
+                    onChange={(e) => setFile(e.target.files?.[0] || null)}
+                    className={`${inputCls} flex-1 min-w-[200px]`}
+                  />
+                  <Button type="button" size="sm" variant="secondary" onClick={() => setCameraOpen(true)}>
+                    <Camera className="h-3.5 w-3.5" />
+                    <span>Caméra</span>
+                  </Button>
+                </div>
+              )}
+            </div>
           </Field>
           <div className="flex justify-end gap-3 pt-2">
             <Button variant="ghost" onClick={() => setUploadOpen(false)}>Annuler</Button>
@@ -652,6 +757,22 @@ export function DocumentsModule({ role }: { role: RoleKey }) {
         loading={deleting}
         onCancel={() => setDeleteTarget(null)}
         onConfirm={handlePermanentDelete}
+      />
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        title="Prendre une photo / numériser un document"
+        contextLabel="Documents & Archives"
+        onClose={() => setCameraOpen(false)}
+        onCapture={(result) => {
+          setCapturedMeta(result);
+          setFile(compressedImageToFile(result));
+          if (!title.trim()) {
+            setTitle(`Photo ${new Date().toISOString().slice(0, 10)}`);
+          }
+          setCategory('SITE_PHOTO');
+          setUploadOpen(true);
+        }}
       />
     </div>
   );

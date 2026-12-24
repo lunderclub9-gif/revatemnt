@@ -292,6 +292,26 @@ export function shouldNotifyForPreferences(
   return true;
 }
 
+export function isNotificationSnoozed(
+  snoozedUntil: string | null | undefined,
+  nowIso = new Date().toISOString()
+): boolean {
+  if (!snoozedUntil) return false;
+  const snoozeMs = Date.parse(snoozedUntil);
+  const nowMs = Date.parse(nowIso);
+  if (Number.isNaN(snoozeMs) || Number.isNaN(nowMs)) return false;
+  return snoozeMs > nowMs;
+}
+
+export function filterActiveUnreadNotifications<T extends { isRead: boolean; isArchived: boolean; snoozedUntil?: string | null; completedAt?: string | null }>(
+  items: T[],
+  nowIso = new Date().toISOString()
+): T[] {
+  return items.filter(
+    (n) => !n.isArchived && !n.isRead && !n.completedAt && !isNotificationSnoozed(n.snoozedUntil, nowIso)
+  );
+}
+
 /**
  * Deterministic, rule-based business monitoring engine (zero AI).
  * Scans real company entities against configurable multi-interval thresholds and

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity as ActivityIcon,
+  AlertTriangle,
   BookOpen,
   Building2,
   CheckCircle2,
@@ -9,6 +10,7 @@ import {
   Download,
   FileText,
   KeyRound,
+  Pencil,
   Plus,
   Power,
   Printer,
@@ -20,11 +22,20 @@ import {
   Smartphone,
   Trash2,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { apiRequest, downloadAuthorizedFile } from '../../api/client';
 import { APPROVAL_STATUS_LABELS, ROLE_LABELS } from '../../i18n/strings';
 import { hasPermission } from '../../domain/rbac';
+import {
+  AUDIT_ACTION_LABELS,
+  filterAdminUsers,
+  filterAuditEvents,
+  filterDeviceSessions,
+  formatRoleFr,
+  type AuditCategoryKey,
+} from '../../domain/admin';
 import type {
   Activity,
   ApprovalItem,
@@ -35,6 +46,7 @@ import type {
   RoleKey,
   UserProfile,
 } from '../../types/domain';
+import { CollapsibleSectionNav, type SectionNavGroup } from '../ui/CollapsibleSectionNav';
 import {
   Button,
   ConfirmDeleteModal,
@@ -108,37 +120,25 @@ type AdminTab =
   | 'docs'
   | 'diagnostics';
 
+const ADMIN_TAB_STORAGE_KEY = 'rvt_admin_active_tab_v1';
+const ADMIN_SIDEBAR_STORAGE_KEY = 'rvt_admin_sidebar_collapsed_v1';
+const ADMIN_GROUPS_STORAGE_KEY = 'rvt_admin_collapsed_groups_v1';
+
+const ADMIN_ONLY_TABS: AdminTab[] = ['company', 'users', 'backups', 'audit', 'docs', 'diagnostics'];
+
 const PLATFORM_LABELS: Record<string, string> = {
   WINDOWS_ERP: 'Poste Windows',
   ANDROID_COMPANION: 'Application Android',
   WEB: 'Navigateur Web',
 };
 
-const AUDIT_ACTION_LABELS: Record<string, string> = {
-  OWNER_CLAIMED: 'Activation du compte Propriétaire',
-  LOGIN_SUCCESS: 'Connexion réussie',
-  LOGOUT: 'Déconnexion',
-  PASSWORD_CHANGED: 'Changement de mot de passe',
-  PASSWORD_RESET: 'Réinitialisation de mot de passe',
-  USER_CREATED: 'Création de compte',
-  USER_TOGGLED: 'Modification du statut de compte',
-  USER_DELETED: 'Suppression de compte',
-  SESSION_REVOKED: 'Révocation d’appareil',
-  COMPANY_UPDATED: 'Mise à jour société',
-  ACTIVITY_CREATED: 'Nouvelle activité',
-  ACTIVITY_UPDATED: 'Modification d’activité',
-  ACTIVITY_DELETED: 'Suppression d’activité',
-  APPROVAL_DECIDED: 'Décision d’approbation',
-  PO_RECEIVED: 'Réception bon de commande',
-  BACKUP_CREATED: 'Création de sauvegarde',
-  BACKUP_RESTORED: 'Restauration de sauvegarde',
-  BACKUP_DELETED: 'Suppression de sauvegarde',
-};
-
-function formatRoleFr(role: string): string {
-  const key = role.toUpperCase() as RoleKey;
-  return ROLE_LABELS.fr[key] || role;
-}
+const EDITABLE_ROLES: Array<'ADMIN' | 'MANAGER' | 'SUPERVISOR' | 'ACCOUNTANT' | 'EMPLOYEE'> = [
+  'ADMIN',
+  'MANAGER',
+  'SUPERVISOR',
+  'ACCOUNTANT',
+  'EMPLOYEE',
+];
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} o`;
@@ -155,6 +155,48 @@ function formatUptime(seconds: number): string {
   return `${Math.max(1, minutes)} min`;
 }
 
+function readStoredTab(): AdminTab | null {
+  try {
+    const raw = localStorage.getItem(ADMIN_TAB_STORAGE_KEY);
+    const valid: AdminTab[] = ['company', 'approvals', 'activities', 'users', 'devices', 'backups', 'audit', 'docs', 'diagnostics'];
+    return valid.includes(raw as AdminTab) ? (raw as AdminTab) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredSidebarCollapsed(): boolean {
+  try {
+    return localStorage.getItem(ADMIN_SIDEBAR_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function readStoredCollapsedGroups(): Record<string, boolean> {
+  try {
+    const raw = localStorage.getItem(ADMIN_GROUPS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function InlineFormError({ message }: { message: string }) {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs text-[var(--danger)]"
+    >
+      <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+      <span>{message}</span>
+    </div>
+  );
+}
+
 export function AdminModule({
   role,
   lang,
@@ -168,8 +210,19 @@ export function AdminModule({
   const canViewAdmin = hasPermission(role, 'admin', 'view');
   const canViewApprovals = hasPermission(role, 'approvals', 'view');
 
-  const defaultTab: AdminTab = initialTab || (canViewAdmin ? 'company' : 'activities');
-  const [tab, setTab] = useState<AdminTab>(defaultTab);
+  const resolveAllowedTab = (candidate: AdminTab | null | undefined): AdminTab => {
+    if (candidate) {
+      if (!canViewAdmin && ADMIN_ONLY_TABS.includes(candidate)) return 'activities';
+      if (candidate === 'approvals' && !canViewApprovals) return canViewAdmin ? 'company' : 'activities';
+      return candidate;
+    }
+    return canViewAdmin ? 'company' : 'activities';
+  };
+
+  const [tab, setTab] = useState<AdminTab>(() => resolveAllowedTab(initialTab || readStoredTab()));
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredSidebarCollapsed());
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => readStoredCollapsedGroups());
+
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [health, setHealth] = useState<SystemHealth | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
@@ -180,35 +233,61 @@ export function AdminModule({
   const [activeGuide, setActiveGuide] = useState<GuideDetail | null>(null);
   const [guideLoading, setGuideLoading] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   // Filters
+  const [activitySearch, setActivitySearch] = useState('');
   const [approvalFilter, setApprovalFilter] = useState<'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'>('ALL');
   const [userSearch, setUserSearch] = useState('');
+  const [userRoleFilter, setUserRoleFilter] = useState<'ALL' | RoleKey>('ALL');
+  const [userStatusFilter, setUserStatusFilter] = useState<'ALL' | 'ACTIVE' | 'SUSPENDED'>('ALL');
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [sessionStatusFilter, setSessionStatusFilter] = useState<'ALL' | 'ACTIVE' | 'REVOKED'>('ALL');
+  const [sessionPlatformFilter, setSessionPlatformFilter] = useState<'ALL' | 'WINDOWS_ERP' | 'ANDROID_COMPANION' | 'WEB'>('ALL');
   const [auditSearch, setAuditSearch] = useState('');
+  const [auditCategoryFilter, setAuditCategoryFilter] = useState<AuditCategoryKey>('ALL');
+  const [auditRoleFilter, setAuditRoleFilter] = useState<'ALL' | RoleKey>('ALL');
 
-  // Activity form
+  // Activity create / edit forms
   const [actOpen, setActOpen] = useState(false);
+  const [actEditing, setActEditing] = useState<Activity | null>(null);
   const [actName, setActName] = useState('');
   const [actDesc, setActDesc] = useState('');
-  const [actColor, setActColor] = useState('#8F1D35');
+  const [actColor, setActColor] = useState('#A51E50');
+  const [actFormError, setActFormError] = useState('');
+  const [savingAct, setSavingAct] = useState(false);
+  const [togglingActId, setTogglingActId] = useState<string | null>(null);
 
-  // User form
+  // User create / edit / reset / suspend forms
   const [userOpen, setUserOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState<UserProfile | null>(null);
   const [uName, setUName] = useState('');
   const [uEmail, setUEmail] = useState('');
-  const [uRole, setURole] = useState<'MANAGER' | 'SUPERVISOR' | 'ACCOUNTANT' | 'EMPLOYEE' | 'ADMIN'>('EMPLOYEE');
+  const [uRole, setURole] = useState<RoleKey>('EMPLOYEE');
   const [uTitle, setUTitle] = useState('');
+  const [uPhone, setUPhone] = useState('');
   const [uPassword, setUPassword] = useState('');
-  const [creatingUser, setCreatingUser] = useState(false);
+  const [userFormError, setUserFormError] = useState('');
+  const [savingUser, setSavingUser] = useState(false);
+  const [suspendUserTarget, setSuspendUserTarget] = useState<UserProfile | null>(null);
+  const [togglingUserId, setTogglingUserId] = useState<string | null>(null);
   const [resetTarget, setResetTarget] = useState<UserProfile | null>(null);
   const [resetPassword, setResetPassword] = useState('');
+  const [resetFormError, setResetFormError] = useState('');
   const [resetting, setResetting] = useState(false);
 
-  // Reject reason modal
+  // Session revoke confirmation
+  const [revokeTarget, setRevokeTarget] = useState<DeviceSession | null>(null);
+  const [revokingSession, setRevokingSession] = useState(false);
+  const [revokeError, setRevokeError] = useState('');
+
+  // Reject approval modal
   const [rejectTarget, setRejectTarget] = useState<ApprovalItem | null>(null);
   const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState('');
+  const [decidingId, setDecidingId] = useState<string | null>(null);
 
   // Delete modals
   const [deleteActTarget, setDeleteActTarget] = useState<Activity | null>(null);
@@ -219,8 +298,8 @@ export function AdminModule({
   const [deleteAdminError, setDeleteAdminError] = useState('');
   const [deletingAdmin, setDeletingAdmin] = useState(false);
 
-  // Company settings & restore backup
-  const [companyForm, setCompanyForm] = useState({
+  // Company settings
+  const emptyCompanyForm = {
     companyName: '',
     legalForm: '',
     taxId: '',
@@ -230,14 +309,58 @@ export function AdminModule({
     defaultTvaPct: '19',
     autoBackupEnabled: true,
     autoBackupIntervalHours: '24',
-  });
+  };
+  const [companyForm, setCompanyForm] = useState(emptyCompanyForm);
+  const [savedCompanyForm, setSavedCompanyForm] = useState(emptyCompanyForm);
   const [savingCompany, setSavingCompany] = useState(false);
+
+  // Backups
   const [creatingBackup, setCreatingBackup] = useState(false);
+  const [verifyingBackup, setVerifyingBackup] = useState<string | null>(null);
+  const [backupCheckMap, setBackupCheckMap] = useState<Record<string, { valid: boolean; summary: string }>>({});
   const [restoreTarget, setRestoreTarget] = useState<BackupEntry | null>(null);
+  const [restoreError, setRestoreError] = useState('');
   const [restoring, setRestoring] = useState(false);
 
-  async function load() {
-    setLoading(true);
+  const selectTab = (next: AdminTab) => {
+    const allowed = resolveAllowedTab(next);
+    setTab(allowed);
+    setMessage(null);
+    setError(null);
+    try {
+      localStorage.setItem(ADMIN_TAB_STORAGE_KEY, allowed);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const toggleSidebar = () => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(ADMIN_SIDEBAR_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const toggleGroup = (groupId: string) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupId]: !prev[groupId] };
+      try {
+        localStorage.setItem(ADMIN_GROUPS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  async function load(opts?: { silent?: boolean }) {
+    if (opts?.silent) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
       const [acts, apprs, sess] = await Promise.all([
@@ -255,7 +378,7 @@ export function AdminModule({
         ]);
         setOverview(ov);
         setGuides(guideList);
-        setCompanyForm({
+        const mapped = {
           companyName: ov.company.companyName,
           legalForm: ov.company.legalForm,
           taxId: ov.company.taxId,
@@ -265,12 +388,15 @@ export function AdminModule({
           defaultTvaPct: String((ov.company.defaultTvaBps || 1900) / 100),
           autoBackupEnabled: ov.company.autoBackupEnabled !== false,
           autoBackupIntervalHours: String(ov.company.autoBackupIntervalHours || 24),
-        });
+        };
+        setCompanyForm(mapped);
+        setSavedCompanyForm(mapped);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossible de charger les données d’administration.');
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }
 
@@ -294,13 +420,9 @@ export function AdminModule({
 
   useEffect(() => {
     if (initialTab) {
-      if (!canViewAdmin && ['company', 'users', 'backups', 'audit', 'docs', 'diagnostics'].includes(initialTab)) {
-        setTab('activities');
-      } else {
-        setTab(initialTab);
-      }
+      setTab(resolveAllowedTab(initialTab));
     }
-  }, [initialTab, canViewAdmin]);
+  }, [initialTab, canViewAdmin, canViewApprovals]);
 
   useEffect(() => {
     if (tab === 'diagnostics' && canViewAdmin && !health && !healthLoading) {
@@ -314,26 +436,70 @@ export function AdminModule({
     }
   }, [tab, canViewAdmin, guides]);
 
-  async function handleCreateActivity(e: React.FormEvent) {
+  // --- Activities ---
+  function openCreateActivity() {
+    setActEditing(null);
+    setActName('');
+    setActDesc('');
+    setActColor('#A51E50');
+    setActFormError('');
+    setActOpen(true);
+  }
+
+  function openEditActivity(act: Activity) {
+    setActEditing(act);
+    setActName(act.displayName);
+    setActDesc(act.description || '');
+    setActColor(act.colorHex || '#A51E50');
+    setActFormError('');
+    setActOpen(true);
+  }
+
+  async function handleSaveActivity(e: React.FormEvent) {
     e.preventDefault();
-    setError(null);
+    if (actName.trim().length < 2) {
+      setActFormError('Le nom affiché doit contenir au moins 2 caractères.');
+      return;
+    }
+    setSavingAct(true);
+    setActFormError('');
     setMessage(null);
     try {
-      await apiRequest('/api/activities', {
-        method: 'POST',
-        body: JSON.stringify({ displayName: actName, description: actDesc, colorHex: actColor }),
-      });
+      if (actEditing) {
+        await apiRequest(`/api/activities/${actEditing.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            displayName: actName.trim(),
+            description: actDesc.trim(),
+            colorHex: actColor,
+          }),
+        });
+        setMessage(`Activité « ${actName.trim()} » mise à jour.`);
+      } else {
+        await apiRequest('/api/activities', {
+          method: 'POST',
+          body: JSON.stringify({
+            displayName: actName.trim(),
+            description: actDesc.trim(),
+            colorHex: actColor,
+          }),
+        });
+        setMessage(`Nouvelle activité « ${actName.trim()} » ajoutée.`);
+      }
       setActOpen(false);
+      setActEditing(null);
       setActName('');
       setActDesc('');
-      setMessage('Nouvelle activité ajoutée et disponible immédiatement dans les projets.');
-      await load();
+      await load({ silent: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible de créer cette activité.');
+      setActFormError(err instanceof Error ? err.message : 'Impossible d’enregistrer cette activité.');
+    } finally {
+      setSavingAct(false);
     }
   }
 
   async function handleToggleActivity(act: Activity) {
+    setTogglingActId(act.id);
     setError(null);
     setMessage(null);
     try {
@@ -341,14 +507,19 @@ export function AdminModule({
         method: 'PATCH',
         body: JSON.stringify({ isActive: !act.isActive }),
       });
+      setActivities((prev) =>
+        prev.map((item) => (item.id === act.id ? { ...item, isActive: !act.isActive } : item))
+      );
       setMessage(
         act.isActive
           ? `Activité « ${act.displayName} » désactivée (les projets historiques restent intacts).`
           : `Activité « ${act.displayName} » réactivée.`
       );
-      await load();
+      await load({ silent: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossible de modifier cette activité.');
+    } finally {
+      setTogglingActId(null);
     }
   }
 
@@ -358,9 +529,11 @@ export function AdminModule({
     setDeleteActError('');
     try {
       await apiRequest(`/api/activities/${deleteActTarget.id}`, { method: 'DELETE' });
+      const removed = deleteActTarget;
+      setActivities((prev) => prev.filter((item) => item.id !== removed.id));
       setDeleteActTarget(null);
-      setMessage(`Activité « ${deleteActTarget.displayName} » supprimée.`);
-      await load();
+      setMessage(`Activité « ${removed.displayName} » supprimée.`);
+      await load({ silent: true });
     } catch (err) {
       setDeleteActError(err instanceof Error ? err.message : 'Suppression impossible.');
     } finally {
@@ -368,11 +541,98 @@ export function AdminModule({
     }
   }
 
+  // --- Users ---
+  function openCreateUser() {
+    setEditingUser(null);
+    setUName('');
+    setUEmail('');
+    setURole('EMPLOYEE');
+    setUTitle('');
+    setUPhone('');
+    setUPassword('');
+    setUserFormError('');
+    setUserOpen(true);
+  }
+
+  function openEditUser(user: UserProfile) {
+    setEditingUser(user);
+    setUName(user.fullName);
+    setUEmail(user.email);
+    setURole(user.role);
+    setUTitle(user.title || '');
+    setUPhone(user.phone || '');
+    setUPassword('');
+    setUserFormError('');
+    setUserOpen(true);
+  }
+
+  async function handleSaveUser(e: React.FormEvent) {
+    e.preventDefault();
+    if (uName.trim().length < 2) {
+      setUserFormError('Le nom complet doit contenir au moins 2 caractères.');
+      return;
+    }
+    if (uTitle.trim().length < 2) {
+      setUserFormError('La fonction doit contenir au moins 2 caractères.');
+      return;
+    }
+    if (!editingUser && uPassword.length < 8) {
+      setUserFormError('Le mot de passe initial doit contenir au moins 8 caractères.');
+      return;
+    }
+    setSavingUser(true);
+    setUserFormError('');
+    setMessage(null);
+    try {
+      if (editingUser) {
+        const updated = await apiRequest<UserProfile>(`/api/admin/users/${editingUser.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            fullName: uName.trim(),
+            email: uEmail.trim(),
+            role: uRole,
+            title: uTitle.trim(),
+            phone: uPhone.trim(),
+          }),
+        });
+        setOverview((prev) =>
+          prev ? { ...prev, users: prev.users.map((u) => (u.id === updated.id ? updated : u)) } : prev
+        );
+        setMessage(`Compte « ${updated.fullName} » mis à jour.`);
+      } else {
+        await apiRequest('/api/admin/users', {
+          method: 'POST',
+          body: JSON.stringify({
+            fullName: uName.trim(),
+            email: uEmail.trim(),
+            role: uRole,
+            title: uTitle.trim(),
+            phone: uPhone.trim(),
+            password: uPassword,
+          }),
+        });
+        setMessage(`Compte collaborateur « ${uName.trim()} » créé avec succès.`);
+      }
+      setUserOpen(false);
+      setEditingUser(null);
+      setUPassword('');
+      await load({ silent: true });
+    } catch (err) {
+      setUserFormError(err instanceof Error ? err.message : 'Impossible d’enregistrer ce compte.');
+    } finally {
+      setSavingUser(false);
+    }
+  }
+
   async function handleResetPassword(e: React.FormEvent) {
     e.preventDefault();
     if (!resetTarget) return;
+    if (resetPassword.length < 8) {
+      setResetFormError('Le mot de passe doit contenir au moins 8 caractères.');
+      return;
+    }
     setResetting(true);
-    setError(null);
+    setResetFormError('');
     setMessage(null);
     try {
       await apiRequest(`/api/admin/users/${resetTarget.id}/reset-password`, {
@@ -382,96 +642,41 @@ export function AdminModule({
       setMessage(`Mot de passe de « ${resetTarget.fullName} » réinitialisé et sessions précédentes révoquées.`);
       setResetTarget(null);
       setResetPassword('');
+      await load({ silent: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible de réinitialiser le mot de passe.');
+      setResetFormError(err instanceof Error ? err.message : 'Impossible de réinitialiser le mot de passe.');
     } finally {
       setResetting(false);
     }
   }
 
-  async function handleCreateUser(e: React.FormEvent) {
-    e.preventDefault();
-    setCreatingUser(true);
+  async function handleToggleUserConfirmed(user: UserProfile) {
+    setTogglingUserId(user.id);
     setError(null);
     setMessage(null);
     try {
-      await apiRequest('/api/admin/users', {
-        method: 'POST',
-        body: JSON.stringify({
-          fullName: uName.trim(),
-          email: uEmail.trim(),
-          role: uRole,
-          title: uTitle.trim(),
-          password: uPassword,
-        }),
+      const res = await apiRequest<{ ok: boolean; isActive: boolean }>(`/api/admin/users/${user.id}/toggle`, {
+        method: 'PATCH',
       });
-      setUserOpen(false);
-      setUName('');
-      setUEmail('');
-      setUTitle('');
-      setUPassword('');
-      setMessage('Compte collaborateur créé avec succès.');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible de créer le compte.');
-    } finally {
-      setCreatingUser(false);
-    }
-  }
-
-  async function handleToggleUser(id: string) {
-    setError(null);
-    setMessage(null);
-    try {
-      await apiRequest(`/api/admin/users/${id}/toggle`, { method: 'PATCH' });
-      setMessage('Statut du compte mis à jour.');
-      await load();
+      setOverview((prev) =>
+        prev
+          ? {
+              ...prev,
+              users: prev.users.map((u) => (u.id === user.id ? { ...u, isActive: res.isActive } : u)),
+            }
+          : prev
+      );
+      setSuspendUserTarget(null);
+      setMessage(
+        res.isActive
+          ? `Compte « ${user.fullName} » réactivé.`
+          : `Compte « ${user.fullName} » suspendu et sessions actives révoquées.`
+      );
+      await load({ silent: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossible de modifier le statut de ce compte.');
-    }
-  }
-
-  async function handleRevokeSession(id: string) {
-    setError(null);
-    setMessage(null);
-    try {
-      await apiRequest(`/api/auth/sessions/${id}/revoke`, { method: 'POST' });
-      setMessage('Appareil révoqué immédiatement.');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible de révoquer cette session.');
-    }
-  }
-
-  async function handleDecide(item: ApprovalItem, decision: 'APPROVED' | 'REJECTED' | 'MORE_INFO', reason?: string) {
-    setError(null);
-    setMessage(null);
-    try {
-      await apiRequest(`/api/approvals/${item.id}/decide`, {
-        method: 'POST',
-        body: JSON.stringify({ decision, reason }),
-      });
-      setRejectTarget(null);
-      setRejectReason('');
-      setMessage(`Décision enregistrée pour ${item.reference}.`);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Décision refusée.');
-    }
-  }
-
-  async function handleBackup() {
-    setCreatingBackup(true);
-    setError(null);
-    setMessage(null);
-    try {
-      const entry = await apiRequest<BackupEntry>('/api/admin/backups', { method: 'POST' });
-      setMessage(`Sauvegarde créée : ${entry.fileName} (${formatSize(entry.sizeBytes)}).`);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Impossible de créer la sauvegarde.');
     } finally {
-      setCreatingBackup(false);
+      setTogglingUserId(null);
     }
   }
 
@@ -481,13 +686,83 @@ export function AdminModule({
     setDeleteAdminError('');
     try {
       await apiRequest(`/api/admin/users/${deleteUserTarget.id}`, { method: 'DELETE' });
+      const removed = deleteUserTarget;
+      setOverview((prev) =>
+        prev ? { ...prev, users: prev.users.filter((u) => u.id !== removed.id) } : prev
+      );
       setDeleteUserTarget(null);
-      setMessage(`Compte « ${deleteUserTarget.fullName} » supprimé.`);
-      await load();
+      setMessage(`Compte « ${removed.fullName} » supprimé.`);
+      await load({ silent: true });
     } catch (err) {
       setDeleteAdminError(err instanceof Error ? err.message : 'Suppression impossible.');
     } finally {
       setDeletingAdmin(false);
+    }
+  }
+
+  // --- Sessions ---
+  async function handleRevokeSessionConfirmed() {
+    if (!revokeTarget) return;
+    setRevokingSession(true);
+    setRevokeError('');
+    setMessage(null);
+    try {
+      await apiRequest(`/api/auth/sessions/${revokeTarget.id}/revoke`, { method: 'POST' });
+      const target = revokeTarget;
+      setRevokeTarget(null);
+      setMessage(`Accès de « ${target.deviceName} » révoqué immédiatement.`);
+      await load({ silent: true });
+    } catch (err) {
+      setRevokeError(err instanceof Error ? err.message : 'Impossible de révoquer cette session.');
+    } finally {
+      setRevokingSession(false);
+    }
+  }
+
+  // --- Approvals ---
+  async function handleDecide(item: ApprovalItem, decision: 'APPROVED' | 'REJECTED' | 'MORE_INFO', reason?: string) {
+    if (decision === 'REJECTED' && !reason?.trim()) {
+      setRejectError('Veuillez saisir un motif de rejet.');
+      return;
+    }
+    setDecidingId(item.id);
+    setError(null);
+    setRejectError('');
+    setMessage(null);
+    try {
+      await apiRequest(`/api/approvals/${item.id}/decide`, {
+        method: 'POST',
+        body: JSON.stringify({ decision, reason: reason?.trim() }),
+      });
+      setRejectTarget(null);
+      setRejectReason('');
+      setMessage(`Décision enregistrée pour ${item.reference}.`);
+      await load({ silent: true });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Décision refusée.';
+      if (decision === 'REJECTED') setRejectError(msg);
+      else setError(msg);
+    } finally {
+      setDecidingId(null);
+    }
+  }
+
+  // --- Backups ---
+  async function handleBackup() {
+    setCreatingBackup(true);
+    setError(null);
+    setMessage(null);
+    try {
+      const entry = await apiRequest<BackupEntry>('/api/admin/backups', { method: 'POST' });
+      setOverview((prev) =>
+        prev ? { ...prev, backups: [entry, ...prev.backups] } : prev
+      );
+      setMessage(`Sauvegarde créée : ${entry.fileName} (${formatSize(entry.sizeBytes)}).`);
+      await load({ silent: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de créer la sauvegarde.');
+    } finally {
+      setCreatingBackup(false);
     }
   }
 
@@ -497,9 +772,13 @@ export function AdminModule({
     setDeleteAdminError('');
     try {
       await apiRequest(`/api/admin/backups/${encodeURIComponent(deleteBackupTarget.fileName)}`, { method: 'DELETE' });
+      const removed = deleteBackupTarget;
+      setOverview((prev) =>
+        prev ? { ...prev, backups: prev.backups.filter((b) => b.fileName !== removed.fileName) } : prev
+      );
       setDeleteBackupTarget(null);
-      setMessage(`Sauvegarde « ${deleteBackupTarget.fileName} » supprimée.`);
-      await load();
+      setMessage(`Sauvegarde « ${removed.fileName} » supprimée.`);
+      await load({ silent: true });
     } catch (err) {
       setDeleteAdminError(err instanceof Error ? err.message : 'Suppression impossible.');
     } finally {
@@ -508,6 +787,7 @@ export function AdminModule({
   }
 
   async function handleVerifyBackup(fileName: string) {
+    setVerifyingBackup(fileName);
     setError(null);
     setMessage(null);
     try {
@@ -520,18 +800,24 @@ export function AdminModule({
       }>(`/api/admin/backups/${encodeURIComponent(fileName)}/verify`, { method: 'POST' });
       const filesInfo =
         typeof res.uploadedFilesChecked === 'number' ? `, ${res.uploadedFilesChecked} document(s) vérifié(s)` : '';
-      setMessage(
-        res.valid
-          ? `Intégrité confirmée (${res.projectCount} chantier(s)${filesInfo}).`
-          : `Alerte : vérification d’intégrité échouée${res.missingOrCorruptFiles?.length ? ` (${res.missingOrCorruptFiles.length} fichier(s) manquant(s) ou altéré(s))` : ''}.`
-      );
+      const summary = res.valid
+        ? `Intégrité confirmée (${res.projectCount} chantier(s)${filesInfo})`
+        : `Échec (${res.missingOrCorruptFiles?.length || 0} fichier(s) manquant(s) ou altéré(s))`;
+      setBackupCheckMap((prev) => ({ ...prev, [fileName]: { valid: res.valid, summary } }));
+      setMessage(res.valid ? `${fileName} : ${summary}.` : `Alerte sur ${fileName} : ${summary}.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossible de vérifier cette sauvegarde.');
+    } finally {
+      setVerifyingBackup(null);
     }
   }
 
   async function handleSaveCompany(e: React.FormEvent) {
     e.preventDefault();
+    if (companyForm.companyName.trim().length < 2) {
+      setError('La raison sociale doit contenir au moins 2 caractères.');
+      return;
+    }
     setSavingCompany(true);
     setError(null);
     setMessage(null);
@@ -551,7 +837,7 @@ export function AdminModule({
         }),
       });
       setMessage('Informations de l’entreprise et fréquence de sauvegarde mises à jour.');
-      await load();
+      await load({ silent: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossible d’enregistrer les paramètres.');
     } finally {
@@ -562,7 +848,7 @@ export function AdminModule({
   async function handleRestoreBackup() {
     if (!restoreTarget) return;
     setRestoring(true);
-    setError(null);
+    setRestoreError('');
     setMessage(null);
     try {
       const res = await apiRequest<{ restoredFrom: string; tableCount: number; restoredFiles?: number; safetyBackup?: string }>(
@@ -573,9 +859,9 @@ export function AdminModule({
       setMessage(
         `Données restaurées depuis ${res.restoredFrom} (${res.restoredFiles ?? 0} document(s)). Instantané de sécurité : ${res.safetyBackup || 'créé'}.`
       );
-      await load();
+      await load({ silent: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Échec de la restauration.');
+      setRestoreError(err instanceof Error ? err.message : 'Échec de la restauration.');
     } finally {
       setRestoring(false);
     }
@@ -594,53 +880,59 @@ export function AdminModule({
     }
   }
 
+  const companyDirty = useMemo(
+    () => JSON.stringify(companyForm) !== JSON.stringify(savedCompanyForm),
+    [companyForm, savedCompanyForm]
+  );
+
   const pendingApprovalsCount = useMemo(
     () => approvals.filter((a) => a.status === 'PENDING').length,
     [approvals]
   );
+
+  const activeSessionsCount = useMemo(
+    () => sessions.filter((s) => !s.revokedAt).length,
+    [sessions]
+  );
+
+  const filteredActivities = useMemo(() => {
+    const q = activitySearch.trim().toLowerCase();
+    if (!q) return activities;
+    return activities.filter(
+      (a) =>
+        a.displayName.toLowerCase().includes(q) ||
+        (a.description || '').toLowerCase().includes(q)
+    );
+  }, [activities, activitySearch]);
 
   const filteredApprovals = useMemo(() => {
     if (approvalFilter === 'ALL') return approvals;
     return approvals.filter((a) => a.status === approvalFilter);
   }, [approvals, approvalFilter]);
 
-  const filteredUsers = useMemo(() => {
-    const q = userSearch.trim().toLowerCase();
-    const list = overview?.users || [];
-    if (!q) return list;
-    return list.filter((u) => {
-      const roleFr = formatRoleFr(u.role).toLowerCase();
-      return (
-        u.fullName.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q) ||
-        u.title.toLowerCase().includes(q) ||
-        roleFr.includes(q)
-      );
-    });
-  }, [overview?.users, userSearch]);
+  const filteredUsers = useMemo(
+    () => filterAdminUsers(overview?.users || [], userSearch, userRoleFilter, userStatusFilter),
+    [overview?.users, userSearch, userRoleFilter, userStatusFilter]
+  );
 
-  const filteredAudit = useMemo(() => {
-    const q = auditSearch.trim().toLowerCase();
-    const list = overview?.auditEvents || [];
-    if (!q) return list;
-    return list.filter((ev) => {
-      const actionFr = (AUDIT_ACTION_LABELS[ev.action] || ev.action).toLowerCase();
-      return (
-        ev.summary.toLowerCase().includes(q) ||
-        ev.actorName.toLowerCase().includes(q) ||
-        formatRoleFr(ev.actorRole).toLowerCase().includes(q) ||
-        actionFr.includes(q)
-      );
-    });
-  }, [overview?.auditEvents, auditSearch]);
+  const filteredSessions = useMemo(
+    () => filterDeviceSessions(sessions, sessionSearch, sessionStatusFilter, sessionPlatformFilter),
+    [sessions, sessionSearch, sessionStatusFilter, sessionPlatformFilter]
+  );
 
-  const navGroups = useMemo(
+  const filteredAudit = useMemo(
+    () => filterAuditEvents(overview?.auditEvents || [], auditSearch, auditCategoryFilter, auditRoleFilter),
+    [overview?.auditEvents, auditSearch, auditCategoryFilter, auditRoleFilter]
+  );
+
+  const navGroups: Array<SectionNavGroup<AdminTab>> = useMemo(
     () =>
       [
         {
+          id: 'org',
           label: 'Organisation',
           items: [
-            ...(canViewAdmin ? [{ key: 'company' as AdminTab, label: 'Entreprise', Icon: Building2 }] : []),
+            ...(canViewAdmin ? [{ key: 'company' as AdminTab, label: 'Configuration', Icon: Building2 }] : []),
             { key: 'activities' as AdminTab, label: 'Activités', Icon: Power },
             ...(canViewApprovals
               ? [{ key: 'approvals' as AdminTab, label: 'Approbations', Icon: ClipboardCheck, badge: pendingApprovalsCount }]
@@ -648,16 +940,18 @@ export function AdminModule({
           ],
         },
         {
+          id: 'security',
           label: 'Sécurité & accès',
           items: [
             ...(canViewAdmin ? [{ key: 'users' as AdminTab, label: 'Utilisateurs & rôles', Icon: Users }] : []),
-            { key: 'devices' as AdminTab, label: 'Appareils & sessions', Icon: Smartphone },
+            { key: 'devices' as AdminTab, label: 'Appareils & sessions', Icon: Smartphone, badge: activeSessionsCount > 0 ? undefined : 0 },
             ...(canViewAdmin ? [{ key: 'audit' as AdminTab, label: 'Journal d’audit', Icon: ShieldCheck }] : []),
           ],
         },
         ...(canViewAdmin
           ? [
               {
+                id: 'continuity',
                 label: 'Continuité & aide',
                 items: [
                   { key: 'backups' as AdminTab, label: 'Sauvegardes', Icon: DatabaseBackup },
@@ -668,138 +962,202 @@ export function AdminModule({
             ]
           : []),
       ].filter((g) => g.items.length > 0),
-    [canViewAdmin, canViewApprovals, pendingApprovalsCount]
+    [canViewAdmin, canViewApprovals, pendingApprovalsCount, activeSessionsCount]
   );
-
-  const flatNavItems = useMemo(() => navGroups.flatMap((g) => g.items), [navGroups]);
 
   if (loading) return <LoadingRows count={5} />;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
         title={canViewAdmin ? 'Administration' : 'Activités & approbations'}
         subtitle={
           canViewAdmin
-            ? 'Pilotage de l’entreprise, gestion des accès, sécurité, sauvegardes et guides pratiques.'
+            ? 'Configuration de l’entreprise, gestion des accès, sécurité, sauvegardes et guides pratiques.'
             : 'Consultez les activités de l’entreprise, vos demandes d’approbation et vos appareils connectés.'
+        }
+        action={
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={refreshing}
+            onClick={() => {
+              void load({ silent: true });
+              if (tab === 'diagnostics' && canViewAdmin) void loadHealth();
+            }}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+            <span>{refreshing ? 'Actualisation…' : 'Actualiser'}</span>
+          </Button>
         }
       />
 
+      {/* Quiet inline summary counters (no static pill enclosures) */}
+      {canViewAdmin && overview && (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--text-secondary)]">
+          <span>
+            <strong className="font-mono-tabular text-[var(--text-primary)]">{overview.users.filter((u) => u.isActive).length}</strong>/{overview.users.length} utilisateur(s) actif(s)
+          </span>
+          <span aria-hidden="true" className="hidden sm:inline text-[var(--text-muted)]">·</span>
+          <span>
+            <strong className="font-mono-tabular text-[var(--text-primary)]">{activeSessionsCount}</strong> session(s) ouverte(s)
+          </span>
+          <span aria-hidden="true" className="hidden sm:inline text-[var(--text-muted)]">·</span>
+          <span>
+            <strong className="font-mono-tabular text-[var(--text-primary)]">{overview.backups.length}</strong> sauvegarde(s)
+          </span>
+          {canViewApprovals && (
+            <>
+              <span aria-hidden="true" className="hidden sm:inline text-[var(--text-muted)]">·</span>
+              <span>
+                <strong className={`font-mono-tabular ${pendingApprovalsCount > 0 ? 'text-[var(--warning)]' : 'text-[var(--text-primary)]'}`}>
+                  {pendingApprovalsCount}
+                </strong> approbation(s) en attente
+              </span>
+            </>
+          )}
+        </div>
+      )}
+
       {message && (
-        <div role="status" className="rounded-xl border border-[var(--success)]/40 bg-[var(--success-soft)] px-4 py-3 text-xs text-[var(--success)]">
-          {message}
-        </div>
-      )}
-      {error && (
-        <div role="alert" className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 text-xs text-[var(--danger)]">
-          {error}
-        </div>
-      )}
-
-      {/* Mobile horizontal sub-navigation */}
-      <div className="lg:hidden flex gap-1.5 overflow-x-auto pb-1 no-print">
-        {flatNavItems.map(({ key, label, badge }) => (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--success)]/40 bg-[var(--success-soft)] px-4 py-3 text-xs text-[var(--success)]"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>{message}</span>
+          </span>
           <button
-            key={key}
             type="button"
-            onClick={() => {
-              setTab(key);
-              setMessage(null);
-              setError(null);
-            }}
-            className={`shrink-0 rounded-xl border px-3 py-2 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
-              tab === key
-                ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                : 'border-[var(--border-subtle)] bg-[var(--bg-nav)] text-[var(--text-secondary)]'
-            }`}
+            onClick={() => setMessage(null)}
+            aria-label="Fermer le message"
+            className="shrink-0 opacity-80 hover:opacity-100 cursor-pointer"
           >
-            {label}
-            {typeof badge === 'number' && badge > 0 ? ` (${badge})` : ''}
+            <X className="h-3.5 w-3.5" />
           </button>
-        ))}
-      </div>
+        </div>
+      )}
 
-      {/* Desktop Enterprise Control Center layout */}
-      <div className="grid gap-6 lg:grid-cols-12 items-start">
-        <aside className="hidden lg:block lg:col-span-3 space-y-5 no-print">
-          <Panel className="p-3 space-y-5">
-            {navGroups.map((group) => (
-              <div key={group.label} className="space-y-1">
-                <p className="px-3 pb-1 text-[11px] font-medium tracking-wide text-[var(--text-muted)]">
-                  {group.label}
-                </p>
-                {group.items.map(({ key, label, Icon, badge }) => {
-                  const active = tab === key;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => {
-                        setTab(key);
-                        setMessage(null);
-                        setError(null);
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
-                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="h-4 w-4 shrink-0" />
-                        <span className="truncate">{label}</span>
-                      </span>
-                      {typeof badge === 'number' && badge > 0 && (
-                        <span className="rounded-full bg-[var(--accent)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on)]">
-                          {badge}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </Panel>
-        </aside>
+      {error && (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-4 py-3 text-xs text-[var(--danger)]"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0" />
+            <span>{error}</span>
+          </span>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            aria-label="Fermer l’alerte"
+            className="shrink-0 opacity-80 hover:opacity-100 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
-        <div className="lg:col-span-9 min-w-0 space-y-5">
-          {/* Company Settings */}
+      {/* Vertical scrollable & collapsible navigation + independent main content viewport */}
+      <div className="flex flex-col lg:flex-row gap-5 items-stretch lg:items-start">
+        <CollapsibleSectionNav
+          title="Administration"
+          groups={navGroups}
+          activeKey={tab}
+          onSelect={selectTab}
+          sidebarCollapsed={sidebarCollapsed}
+          onToggleSidebar={toggleSidebar}
+          collapsedGroups={collapsedGroups}
+          onToggleGroup={toggleGroup}
+        />
+
+        <div className="flex-1 min-w-0 space-y-5">
+          {/* 1. Configuration / Company Settings */}
           {tab === 'company' && overview && canViewAdmin && (
             <Panel className="p-6 space-y-5">
-              <div className="flex items-start gap-3">
-                <Building2 className="h-5 w-5 text-[var(--accent-text)] mt-0.5 shrink-0" />
-                <div>
-                  <h3 className="font-display text-base font-semibold">Identité de l’entreprise &amp; sauvegardes</h3>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Coordonnées officielles reprises sur les factures, contrats et exports de gestion, ainsi que la cadence de sauvegarde automatique.
-                  </p>
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+                <div className="flex items-start gap-3">
+                  <Building2 className="h-5 w-5 text-[var(--accent-text)] mt-0.5 shrink-0" />
+                  <div>
+                    <h3 className="font-display text-base font-semibold">Configuration de l’entreprise &amp; sauvegardes</h3>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      Coordonnées officielles reprises sur les factures, contrats et exports de gestion, ainsi que la cadence de sauvegarde automatique.
+                    </p>
+                  </div>
                 </div>
+                {companyDirty && (
+                  <StatusText label="Modifications non enregistrées" tone="warning" />
+                )}
               </div>
+
               <form onSubmit={handleSaveCompany} className="space-y-4">
                 <div className="grid gap-4 sm:grid-cols-2">
                   <Field label="Raison sociale">
-                    <input required disabled={!canManage} className={inputCls} value={companyForm.companyName} onChange={(e) => setCompanyForm({ ...companyForm, companyName: e.target.value })} />
+                    <input
+                      required
+                      disabled={!canManage}
+                      className={inputCls}
+                      value={companyForm.companyName}
+                      onChange={(e) => setCompanyForm({ ...companyForm, companyName: e.target.value })}
+                    />
                   </Field>
                   <Field label="Forme juridique">
-                    <input disabled={!canManage} className={inputCls} value={companyForm.legalForm} onChange={(e) => setCompanyForm({ ...companyForm, legalForm: e.target.value })} placeholder="Ex. SARL, SPA, EURL" />
+                    <input
+                      disabled={!canManage}
+                      className={inputCls}
+                      value={companyForm.legalForm}
+                      onChange={(e) => setCompanyForm({ ...companyForm, legalForm: e.target.value })}
+                      placeholder="Ex. SARL, SPA, EURL"
+                    />
                   </Field>
                   <Field label="NIF / Identifiant fiscal">
-                    <input disabled={!canManage} className={inputCls} value={companyForm.taxId} onChange={(e) => setCompanyForm({ ...companyForm, taxId: e.target.value })} />
+                    <input
+                      disabled={!canManage}
+                      className={inputCls}
+                      value={companyForm.taxId}
+                      onChange={(e) => setCompanyForm({ ...companyForm, taxId: e.target.value })}
+                    />
                   </Field>
                   <Field label="TVA par défaut (%)">
-                    <input type="number" min="0" max="50" step="0.5" disabled={!canManage} className={inputCls} value={companyForm.defaultTvaPct} onChange={(e) => setCompanyForm({ ...companyForm, defaultTvaPct: e.target.value })} />
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      step="0.5"
+                      disabled={!canManage}
+                      className={`${inputCls} font-mono-tabular`}
+                      value={companyForm.defaultTvaPct}
+                      onChange={(e) => setCompanyForm({ ...companyForm, defaultTvaPct: e.target.value })}
+                    />
                   </Field>
                   <Field label="Téléphone">
-                    <input disabled={!canManage} className={inputCls} value={companyForm.phone} onChange={(e) => setCompanyForm({ ...companyForm, phone: e.target.value })} />
+                    <input
+                      disabled={!canManage}
+                      className={inputCls}
+                      value={companyForm.phone}
+                      onChange={(e) => setCompanyForm({ ...companyForm, phone: e.target.value })}
+                    />
                   </Field>
                   <Field label="E-mail officiel">
-                    <input type="email" disabled={!canManage} className={inputCls} value={companyForm.email} onChange={(e) => setCompanyForm({ ...companyForm, email: e.target.value })} />
+                    <input
+                      type="email"
+                      disabled={!canManage}
+                      className={inputCls}
+                      value={companyForm.email}
+                      onChange={(e) => setCompanyForm({ ...companyForm, email: e.target.value })}
+                    />
                   </Field>
                 </div>
                 <Field label="Adresse du siège">
-                  <input disabled={!canManage} className={inputCls} value={companyForm.address} onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })} />
+                  <input
+                    disabled={!canManage}
+                    className={inputCls}
+                    value={companyForm.address}
+                    onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })}
+                  />
                 </Field>
+
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/60 p-4 flex flex-wrap items-center justify-between gap-4">
                   <label className="flex items-center gap-2.5 text-sm text-[var(--text-primary)] cursor-pointer">
                     <input
@@ -824,9 +1182,21 @@ export function AdminModule({
                     />
                   </div>
                 </div>
+
                 {canManage && (
-                  <div className="flex justify-end">
-                    <Button variant="primary" type="submit" disabled={savingCompany}>
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                    {companyDirty && (
+                      <Button
+                        variant="ghost"
+                        type="button"
+                        disabled={savingCompany}
+                        onClick={() => setCompanyForm(savedCompanyForm)}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>Annuler les modifications</span>
+                      </Button>
+                    )}
+                    <Button variant="primary" type="submit" disabled={savingCompany || !companyDirty}>
                       <Save className="h-4 w-4" />
                       <span>{savingCompany ? 'Enregistrement…' : 'Enregistrer les paramètres'}</span>
                     </Button>
@@ -836,10 +1206,10 @@ export function AdminModule({
             </Panel>
           )}
 
-          {/* Business Activities */}
+          {/* 2. Business Activities */}
           {tab === 'activities' && (
             <Panel className="p-6 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
                 <div>
                   <h3 className="font-display text-base font-semibold">Activités de l’entreprise</h3>
                   <p className="text-xs text-[var(--text-secondary)]">
@@ -847,25 +1217,51 @@ export function AdminModule({
                   </p>
                 </div>
                 {hasPermission(role, 'activities', 'create') && (
-                  <Button variant="primary" size="sm" onClick={() => setActOpen(true)}>
+                  <Button variant="primary" size="sm" onClick={openCreateActivity}>
                     <Plus className="h-3.5 w-3.5" />
                     <span>Nouvelle activité</span>
                   </Button>
                 )}
               </div>
-              {activities.length === 0 ? (
+
+              {activities.length > 0 && (
+                <div className="relative">
+                  <Search className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={activitySearch}
+                    onChange={(e) => setActivitySearch(e.target.value)}
+                    placeholder="Rechercher une activité ou description…"
+                    className={`${inputCls} pl-9`}
+                  />
+                </div>
+              )}
+
+              {filteredActivities.length === 0 ? (
                 <EmptyState
-                  title="Aucune activité configurée"
-                  description="Ajoutez vos premières activités pour structurer les devis et les chantiers."
+                  title={activities.length === 0 ? 'Aucune activité configurée' : 'Aucune activité correspondante'}
+                  description={
+                    activities.length === 0
+                      ? 'Ajoutez vos premières activités pour structurer les devis et les chantiers.'
+                      : 'Modifiez votre recherche pour afficher les activités enregistrées.'
+                  }
+                  action={
+                    activities.length === 0 && hasPermission(role, 'activities', 'create') ? (
+                      <Button variant="primary" size="sm" onClick={openCreateActivity}>
+                        <Plus className="h-3.5 w-3.5" />
+                        <span>Ajouter une activité</span>
+                      </Button>
+                    ) : undefined
+                  }
                 />
               ) : (
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {activities.map((a) => (
+                  {filteredActivities.map((a) => (
                     <div key={a.id} className="flex flex-wrap items-center justify-between gap-4 py-3.5">
                       <div className="flex items-start gap-3 min-w-0">
                         <span
-                          className="mt-1.5 h-2.5 w-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: a.colorHex || '#8F1D35' }}
+                          className="mt-1.5 h-3 w-3 rounded-sm shrink-0 border border-white/15"
+                          style={{ backgroundColor: a.colorHex || '#A51E50' }}
                           aria-hidden="true"
                         />
                         <div className="min-w-0">
@@ -873,13 +1269,29 @@ export function AdminModule({
                           <p className="text-xs text-[var(--text-secondary)]">{a.description || 'Aucune description renseignée.'}</p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <StatusText label={a.isActive ? 'Active' : 'Désactivée'} tone={a.isActive ? 'success' : 'neutral'} />
                         {hasPermission(role, 'activities', 'edit') && (
-                          <Button size="sm" variant="secondary" onClick={() => void handleToggleActivity(a)}>
-                            <Power className="h-3.5 w-3.5" />
-                            <span>{a.isActive ? 'Désactiver' : 'Réactiver'}</span>
-                          </Button>
+                          <>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Modifier l’activité"
+                              aria-label={`Modifier ${a.displayName}`}
+                              onClick={() => openEditActivity(a)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={togglingActId === a.id}
+                              onClick={() => void handleToggleActivity(a)}
+                            >
+                              <Power className="h-3.5 w-3.5" />
+                              <span>{a.isActive ? 'Désactiver' : 'Réactiver'}</span>
+                            </Button>
+                          </>
                         )}
                         {hasPermission(role, 'activities', 'delete') && (
                           <Button
@@ -903,17 +1315,17 @@ export function AdminModule({
             </Panel>
           )}
 
-          {/* Approvals */}
+          {/* 3. Approvals */}
           {tab === 'approvals' && (
             <div className="space-y-4">
-              <Panel className="p-4 flex flex-wrap items-center justify-between gap-3">
+              <Panel className="p-5 flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="font-display text-base font-semibold">Circuit d’approbation</h3>
                   <p className="text-xs text-[var(--text-secondary)]">
                     Validez ou rejetez les demandes soumises par les équipes. Chaque décision est tracée.
                   </p>
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1.5" role="group" aria-label="Filtrer les approbations">
                   {([
                     { k: 'ALL', l: `Toutes (${approvals.length})` },
                     { k: 'PENDING', l: `En attente (${pendingApprovalsCount})` },
@@ -924,7 +1336,7 @@ export function AdminModule({
                       key={f.k}
                       type="button"
                       onClick={() => setApprovalFilter(f.k)}
-                      className={`rounded-lg px-2.5 py-1.5 text-xs font-medium cursor-pointer transition-colors ${
+                      className={`rounded-lg px-2.5 py-1.5 text-xs font-medium whitespace-nowrap cursor-pointer transition-colors ${
                         approvalFilter === f.k
                           ? 'bg-[var(--accent-soft)] text-[var(--accent-text)]'
                           : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-elevated)]'
@@ -962,11 +1374,25 @@ export function AdminModule({
                       <CurrencyText minorUnits={a.amountMinor} className="text-sm font-semibold" />
                       {a.status === 'PENDING' && hasPermission(role, 'approvals', 'approve') ? (
                         <>
-                          <Button size="sm" variant="primary" onClick={() => void handleDecide(a, 'APPROVED')}>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={decidingId === a.id}
+                            onClick={() => void handleDecide(a, 'APPROVED')}
+                          >
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             <span>Approuver</span>
                           </Button>
-                          <Button size="sm" variant="danger" onClick={() => setRejectTarget(a)}>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={decidingId === a.id}
+                            onClick={() => {
+                              setRejectReason('');
+                              setRejectError('');
+                              setRejectTarget(a);
+                            }}
+                          >
                             <XCircle className="h-3.5 w-3.5" />
                             <span>Rejeter</span>
                           </Button>
@@ -984,128 +1410,251 @@ export function AdminModule({
             </div>
           )}
 
-          {/* Users & Roles */}
+          {/* 4. Users & Roles */}
           {tab === 'users' && overview && canViewAdmin && (
             <Panel className="p-6 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
                 <div>
-                  <h3 className="font-display text-base font-semibold">Comptes utilisateurs &amp; rôles</h3>
+                  <h3 className="font-display text-base font-semibold">Utilisateurs &amp; rôles</h3>
                   <p className="text-xs text-[var(--text-secondary)]">
-                    {overview.users.length} compte(s) enregistré(s) · {overview.users.filter((u) => u.isActive).length} actif(s).
+                    <span className="font-mono-tabular">{overview.users.length}</span> compte(s) enregistré(s) ·{' '}
+                    <span className="font-mono-tabular">{overview.users.filter((u) => u.isActive).length}</span> actif(s).
                   </p>
                 </div>
                 {canManage && (
-                  <Button variant="primary" size="sm" onClick={() => setUserOpen(true)}>
+                  <Button variant="primary" size="sm" onClick={openCreateUser}>
                     <Plus className="h-3.5 w-3.5" />
                     <span>Nouveau compte</span>
                   </Button>
                 )}
               </div>
-              <div className="relative">
-                <Search className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={userSearch}
-                  onChange={(e) => setUserSearch(e.target.value)}
-                  placeholder="Rechercher par nom, e-mail, fonction ou rôle…"
-                  className={`${inputCls} pl-9`}
-                />
+
+              {/* Filters */}
+              <div className="grid gap-2.5 sm:grid-cols-12">
+                <div className="relative sm:col-span-6">
+                  <Search className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Rechercher par nom, e-mail, fonction ou rôle…"
+                    className={`${inputCls} pl-9`}
+                  />
+                </div>
+                <select
+                  aria-label="Filtrer par rôle"
+                  value={userRoleFilter}
+                  onChange={(e) => setUserRoleFilter(e.target.value as 'ALL' | RoleKey)}
+                  className={`${inputCls} sm:col-span-3`}
+                >
+                  <option value="ALL">Tous les rôles</option>
+                  {(['OWNER', 'ADMIN', 'MANAGER', 'SUPERVISOR', 'ACCOUNTANT', 'EMPLOYEE'] as RoleKey[]).map((r) => (
+                    <option key={r} value={r}>{ROLE_LABELS.fr[r]}</option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Filtrer par statut"
+                  value={userStatusFilter}
+                  onChange={(e) => setUserStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'SUSPENDED')}
+                  className={`${inputCls} sm:col-span-3`}
+                >
+                  <option value="ALL">Tous les statuts</option>
+                  <option value="ACTIVE">Actifs</option>
+                  <option value="SUSPENDED">Suspendus</option>
+                </select>
               </div>
+
               {filteredUsers.length === 0 ? (
                 <EmptyState
                   title="Aucun utilisateur trouvé"
-                  description="Modifiez votre recherche ou créez un nouveau compte collaborateur."
+                  description="Modifiez vos filtres ou créez un nouveau compte collaborateur."
+                  action={
+                    (userSearch || userRoleFilter !== 'ALL' || userStatusFilter !== 'ALL') ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setUserSearch('');
+                          setUserRoleFilter('ALL');
+                          setUserStatusFilter('ALL');
+                        }}
+                      >
+                        Réinitialiser les filtres
+                      </Button>
+                    ) : undefined
+                  }
                 />
               ) : (
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {filteredUsers.map((u) => (
-                    <div key={u.id} className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm">
-                      <div className="min-w-0">
-                        <p className="font-medium text-[var(--text-primary)]">
-                          {u.fullName}
-                          {u.title ? <span className="text-xs text-[var(--text-secondary)]"> · {u.title}</span> : null}
-                        </p>
-                        <p className="text-xs text-[var(--text-secondary)] truncate">
-                          {u.email} · {formatRoleFr(u.role)}
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-2.5">
-                        <StatusText label={u.isActive ? 'Actif' : 'Suspendu'} tone={u.isActive ? 'success' : 'danger'} />
-                        {canManage && u.role !== 'OWNER' && (
-                          <div className="flex items-center gap-1.5">
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              title="Réinitialiser le mot de passe"
-                              aria-label={`Réinitialiser le mot de passe de ${u.fullName}`}
-                              onClick={() => {
-                                setResetPassword('');
-                                setResetTarget(u);
-                              }}
-                            >
-                              <KeyRound className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button size="sm" variant="secondary" onClick={() => void handleToggleUser(u.id)}>
-                              {u.isActive ? 'Suspendre' : 'Réactiver'}
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                              title="Supprimer le compte"
-                              aria-label={`Supprimer le compte ${u.fullName}`}
-                              onClick={() => {
-                                setDeleteAdminError('');
-                                setDeleteUserTarget(u);
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
+                  {filteredUsers.map((u) => {
+                    const canEditThisUser = canManage && (u.role !== 'OWNER' || role === 'OWNER');
+                    const canManageLifecycle = canManage && u.role !== 'OWNER';
+                    return (
+                      <div key={u.id} className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-strong)] bg-[var(--bg-panel-elevated)] font-display text-xs font-bold text-[var(--accent-text)]">
+                            {u.avatarInitials || u.fullName.slice(0, 2).toUpperCase()}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="font-medium text-[var(--text-primary)] truncate">
+                              {u.fullName}
+                              {u.title ? <span className="text-xs font-normal text-[var(--text-secondary)]"> · {u.title}</span> : null}
+                            </p>
+                            <p className="text-xs text-[var(--text-secondary)] truncate">
+                              {u.email} · {formatRoleFr(u.role)}
+                              {u.phone ? ` · ${u.phone}` : ''}
+                            </p>
                           </div>
-                        )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusText label={u.isActive ? 'Actif' : 'Suspendu'} tone={u.isActive ? 'success' : 'danger'} />
+                          {canEditThisUser && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              title="Modifier le compte"
+                              aria-label={`Modifier le compte ${u.fullName}`}
+                              onClick={() => openEditUser(u)}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                          {canManageLifecycle && (
+                            <div className="flex items-center gap-1.5">
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                title="Réinitialiser le mot de passe"
+                                aria-label={`Réinitialiser le mot de passe de ${u.fullName}`}
+                                onClick={() => {
+                                  setResetPassword('');
+                                  setResetFormError('');
+                                  setResetTarget(u);
+                                }}
+                              >
+                                <KeyRound className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                disabled={togglingUserId === u.id}
+                                onClick={() => {
+                                  if (u.isActive) setSuspendUserTarget(u);
+                                  else void handleToggleUserConfirmed(u);
+                                }}
+                              >
+                                {u.isActive ? 'Suspendre' : 'Réactiver'}
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                                title="Supprimer le compte"
+                                aria-label={`Supprimer le compte ${u.fullName}`}
+                                onClick={() => {
+                                  setDeleteAdminError('');
+                                  setDeleteUserTarget(u);
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </Panel>
           )}
 
-          {/* Devices & Sessions */}
+          {/* 5. Devices & Sessions */}
           {tab === 'devices' && (
             <Panel className="p-6 space-y-4">
-              <div>
-                <h3 className="font-display text-base font-semibold">Appareils et sessions connectées</h3>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Surveillez les postes Windows, téléphones Android et navigateurs autorisés. La révocation coupe l’accès immédiatement.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
+                <div>
+                  <h3 className="font-display text-base font-semibold">Appareils &amp; sessions</h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Surveillez les postes Windows, téléphones Android et navigateurs autorisés. La révocation coupe l’accès immédiatement.
+                  </p>
+                </div>
+                <span className="text-xs font-mono-tabular text-[var(--text-secondary)]">
+                  {activeSessionsCount} active(s) / {sessions.length}
+                </span>
               </div>
-              {sessions.length === 0 ? (
+
+              {sessions.length > 0 && (
+                <div className="grid gap-2.5 sm:grid-cols-12">
+                  <div className="relative sm:col-span-6">
+                    <Search className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="search"
+                      value={sessionSearch}
+                      onChange={(e) => setSessionSearch(e.target.value)}
+                      placeholder="Rechercher un appareil ou utilisateur…"
+                      className={`${inputCls} pl-9`}
+                    />
+                  </div>
+                  <select
+                    aria-label="Filtrer par état de session"
+                    value={sessionStatusFilter}
+                    onChange={(e) => setSessionStatusFilter(e.target.value as 'ALL' | 'ACTIVE' | 'REVOKED')}
+                    className={`${inputCls} sm:col-span-3`}
+                  >
+                    <option value="ALL">Toutes les sessions</option>
+                    <option value="ACTIVE">Actives</option>
+                    <option value="REVOKED">Révoquées</option>
+                  </select>
+                  <select
+                    aria-label="Filtrer par plateforme"
+                    value={sessionPlatformFilter}
+                    onChange={(e) =>
+                      setSessionPlatformFilter(e.target.value as 'ALL' | 'WINDOWS_ERP' | 'ANDROID_COMPANION' | 'WEB')
+                    }
+                    className={`${inputCls} sm:col-span-3`}
+                  >
+                    <option value="ALL">Toutes plateformes</option>
+                    <option value="WINDOWS_ERP">Windows</option>
+                    <option value="ANDROID_COMPANION">Android</option>
+                    <option value="WEB">Web</option>
+                  </select>
+                </div>
+              )}
+
+              {filteredSessions.length === 0 ? (
                 <EmptyState
-                  title="Aucune session active"
-                  description="Les appareils connectés apparaîtront ici."
+                  title="Aucune session correspondante"
+                  description="Les appareils connectés correspondant à vos filtres apparaîtront ici."
                 />
               ) : (
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {sessions.map((s) => (
+                  {filteredSessions.map((s) => (
                     <div key={s.id} className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm">
                       <div className="flex items-center gap-3 min-w-0">
                         <Smartphone className="h-4 w-4 text-[var(--accent-text)] shrink-0" />
                         <div className="min-w-0">
                           <p className="font-medium text-[var(--text-primary)]">
                             {s.deviceName}
-                            {s.isCurrent ? <span className="ml-2 text-xs text-[var(--accent-text)]">(session actuelle)</span> : null}
+                            {s.isCurrent ? <span className="ml-2 text-xs text-[var(--accent-text)]">· session actuelle</span> : null}
                           </p>
                           <p className="text-xs text-[var(--text-secondary)]">
                             {s.userName} · {PLATFORM_LABELS[s.platform] || s.platform} · Actif le{' '}
-                            {new Date(s.lastActiveAt).toLocaleString('fr-FR')}
+                            <span className="font-mono-tabular">{new Date(s.lastActiveAt).toLocaleString('fr-FR')}</span>
                           </p>
                         </div>
                       </div>
                       {s.revokedAt ? (
                         <StatusText label="Révoqué" tone="danger" />
                       ) : (
-                        <Button size="sm" variant="danger" onClick={() => void handleRevokeSession(s.id)}>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => {
+                            setRevokeError('');
+                            setRevokeTarget(s);
+                          }}
+                        >
                           Révoquer l’accès
                         </Button>
                       )}
@@ -1116,18 +1665,18 @@ export function AdminModule({
             </Panel>
           )}
 
-          {/* Backups */}
+          {/* 6. Backups */}
           {tab === 'backups' && overview && canViewAdmin && (
             <Panel className="p-6 space-y-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
+              <div className="flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
                   <h3 className="font-display text-base font-semibold">Sauvegardes &amp; continuité</h3>
                   <p className="text-xs text-[var(--text-secondary)]">
                     Sauvegardes complètes de la base de données et des documents joints, avec contrôle d’intégrité vérifiable.
                   </p>
                 </div>
                 {canManage && (
-                  <Button variant="primary" size="sm" disabled={creatingBackup} onClick={() => void handleBackup()}>
+                  <Button variant="primary" size="sm" className="shrink-0 self-start sm:self-auto" disabled={creatingBackup} onClick={() => void handleBackup()}>
                     <DatabaseBackup className="h-3.5 w-3.5" />
                     <span>{creatingBackup ? 'Création…' : 'Créer une sauvegarde'}</span>
                   </Button>
@@ -1140,88 +1689,156 @@ export function AdminModule({
                 />
               ) : (
                 <div className="divide-y divide-[var(--border-subtle)]">
-                  {overview.backups.map((b) => (
-                    <div key={b.fileName} className="flex flex-wrap items-center justify-between gap-4 py-3.5 text-sm">
-                      <div className="min-w-0">
-                        <p className="font-mono-tabular text-xs font-medium text-[var(--text-primary)] truncate">{b.fileName}</p>
-                        <p className="text-xs text-[var(--text-secondary)]">
-                          {formatSize(b.sizeBytes)} · Empreinte {b.sha256.slice(0, 12)}… ·{' '}
-                          {new Date(b.createdAt).toLocaleString('fr-FR')}
-                        </p>
+                  {overview.backups.map((b) => {
+                    const check = backupCheckMap[b.fileName];
+                    return (
+                      <div key={b.fileName} className="flex flex-col gap-3 py-3.5 text-sm xl:flex-row xl:items-center xl:justify-between">
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-mono-tabular text-xs font-medium text-[var(--text-primary)] truncate">{b.fileName}</p>
+                          <p className="text-xs text-[var(--text-secondary)] font-mono-tabular">
+                            {formatSize(b.sizeBytes)} · Empreinte {b.sha256.slice(0, 12)}… ·{' '}
+                            {new Date(b.createdAt).toLocaleString('fr-FR')}
+                          </p>
+                          {check && (
+                            <p className={`text-[11px] font-medium ${check.valid ? 'text-[var(--success)]' : 'text-[var(--danger)]'}`}>
+                              {check.summary}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={verifyingBackup === b.fileName}
+                            onClick={() => void handleVerifyBackup(b.fileName)}
+                          >
+                            <ShieldCheck className="h-3.5 w-3.5" />
+                            <span>{verifyingBackup === b.fileName ? 'Vérification…' : 'Vérifier'}</span>
+                          </Button>
+                          {canManage && (
+                            <>
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                onClick={() =>
+                                  void downloadAuthorizedFile(
+                                    `/api/admin/backups/${encodeURIComponent(b.fileName)}/download`,
+                                    b.fileName
+                                  )
+                                }
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                <span>Télécharger</span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                onClick={() => {
+                                  setRestoreError('');
+                                  setRestoreTarget(b);
+                                }}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                <span>Restaurer</span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                                title="Supprimer la sauvegarde"
+                                aria-label={`Supprimer la sauvegarde ${b.fileName}`}
+                                onClick={() => {
+                                  setDeleteAdminError('');
+                                  setDeleteBackupTarget(b);
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Button size="sm" variant="secondary" onClick={() => void handleVerifyBackup(b.fileName)}>
-                          <ShieldCheck className="h-3.5 w-3.5" />
-                          <span>Vérifier</span>
-                        </Button>
-                        {canManage && (
-                          <>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() =>
-                                void downloadAuthorizedFile(
-                                  `/api/admin/backups/${encodeURIComponent(b.fileName)}/download`,
-                                  b.fileName
-                                )
-                              }
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              <span>Télécharger</span>
-                            </Button>
-                            <Button size="sm" variant="danger" onClick={() => setRestoreTarget(b)}>
-                              <RotateCcw className="h-3.5 w-3.5" />
-                              <span>Restaurer</span>
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                              title="Supprimer la sauvegarde"
-                              aria-label={`Supprimer la sauvegarde ${b.fileName}`}
-                              onClick={() => {
-                                setDeleteAdminError('');
-                                setDeleteBackupTarget(b);
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </Panel>
           )}
 
-          {/* Audit Log */}
+          {/* 7. Audit Log */}
           {tab === 'audit' && overview && canViewAdmin && (
             <Panel className="p-6 space-y-4">
-              <div>
-                <h3 className="font-display text-base font-semibold">Journal d’audit</h3>
-                <p className="text-xs text-[var(--text-secondary)]">
-                  Historique horodaté des opérations sensibles effectuées sur l’application.
-                </p>
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
+                <div>
+                  <h3 className="font-display text-base font-semibold">Journal d’audit</h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Historique horodaté des opérations sensibles effectuées sur l’application.
+                  </p>
+                </div>
+                <span className="text-xs font-mono-tabular text-[var(--text-secondary)]">
+                  {filteredAudit.length} / {overview.auditEvents.length} entrée(s)
+                </span>
               </div>
-              <div className="relative">
-                <Search className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={auditSearch}
-                  onChange={(e) => setAuditSearch(e.target.value)}
-                  placeholder="Filtrer par collaborateur, action ou résumé…"
-                  className={`${inputCls} pl-9`}
-                />
+
+              <div className="grid gap-2.5 sm:grid-cols-12">
+                <div className="relative sm:col-span-6">
+                  <Search className="h-4 w-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={auditSearch}
+                    onChange={(e) => setAuditSearch(e.target.value)}
+                    placeholder="Filtrer par collaborateur, action ou résumé…"
+                    className={`${inputCls} pl-9`}
+                  />
+                </div>
+                <select
+                  aria-label="Filtrer par catégorie d’audit"
+                  value={auditCategoryFilter}
+                  onChange={(e) => setAuditCategoryFilter(e.target.value as AuditCategoryKey)}
+                  className={`${inputCls} sm:col-span-3`}
+                >
+                  <option value="ALL">Toutes catégories</option>
+                  <option value="AUTH">Authentification &amp; sessions</option>
+                  <option value="USERS">Utilisateurs &amp; rôles</option>
+                  <option value="COMPANY">Entreprise &amp; activités</option>
+                  <option value="BACKUPS">Sauvegardes</option>
+                  <option value="OPERATIONS">Opérations métier</option>
+                </select>
+                <select
+                  aria-label="Filtrer par rôle d’acteur"
+                  value={auditRoleFilter}
+                  onChange={(e) => setAuditRoleFilter(e.target.value as 'ALL' | RoleKey)}
+                  className={`${inputCls} sm:col-span-3`}
+                >
+                  <option value="ALL">Tous les rôles</option>
+                  {(['OWNER', 'ADMIN', 'MANAGER', 'SUPERVISOR', 'ACCOUNTANT', 'EMPLOYEE'] as RoleKey[]).map((r) => (
+                    <option key={r} value={r}>{ROLE_LABELS.fr[r]}</option>
+                  ))}
+                </select>
               </div>
+
               {filteredAudit.length === 0 ? (
                 <EmptyState
                   title="Aucun événement correspondant"
-                  description="Modifiez votre filtre de recherche pour consulter d’autres opérations enregistrées."
+                  description="Modifiez vos filtres de recherche pour consulter d’autres opérations enregistrées."
+                  action={
+                    (auditSearch || auditCategoryFilter !== 'ALL' || auditRoleFilter !== 'ALL') ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setAuditSearch('');
+                          setAuditCategoryFilter('ALL');
+                          setAuditRoleFilter('ALL');
+                        }}
+                      >
+                        Réinitialiser les filtres
+                      </Button>
+                    ) : undefined
+                  }
                 />
               ) : (
-                <div className="divide-y divide-[var(--border-subtle)]">
+                <div className="divide-y divide-[var(--border-subtle)] max-h-[60vh] overflow-y-auto pr-1">
                   {filteredAudit.map((ev) => (
                     <div key={ev.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
                       <div className="min-w-0">
@@ -1240,10 +1857,10 @@ export function AdminModule({
             </Panel>
           )}
 
-          {/* Clean Business Health Status (Maintenance) */}
+          {/* 8. Diagnostics / System Health */}
           {tab === 'diagnostics' && canViewAdmin && (
             <Panel className="p-6 space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
                 <div className="flex items-start gap-3">
                   <ActivityIcon className="h-5 w-5 text-[var(--accent-text)] mt-0.5 shrink-0" />
                   <div>
@@ -1255,7 +1872,7 @@ export function AdminModule({
                 </div>
                 <Button variant="secondary" size="sm" onClick={() => void loadHealth()} disabled={healthLoading}>
                   <RefreshCw className={`h-3.5 w-3.5 ${healthLoading ? 'animate-spin' : ''}`} />
-                  <span>Actualiser</span>
+                  <span>{healthLoading ? 'Vérification…' : 'Actualiser'}</span>
                 </Button>
               </div>
 
@@ -1263,7 +1880,7 @@ export function AdminModule({
                 <LoadingRows count={4} />
               ) : health ? (
                 <div className="space-y-4">
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                     <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/50 p-4">
                       <p className="text-xs text-[var(--text-secondary)]">Disponibilité</p>
                       <p className="mt-1.5">
@@ -1283,7 +1900,7 @@ export function AdminModule({
                       <p className="mt-1 font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">
                         {health.uploadCount} fichier(s)
                       </p>
-                      <p className="mt-1 text-xs text-[var(--text-muted)]">{formatSize(health.uploadSizeBytes)}</p>
+                      <p className="mt-1 text-xs text-[var(--text-muted)] font-mono-tabular">{formatSize(health.uploadSizeBytes)}</p>
                     </div>
                     <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/50 p-4">
                       <p className="text-xs text-[var(--text-secondary)]">Sessions ouvertes</p>
@@ -1329,12 +1946,12 @@ export function AdminModule({
             </Panel>
           )}
 
-          {/* Commercial Formatted French Guides */}
+          {/* 9. Guides d'utilisation */}
           {tab === 'docs' && canViewAdmin && (
-            <div className="grid gap-5 lg:grid-cols-12 items-start">
-              <Panel className="lg:col-span-4 p-3 space-y-1.5 no-print">
+            <div className="grid gap-5 xl:grid-cols-12 items-start">
+              <Panel className="xl:col-span-4 p-3 space-y-1.5 max-h-[65vh] overflow-y-auto no-print">
                 <p className="px-3 py-1.5 text-[11px] font-medium tracking-wide text-[var(--text-muted)]">
-                  Guides disponibles
+                  Guides disponibles ({guides.length})
                 </p>
                 {guides.length === 0 ? (
                   <p className="px-3 py-2 text-xs text-[var(--text-secondary)]">Aucun guide disponible.</p>
@@ -1362,7 +1979,7 @@ export function AdminModule({
                   })
                 )}
               </Panel>
-              <Panel className="lg:col-span-8 p-6">
+              <Panel className="xl:col-span-8 p-6">
                 {guideLoading ? (
                   <LoadingRows count={4} />
                 ) : activeGuide ? (
@@ -1416,61 +2033,188 @@ export function AdminModule({
         </div>
       </div>
 
-      {/* Modals */}
-      <Modal open={actOpen} title="Nouvelle activité" onClose={() => setActOpen(false)}>
-        <form onSubmit={handleCreateActivity} className="space-y-4">
-          <Field label="Nom affiché"><input required value={actName} onChange={(e) => setActName(e.target.value)} className={inputCls} placeholder="Ex. Métallisation" /></Field>
-          <Field label="Description opérationnelle"><textarea rows={2} value={actDesc} onChange={(e) => setActDesc(e.target.value)} className={inputCls} /></Field>
-          <Field label="Couleur d’identification"><input type="color" value={actColor} onChange={(e) => setActColor(e.target.value)} className="h-10 w-24 rounded-lg border border-[var(--border-strong)] bg-transparent cursor-pointer" /></Field>
+      {/* --- Modals --- */}
+      <Modal
+        open={actOpen}
+        title={actEditing ? `Modifier l’activité — ${actEditing.displayName}` : 'Nouvelle activité'}
+        onClose={() => setActOpen(false)}
+      >
+        <form onSubmit={handleSaveActivity} className="space-y-4">
+          <InlineFormError message={actFormError} />
+          <Field label="Nom affiché">
+            <input
+              required
+              value={actName}
+              onChange={(e) => setActName(e.target.value)}
+              className={inputCls}
+              placeholder="Ex. Métallisation"
+            />
+          </Field>
+          <Field label="Description opérationnelle">
+            <textarea
+              rows={2}
+              value={actDesc}
+              onChange={(e) => setActDesc(e.target.value)}
+              className={inputCls}
+            />
+          </Field>
+          <Field label="Couleur d’identification">
+            <input
+              type="color"
+              value={actColor}
+              onChange={(e) => setActColor(e.target.value)}
+              className="h-10 w-24 rounded-lg border border-[var(--border-strong)] bg-transparent cursor-pointer"
+            />
+          </Field>
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setActOpen(false)}>Annuler</Button>
-            <Button type="submit" variant="primary">Ajouter l’activité</Button>
-          </div>
-        </form>
-      </Modal>
-
-      <Modal open={userOpen} title="Créer un compte collaborateur" onClose={() => setUserOpen(false)}>
-        <form onSubmit={handleCreateUser} className="space-y-4">
-          <Field label="Nom complet"><input required value={uName} onChange={(e) => setUName(e.target.value)} className={inputCls} /></Field>
-          <Field label="Adresse e-mail professionnelle"><input type="email" required value={uEmail} onChange={(e) => setUEmail(e.target.value)} className={inputCls} /></Field>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Rôle">
-              <select value={uRole} onChange={(e) => setURole(e.target.value as typeof uRole)} className={inputCls}>
-                <option value="ADMIN">Administrateur</option>
-                <option value="MANAGER">Responsable</option>
-                <option value="SUPERVISOR">Chef de chantier</option>
-                <option value="ACCOUNTANT">Comptable</option>
-                <option value="EMPLOYEE">Collaborateur</option>
-              </select>
-            </Field>
-            <Field label="Fonction"><input required value={uTitle} onChange={(e) => setUTitle(e.target.value)} className={inputCls} /></Field>
-          </div>
-          <Field label="Mot de passe initial (8 caractères min.)"><input type="password" minLength={8} required value={uPassword} onChange={(e) => setUPassword(e.target.value)} className={inputCls} /></Field>
-          <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setUserOpen(false)}>Annuler</Button>
-            <Button type="submit" variant="primary" disabled={creatingUser}>
-              {creatingUser ? 'Création…' : 'Créer le compte'}
+            <Button variant="ghost" onClick={() => setActOpen(false)} disabled={savingAct}>Annuler</Button>
+            <Button type="submit" variant="primary" disabled={savingAct}>
+              {savingAct ? 'Enregistrement…' : actEditing ? 'Enregistrer' : 'Ajouter l’activité'}
             </Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={Boolean(resetTarget)} title={`Réinitialiser le mot de passe — ${resetTarget?.fullName || ''}`} onClose={() => setResetTarget(null)}>
-        <form onSubmit={handleResetPassword} className="space-y-4">
-          <p className="text-xs text-[var(--text-secondary)]">
-            Toutes les sessions actives de cet utilisateur seront immédiatement fermées après la réinitialisation.
-          </p>
-          <Field label="Nouveau mot de passe (8 caractères min.)">
-            <input type="password" minLength={8} required value={resetPassword} onChange={(e) => setResetPassword(e.target.value)} className={inputCls} />
+      <Modal
+        open={userOpen}
+        title={editingUser ? `Modifier le compte — ${editingUser.fullName}` : 'Créer un compte collaborateur'}
+        onClose={() => setUserOpen(false)}
+      >
+        <form onSubmit={handleSaveUser} className="space-y-4">
+          <InlineFormError message={userFormError} />
+          <Field label="Nom complet">
+            <input required value={uName} onChange={(e) => setUName(e.target.value)} className={inputCls} />
           </Field>
+          <Field label="Adresse e-mail professionnelle">
+            <input type="email" required value={uEmail} onChange={(e) => setUEmail(e.target.value)} className={inputCls} />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Rôle">
+              <select
+                value={uRole}
+                disabled={editingUser?.role === 'OWNER'}
+                onChange={(e) => setURole(e.target.value as RoleKey)}
+                className={inputCls}
+              >
+                {editingUser?.role === 'OWNER' && <option value="OWNER">Propriétaire</option>}
+                {EDITABLE_ROLES.map((rk) => (
+                  <option key={rk} value={rk}>{ROLE_LABELS.fr[rk]}</option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Fonction">
+              <input required value={uTitle} onChange={(e) => setUTitle(e.target.value)} className={inputCls} />
+            </Field>
+          </div>
+          <Field label="Téléphone (optionnel)">
+            <input value={uPhone} onChange={(e) => setUPhone(e.target.value)} className={inputCls} placeholder="0550 00 00 00" />
+          </Field>
+          {!editingUser && (
+            <Field label="Mot de passe initial (8 caractères min.)">
+              <input
+                type="password"
+                minLength={8}
+                required
+                value={uPassword}
+                onChange={(e) => setUPassword(e.target.value)}
+                className={inputCls}
+              />
+            </Field>
+          )}
           <div className="flex justify-end gap-3 pt-2">
-            <Button variant="ghost" onClick={() => setResetTarget(null)}>Annuler</Button>
-            <Button type="submit" variant="primary" disabled={resetting}>{resetting ? 'Réinitialisation…' : 'Réinitialiser'}</Button>
+            <Button variant="ghost" onClick={() => setUserOpen(false)} disabled={savingUser}>Annuler</Button>
+            <Button type="submit" variant="primary" disabled={savingUser}>
+              {savingUser ? 'Enregistrement…' : editingUser ? 'Enregistrer les modifications' : 'Créer le compte'}
+            </Button>
           </div>
         </form>
       </Modal>
 
-      <Modal open={Boolean(rejectTarget)} title={`Rejeter ${rejectTarget?.reference || ''}`} onClose={() => setRejectTarget(null)}>
+      <Modal
+        open={Boolean(suspendUserTarget)}
+        title={`Suspendre ${suspendUserTarget?.fullName || ''}`}
+        onClose={() => setSuspendUserTarget(null)}
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-[var(--text-primary)]">
+            Voulez-vous suspendre le compte de <strong>{suspendUserTarget?.fullName}</strong> ({suspendUserTarget?.email}) ?
+          </p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            Ses sessions actives sur Windows, Android et Web seront immédiatement révoquées. Vous pourrez réactiver ce compte ultérieurement.
+          </p>
+          <div className="flex justify-end gap-2.5">
+            <Button variant="ghost" onClick={() => setSuspendUserTarget(null)} disabled={Boolean(togglingUserId)}>
+              Annuler
+            </Button>
+            <Button
+              variant="danger"
+              disabled={Boolean(togglingUserId)}
+              onClick={() => suspendUserTarget && void handleToggleUserConfirmed(suspendUserTarget)}
+            >
+              {togglingUserId ? 'Suspension…' : 'Confirmer la suspension'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(resetTarget)}
+        title={`Réinitialiser le mot de passe — ${resetTarget?.fullName || ''}`}
+        onClose={() => setResetTarget(null)}
+      >
+        <form onSubmit={handleResetPassword} className="space-y-4">
+          <InlineFormError message={resetFormError} />
+          <p className="text-xs text-[var(--text-secondary)]">
+            Toutes les sessions actives de cet utilisateur seront immédiatement fermées après la réinitialisation.
+          </p>
+          <Field label="Nouveau mot de passe (8 caractères min.)">
+            <input
+              type="password"
+              minLength={8}
+              required
+              value={resetPassword}
+              onChange={(e) => setResetPassword(e.target.value)}
+              className={inputCls}
+            />
+          </Field>
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="ghost" onClick={() => setResetTarget(null)} disabled={resetting}>Annuler</Button>
+            <Button type="submit" variant="primary" disabled={resetting}>
+              {resetting ? 'Réinitialisation…' : 'Réinitialiser'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(revokeTarget)}
+        title="Révoquer l’accès de l’appareil"
+        onClose={() => setRevokeTarget(null)}
+      >
+        <div className="space-y-4">
+          <InlineFormError message={revokeError} />
+          <p className="text-sm text-[var(--text-primary)]">
+            Voulez-vous vraiment révoquer la session de <strong>{revokeTarget?.deviceName}</strong> ({revokeTarget?.userName}) ?
+          </p>
+          <p className="text-xs text-[var(--text-secondary)]">
+            {revokeTarget?.isCurrent
+              ? 'Attention : il s’agit de votre session actuelle. Vous devrez vous reconnecter immédiatement.'
+              : 'L’appareil devra se reconnecter avec ses identifiants pour accéder à nouveau à REVÊTEMENT.'}
+          </p>
+          <div className="flex justify-end gap-2.5">
+            <Button variant="ghost" onClick={() => setRevokeTarget(null)} disabled={revokingSession}>Annuler</Button>
+            <Button variant="danger" disabled={revokingSession} onClick={() => void handleRevokeSessionConfirmed()}>
+              {revokingSession ? 'Révocation…' : 'Confirmer la révocation'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={Boolean(rejectTarget)}
+        title={`Rejeter ${rejectTarget?.reference || ''}`}
+        onClose={() => setRejectTarget(null)}
+      >
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -1478,12 +2222,21 @@ export function AdminModule({
           }}
           className="space-y-4"
         >
+          <InlineFormError message={rejectError} />
           <Field label="Motif obligatoire du rejet">
-            <textarea required rows={3} value={rejectReason} onChange={(e) => setRejectReason(e.target.value)} className={inputCls} />
+            <textarea
+              required
+              rows={3}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className={inputCls}
+            />
           </Field>
           <div className="flex justify-end gap-3">
-            <Button variant="ghost" onClick={() => setRejectTarget(null)}>Annuler</Button>
-            <Button type="submit" variant="danger">Confirmer le rejet</Button>
+            <Button variant="ghost" onClick={() => setRejectTarget(null)} disabled={Boolean(decidingId)}>Annuler</Button>
+            <Button type="submit" variant="danger" disabled={Boolean(decidingId)}>
+              {decidingId ? 'Envoi…' : 'Confirmer le rejet'}
+            </Button>
           </div>
         </form>
       </Modal>
@@ -1501,6 +2254,7 @@ export function AdminModule({
 
       <Modal open={Boolean(restoreTarget)} title="Restaurer une sauvegarde" onClose={() => setRestoreTarget(null)}>
         <div className="space-y-4">
+          <InlineFormError message={restoreError} />
           <p className="text-sm text-[var(--text-primary)]">
             Voulez-vous restaurer l’ensemble des données depuis{' '}
             <span className="font-mono-tabular font-semibold">{restoreTarget?.fileName}</span> ?

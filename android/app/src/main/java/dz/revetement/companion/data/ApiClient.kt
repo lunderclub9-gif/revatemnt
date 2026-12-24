@@ -78,12 +78,16 @@ data class NotificationItemDto(
     val dueDate: String? = null,
     val intervalDays: Int? = null,
     val isRead: Boolean,
+    val snoozedUntil: String? = null,
+    val completedAt: String? = null,
     val createdAt: String
 )
 
 data class NotificationPrefsDto(
     val desktopEnabled: Boolean = true,
     val mobileEnabled: Boolean = true,
+    val soundEnabled: Boolean = true,
+    val repeatOverdueEnabled: Boolean = true,
     val minPriority: String = "LOW",
     val quietHoursEnabled: Boolean = false,
     val quietStartHour: Int = 22,
@@ -426,44 +430,60 @@ class ApiClient(private val sessionStore: SessionStore) {
         }
 
     suspend fun postWithIdempotency(path: String, jsonBody: String, idempotencyKey: String): Boolean =
-        postWithIdempotencyResult(path, jsonBody, idempotencyKey).ok
+        sendWithIdempotencyResult("POST", path, jsonBody, idempotencyKey).ok
 
     suspend fun postWithIdempotencyResult(path: String, jsonBody: String, idempotencyKey: String): SendAttemptResult =
-        withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url("${baseUrl()}$path")
-                .header("Authorization", "Bearer ${sessionStore.sessionToken}")
-                .header("Idempotency-Key", idempotencyKey)
-                .post(jsonBody.toRequestBody(jsonMedia))
-                .build()
-            try {
-                client.newCall(req).execute().use { res ->
-                    val raw = res.body?.string().orEmpty()
-                    if (res.code == 401) {
-                        sessionStore.clearSession()
-                        return@use SendAttemptResult(ok = false, error = "Session expirée. Reconnectez-vous.")
-                    }
-                    if (res.code == 409) {
-                        val msg = runCatching { JSONObject(raw).optString("error") }.getOrDefault("")
-                        return@use SendAttemptResult(
-                            ok = false,
-                            conflict = true,
-                            error = msg.ifBlank { "Conflit détecté par le serveur (HTTP 409)." }
-                        )
-                    }
-                    if (!res.isSuccessful) {
-                        val msg = runCatching { JSONObject(raw).optString("error") }.getOrDefault("")
-                        return@use SendAttemptResult(
-                            ok = false,
-                            error = msg.ifBlank { "Erreur serveur HTTP ${res.code}" }
-                        )
-                    }
-                    SendAttemptResult(ok = true)
-                }
-            } catch (e: Exception) {
-                SendAttemptResult(ok = false, error = describeNetworkError(e))
-            }
+        sendWithIdempotencyResult("POST", path, jsonBody, idempotencyKey)
+
+    suspend fun sendWithIdempotencyResult(
+        method: String,
+        path: String,
+        jsonBody: String,
+        idempotencyKey: String
+    ): SendAttemptResult = withContext(Dispatchers.IO) {
+        val body = jsonBody.toRequestBody(jsonMedia)
+        val builder = Request.Builder()
+            .url("${baseUrl()}$path")
+            .header("Authorization", "Bearer ${sessionStore.sessionToken}")
+            .header("Idempotency-Key", idempotencyKey)
+        val req = when (method.uppercase()) {
+            "PATCH" -> builder.patch(body).build()
+            "PUT" -> builder.put(body).build()
+            else -> builder.post(body).build()
         }
+        try {
+            client.newCall(req).execute().use { res ->
+                val raw = res.body?.string().orEmpty()
+                if (res.code == 401) {
+                    sessionStore.clearSession()
+                    return@use SendAttemptResult(ok = false, error = "Session expirée. Reconnectez-vous.")
+                }
+                if (res.code == 409) {
+                    val msg = runCatching { JSONObject(raw).optString("error") }.getOrDefault("")
+                    return@use SendAttemptResult(
+                        ok = false,
+                        conflict = true,
+                        error = msg.ifBlank { "Conflit détecté par le serveur (HTTP 409)." }
+                    )
+                }
+                if (!res.isSuccessful) {
+                    val msg = runCatching { JSONObject(raw).optString("error") }.getOrDefault("")
+                    return@use SendAttemptResult(
+                        ok = false,
+                        error = msg.ifBlank { "Erreur serveur HTTP ${res.code}" }
+                    )
+                }
+                SendAttemptResult(ok = true)
+            }
+        } catch (e: Exception) {
+            SendAttemptResult(ok = false, error = describeNetworkError(e))
+        }
+    }
+
+    suspend fun pullSyncSnapshot(sinceIso: String? = null): String? = runCatching {
+        val query = if (!sinceIso.isNullOrBlank()) "?since=${java.net.URLEncoder.encode(sinceIso, "UTF-8")}" else ""
+        getJson("/api/sync/pull$query")
+    }.getOrNull()
 
     suspend fun fetchProjects(): List<ProjectSummaryDto> {
         val raw = getJson("/api/projects")
@@ -629,6 +649,8 @@ class ApiClient(private val sessionStore: SessionStore) {
                         dueDate = obj.optString("dueDate").ifBlank { null },
                         intervalDays = if (obj.has("intervalDays") && !obj.isNull("intervalDays")) obj.optInt("intervalDays") else null,
                         isRead = obj.optBoolean("isRead", true),
+                        snoozedUntil = obj.optString("snoozedUntil").ifBlank { null },
+                        completedAt = obj.optString("completedAt").ifBlank { null },
                         createdAt = obj.optString("createdAt")
                     )
                 )
@@ -647,6 +669,8 @@ class ApiClient(private val sessionStore: SessionStore) {
         return NotificationPrefsDto(
             desktopEnabled = obj.optBoolean("desktopEnabled", true),
             mobileEnabled = obj.optBoolean("mobileEnabled", true),
+            soundEnabled = obj.optBoolean("soundEnabled", true),
+            repeatOverdueEnabled = obj.optBoolean("repeatOverdueEnabled", true),
             minPriority = obj.optString("minPriority", "LOW"),
             quietHoursEnabled = obj.optBoolean("quietHoursEnabled", false),
             quietStartHour = obj.optInt("quietStartHour", 22),
@@ -661,6 +685,8 @@ class ApiClient(private val sessionStore: SessionStore) {
         val payload = JSONObject()
             .put("desktopEnabled", prefs.desktopEnabled)
             .put("mobileEnabled", prefs.mobileEnabled)
+            .put("soundEnabled", prefs.soundEnabled)
+            .put("repeatOverdueEnabled", prefs.repeatOverdueEnabled)
             .put("minPriority", prefs.minPriority)
             .put("quietHoursEnabled", prefs.quietHoursEnabled)
             .put("quietStartHour", prefs.quietStartHour)

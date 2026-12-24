@@ -1,11 +1,33 @@
 import { apiRequest } from '../api/client';
-import { classifyNotificationCategory, shouldNotifyForPreferences } from '../domain/reminders';
+import {
+  classifyNotificationCategory,
+  evaluateReminderRules,
+  filterActiveUnreadNotifications,
+  shouldNotifyForPreferences,
+  type MonitoringSnapshot,
+  type ReminderRuleConfig,
+} from '../domain/reminders';
+import type { OfflineSnapshot } from './offlineStore';
 import type { ModuleResource, NotificationCategory, NotificationItem, UserNotificationPreferences } from '../types/domain';
 
 const TOASTED_IDS_KEY = 'rvt_toasted_notif_ids_v1';
 const MAX_TRACKED_IDS = 300;
 
 export type DesktopPermissionState = 'granted' | 'denied' | 'default' | 'unsupported';
+
+const OFFLINE_DEFAULT_RULES: ReminderRuleConfig[] = [
+  { ruleKey: 'ASSET_MAINTENANCE', daysAhead: 14, intervalsDays: [14, 7, 3, 0], overdueEnabled: true, category: 'DEADLINE', priority: 'HIGH', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'ASSET_INSPECTION', daysAhead: 30, intervalsDays: [30, 15, 7, 0], overdueEnabled: true, category: 'DEADLINE', priority: 'HIGH', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'ASSET_INSURANCE', daysAhead: 30, intervalsDays: [30, 15, 7, 3, 0], overdueEnabled: true, category: 'DEADLINE', priority: 'URGENT', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'CONTRACT_EXPIRY', daysAhead: 30, intervalsDays: [30, 15, 7, 0], overdueEnabled: true, category: 'DEADLINE', priority: 'HIGH', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'EMPLOYEE_CONTRACT_EXPIRY', daysAhead: 30, intervalsDays: [30, 15, 7, 0], overdueEnabled: true, category: 'HR', priority: 'HIGH', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'DOCUMENT_EXPIRY', daysAhead: 30, intervalsDays: [30, 15, 7, 0], overdueEnabled: true, category: 'DEADLINE', priority: 'MEDIUM', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'STOCK_LOW', daysAhead: 0, overdueEnabled: true, category: 'STOCK', priority: 'HIGH', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'STOCK_OUT', daysAhead: 0, overdueEnabled: true, category: 'STOCK', priority: 'URGENT', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'TASK_OVERDUE', daysAhead: 3, intervalsDays: [3, 1, 0], overdueEnabled: true, category: 'DEADLINE', priority: 'MEDIUM', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'PROJECT_DEADLINE', daysAhead: 7, intervalsDays: [7, 3, 0], overdueEnabled: true, category: 'DEADLINE', priority: 'HIGH', enabled: true, repeatIntervalHours: 24 },
+  { ruleKey: 'CALENDAR_EVENT', daysAhead: 1, overdueEnabled: false, category: 'DEADLINE', priority: 'MEDIUM', enabled: true, repeatIntervalHours: 24 },
+];
 
 export function getDesktopNotificationPermission(): DesktopPermissionState {
   if (typeof window === 'undefined' || !('Notification' in window)) {
@@ -88,7 +110,7 @@ async function reportDelivery(
   }
 }
 
-export function fireDesktopTestNotification(): { ok: boolean; message: string } {
+export function fireDesktopTestNotification(soundEnabled = true): { ok: boolean; message: string } {
   const permission = getDesktopNotificationPermission();
   if (permission === 'unsupported') {
     return { ok: false, message: 'Notifications système non prises en charge par ce navigateur / environnement.' };
@@ -100,6 +122,7 @@ export function fireDesktopTestNotification(): { ok: boolean; message: string } 
     const n = new Notification('REVÊTEMENT ERP — Test réussi', {
       body: 'Les notifications bureau sont actives pour les alertes d’échéance, de stock et de finance.',
       tag: 'revetement-desktop-test',
+      silent: !soundEnabled,
     });
     n.onclick = () => {
       window.focus();
@@ -112,13 +135,113 @@ export function fireDesktopTestNotification(): { ok: boolean; message: string } 
 }
 
 /**
+ * Evaluates due-date and threshold rules locally from the cached offline snapshot
+ * using the exact same deterministic reminder engine as the server.
+ */
+export function evaluateOfflineReminders(
+  snapshot: OfflineSnapshot,
+  nowIso = new Date().toISOString()
+): NotificationItem[] {
+  const todayIso = nowIso.slice(0, 10);
+  const monitorInput: MonitoringSnapshot = {
+    assets: snapshot.assets.map((a) => ({
+      id: String(a.id || ''),
+      code: String(a.code || ''),
+      name: String(a.name || ''),
+      nextMaintenanceDate: (a.nextMaintenanceDate as string | null) ?? null,
+      technicalInspectionDate: (a.technicalInspectionDate as string | null) ?? null,
+      insuranceExpiry: (a.insuranceExpiry as string | null) ?? null,
+    })),
+    contracts: snapshot.contracts.map((c) => ({
+      id: String(c.id || ''),
+      reference: String(c.reference || ''),
+      title: String(c.title || ''),
+      status: String(c.status || 'ACTIVE'),
+      endDate: String(c.endDate || ''),
+      renewalNoticeDays: Number(c.renewalNoticeDays || 0),
+    })),
+    employees: snapshot.employees.map((e) => ({
+      id: String(e.id || ''),
+      employeeCode: String(e.employeeCode || ''),
+      fullName: String(e.fullName || ''),
+      contractType: String(e.contractType || 'CDI'),
+      contractEndDate: (e.contractEndDate as string | null) ?? null,
+      status: String(e.status || 'ACTIVE'),
+    })),
+    documents: snapshot.documents.map((d) => ({
+      id: String(d.id || ''),
+      title: String(d.title || ''),
+      linkedLabel: (d.linkedLabel as string | null) ?? null,
+      expiresAt: (d.expiresAt as string | null) ?? null,
+      isTrashed: Boolean(d.isTrashed),
+      accessLevel: String(d.accessLevel || 'COMPANY'),
+    })),
+    stockProducts: snapshot.stockProducts.map((p) => ({
+      id: String(p.id || ''),
+      sku: String(p.sku || ''),
+      name: String(p.name || ''),
+      availableQty: Number(p.availableQty || 0),
+      minQty: Number(p.minQty || 0),
+      unit: String(p.unit || 'u'),
+    })),
+    invoices: [],
+    tasks: snapshot.tasks.map((t) => ({
+      id: String(t.id || ''),
+      title: String(t.title || ''),
+      status: String(t.status || 'TODO'),
+      dueDate: String(t.dueDate || ''),
+    })),
+    projects: snapshot.projects.map((p) => ({
+      id: String(p.id || ''),
+      reference: String(p.reference || ''),
+      name: String(p.name || ''),
+      status: String(p.status || 'PLANNED'),
+      dueDate: String(p.dueDate || ''),
+      progressPercent: Number(p.progressPercent || 0),
+    })),
+    calendarEvents: snapshot.calendarEvents.map((ev) => ({
+      id: String(ev.id || ''),
+      title: String(ev.title || ''),
+      startAt: String(ev.startAt || ''),
+      location: String(ev.location || ''),
+      reminderMinutes: Number(ev.reminderMinutes || 60),
+    })),
+  };
+
+  const existingIds = new Set(snapshot.notifications.map((n) => n.id));
+  const generated = evaluateReminderRules(monitorInput, OFFLINE_DEFAULT_RULES, todayIso, nowIso);
+  return generated
+    .filter((a) => !existingIds.has(`local-${a.dedupeKey}`))
+    .map((a) => ({
+      id: `local-${a.dedupeKey}`,
+      dedupeKey: a.dedupeKey,
+      title: a.title,
+      summary: `${a.summary} (Rappel local hors ligne)`,
+      priority: a.priority,
+      sensitive: a.sensitive,
+      linkedModule: a.linkedModule,
+      linkedId: a.linkedId,
+      category: a.category,
+      dueDate: a.dueDate,
+      intervalDays: a.intervalDays,
+      isRead: false,
+      isArchived: false,
+      snoozedUntil: null,
+      completedAt: null,
+      createdAt: nowIso,
+    }));
+}
+
+/**
  * Displays Windows / desktop browser OS notifications for newly detected unread ERP alerts.
- * Strictly deduplicates per notification ID via localStorage and respects user preferences.
+ * Strictly deduplicates per notification ID via localStorage, ignores snoozed/completed items,
+ * and respects user preferences (including soundEnabled and quiet hours).
  */
 export async function dispatchDesktopNotifications(
   items: NotificationItem[],
   prefs: UserNotificationPreferences | null,
-  onOpenModule?: (module: ModuleResource) => void
+  onOpenModule?: (module: ModuleResource) => void,
+  opts?: { offline?: boolean }
 ): Promise<number> {
   if (typeof window === 'undefined' || !('Notification' in window)) return 0;
   if (prefs && !prefs.desktopEnabled) return 0;
@@ -126,13 +249,12 @@ export async function dispatchDesktopNotifications(
 
   const permission = getDesktopNotificationPermission();
   const toasted = loadToastedIds();
-  const unread = items.filter((n) => !n.isArchived && !n.isRead && !toasted.has(n.id));
-  if (unread.length === 0) return 0;
+  const activeUnread = filterActiveUnreadNotifications(items).filter((n) => !toasted.has(n.id));
+  if (activeUnread.length === 0) return 0;
 
   if (permission === 'denied') {
-    // Mark first pending item as permission denied once to preserve audit evidence without spam
-    const sample = unread[0];
-    if (sample) {
+    const sample = activeUnread[0];
+    if (sample && !opts?.offline) {
       toasted.add(sample.id);
       saveToastedIds(toasted);
       await reportDelivery(sample.id, 'PERMISSION_DENIED', 'Autorisation bureau refusée par l’utilisateur ou le système.');
@@ -146,7 +268,8 @@ export async function dispatchDesktopNotifications(
 
   let shown = 0;
   const maxBatch = 4; // Avoid overwhelming desktop toast stack
-  for (const n of unread) {
+  const silent = prefs?.soundEnabled === false;
+  for (const n of activeUnread) {
     const category = (n.category || classifyNotificationCategory(n.linkedModule, n.priority, n.title)) as NotificationCategory;
     if (prefs && !shouldNotifyForPreferences(n.priority, category, prefs)) {
       toasted.add(n.id);
@@ -160,6 +283,7 @@ export async function dispatchDesktopNotifications(
         body: n.summary,
         tag: `rvt-${n.id}`,
         requireInteraction: n.priority === 'URGENT',
+        silent,
       });
       notif.onclick = () => {
         window.focus();
@@ -170,13 +294,18 @@ export async function dispatchDesktopNotifications(
       };
       toasted.add(n.id);
       shown += 1;
-      await reportDelivery(n.id, 'DELIVERED', `Notification système affichée (${category}, ${n.priority}).`);
+      if (!opts?.offline) {
+        await reportDelivery(n.id, 'DELIVERED', `Notification système affichée (${category}, ${n.priority}).`);
+      }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Échec Notification API';
-      await reportDelivery(n.id, 'ERROR', msg);
+      if (!opts?.offline) {
+        const msg = err instanceof Error ? err.message : 'Échec Notification API';
+        await reportDelivery(n.id, 'ERROR', msg);
+      }
     }
   }
 
   saveToastedIds(toasted);
   return shown;
 }
+

@@ -11,6 +11,7 @@ import { operationsRouter } from './server/routes/operations';
 import { documentsRouter } from './server/routes/documents';
 import { contractsRouter } from './server/routes/contracts';
 import { adminRouter } from './server/routes/admin';
+import { syncRouter } from './server/routes/sync';
 import { startMonitoringScheduler } from './server/monitor';
 import {
   createCorsMiddleware,
@@ -40,7 +41,7 @@ app.use(express.json({ limit: '15mb' }));
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
   if (isProduction) {
     res.setHeader(
       'Content-Security-Policy',
@@ -81,6 +82,7 @@ app.use('/api', operationsRouter);
 app.use('/api', documentsRouter);
 app.use('/api', contractsRouter);
 app.use('/api', adminRouter);
+app.use('/api', syncRouter);
 
 async function start(): Promise<void> {
   if (!isProduction) {

@@ -680,8 +680,9 @@ suspend fun ApiClient.fetchAdminOverview(): AdminOverviewDto {
                         fullName = o.optString("fullName"),
                         email = o.optString("email"),
                         role = o.optString("role"),
-                        jobTitle = o.optString("jobTitle"),
-                        isActive = o.optBoolean("isActive", true)
+                        jobTitle = o.optString("title").ifBlank { o.optString("jobTitle") },
+                        isActive = o.optBoolean("isActive", true),
+                        phone = o.optString("phone")
                     )
                 )
             }
@@ -695,7 +696,8 @@ suspend fun ApiClient.fetchAdminOverview(): AdminOverviewDto {
                         actorName = o.optString("actorName"),
                         action = o.optString("action"),
                         summary = o.optString("summary"),
-                        createdAt = o.optString("createdAt")
+                        createdAt = o.optString("createdAt"),
+                        actorRole = o.optString("actorRole")
                     )
                 )
             }
@@ -707,7 +709,8 @@ suspend fun ApiClient.fetchAdminOverview(): AdminOverviewDto {
                     BackupRecordDto(
                         fileName = o.optString("fileName"),
                         sizeBytes = o.optLong("sizeBytes", 0L),
-                        createdAt = o.optString("createdAt")
+                        createdAt = o.optString("createdAt"),
+                        sha256 = o.optString("sha256")
                     )
                 )
             }
@@ -715,10 +718,227 @@ suspend fun ApiClient.fetchAdminOverview(): AdminOverviewDto {
     )
 }
 
+suspend fun ApiClient.updateAdminCompany(
+    companyName: String,
+    legalForm: String,
+    taxId: String,
+    address: String,
+    phone: String,
+    email: String,
+    defaultTvaBps: Int,
+    autoBackupEnabled: Boolean,
+    autoBackupIntervalHours: Int
+) {
+    val payload = JSONObject()
+        .put("companyName", companyName.trim())
+        .put("legalForm", legalForm.trim())
+        .put("taxId", taxId.trim())
+        .put("address", address.trim())
+        .put("phone", phone.trim())
+        .put("email", email.trim())
+        .put("defaultTvaBps", defaultTvaBps)
+        .put("autoBackupEnabled", autoBackupEnabled)
+        .put("autoBackupIntervalHours", autoBackupIntervalHours.coerceIn(1, 168))
+    sendJson("PATCH", "/api/admin/company", payload.toString())
+}
+
+suspend fun ApiClient.createAdminUser(
+    fullName: String,
+    email: String,
+    role: String,
+    title: String,
+    phone: String,
+    password: String
+) {
+    val payload = JSONObject()
+        .put("fullName", fullName.trim())
+        .put("email", email.trim())
+        .put("role", role)
+        .put("title", title.trim())
+        .put("phone", phone.trim())
+        .put("password", password)
+    sendJson("POST", "/api/admin/users", payload.toString())
+}
+
+suspend fun ApiClient.updateAdminUser(
+    id: String,
+    fullName: String,
+    email: String,
+    role: String,
+    title: String,
+    phone: String
+) {
+    val payload = JSONObject()
+        .put("fullName", fullName.trim())
+        .put("email", email.trim())
+        .put("role", role)
+        .put("title", title.trim())
+        .put("phone", phone.trim())
+    sendJson("PATCH", "/api/admin/users/$id", payload.toString())
+}
+
 suspend fun ApiClient.toggleAdminUser(id: String) {
     sendJson("PATCH", "/api/admin/users/$id/toggle", "{}")
 }
 
+suspend fun ApiClient.resetAdminUserPassword(id: String, newPassword: String) {
+    sendJson("POST", "/api/admin/users/$id/reset-password", JSONObject().put("newPassword", newPassword).toString())
+}
+
+suspend fun ApiClient.deleteAdminUser(id: String) {
+    sendJson("DELETE", "/api/admin/users/$id", "{}")
+}
+
+suspend fun ApiClient.fetchActivities(): List<ActivityDto> {
+    val arr = JSONArray(getJson("/api/activities"))
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            add(
+                ActivityDto(
+                    id = o.optString("id"),
+                    displayName = o.optString("displayName"),
+                    description = o.optString("description"),
+                    colorHex = o.optString("colorHex", "#A51E50"),
+                    isActive = o.optBoolean("isActive", true)
+                )
+            )
+        }
+    }
+}
+
+suspend fun ApiClient.createActivity(displayName: String, description: String, colorHex: String) {
+    val payload = JSONObject()
+        .put("displayName", displayName.trim())
+        .put("description", description.trim())
+        .put("colorHex", colorHex.ifBlank { "#A51E50" })
+    sendJson("POST", "/api/activities", payload.toString())
+}
+
+suspend fun ApiClient.updateActivity(id: String, displayName: String, description: String, colorHex: String) {
+    val payload = JSONObject()
+        .put("displayName", displayName.trim())
+        .put("description", description.trim())
+        .put("colorHex", colorHex.ifBlank { "#A51E50" })
+    sendJson("PATCH", "/api/activities/$id", payload.toString())
+}
+
+suspend fun ApiClient.toggleActivity(id: String, isActive: Boolean) {
+    sendJson("PATCH", "/api/activities/$id", JSONObject().put("isActive", isActive).toString())
+}
+
+suspend fun ApiClient.deleteActivity(id: String) {
+    sendJson("DELETE", "/api/activities/$id", "{}")
+}
+
+suspend fun ApiClient.fetchDeviceSessions(): List<DeviceSessionDto> {
+    val arr = JSONArray(getJson("/api/auth/sessions"))
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            add(
+                DeviceSessionDto(
+                    id = o.optString("id"),
+                    userName = o.optString("userName"),
+                    deviceName = o.optString("deviceName"),
+                    platform = o.optString("platform"),
+                    lastActiveAt = o.optString("lastActiveAt"),
+                    revokedAt = o.optString("revokedAt").ifBlank { null },
+                    isCurrent = o.optBoolean("isCurrent", false)
+                )
+            )
+        }
+    }
+}
+
+suspend fun ApiClient.revokeDeviceSession(id: String) {
+    sendJson("POST", "/api/auth/sessions/$id/revoke", "{}")
+}
+
 suspend fun ApiClient.triggerBackup() {
     sendJson("POST", "/api/admin/backups", "{}")
+}
+
+suspend fun ApiClient.verifyBackup(fileName: String): BackupVerifyDto {
+    val encoded = java.net.URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+    val o = JSONObject(sendJson("POST", "/api/admin/backups/$encoded/verify", "{}"))
+    val missing = o.optJSONArray("missingOrCorruptFiles")
+    return BackupVerifyDto(
+        valid = o.optBoolean("valid", false),
+        projectCount = o.optInt("projectCount", 0),
+        uploadedFilesChecked = o.optInt("uploadedFilesChecked", 0),
+        missingCount = missing?.length() ?: 0
+    )
+}
+
+suspend fun ApiClient.restoreBackup(fileName: String) {
+    val encoded = java.net.URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+    sendJson("POST", "/api/admin/backups/$encoded/restore", "{}")
+}
+
+suspend fun ApiClient.deleteBackup(fileName: String) {
+    val encoded = java.net.URLEncoder.encode(fileName, "UTF-8").replace("+", "%20")
+    sendJson("DELETE", "/api/admin/backups/$encoded", "{}")
+}
+
+suspend fun ApiClient.fetchAdminDiagnostics(): SystemHealthDto {
+    val o = JSONObject(getJson("/api/admin/diagnostics"))
+    val latest = o.optJSONObject("latestBackup")
+    return SystemHealthDto(
+        status = o.optString("status", "ok"),
+        uptimeSeconds = o.optLong("uptimeSeconds", 0L),
+        dbSizeBytes = o.optLong("dbSizeBytes", 0L),
+        uploadCount = o.optInt("uploadCount", 0),
+        uploadSizeBytes = o.optLong("uploadSizeBytes", 0L),
+        backupCount = o.optInt("backupCount", 0),
+        autoBackupEnabled = o.optBoolean("autoBackupEnabled", true),
+        autoBackupIntervalHours = o.optInt("autoBackupIntervalHours", 24),
+        activeSessionsCount = o.optInt("activeSessionsCount", 0),
+        latestBackupAt = latest?.optString("createdAt")?.ifBlank { null },
+        timestamp = o.optString("timestamp")
+    )
+}
+
+suspend fun ApiClient.fetchAdminGuides(): List<GuideSummaryDto> {
+    val arr = JSONArray(getJson("/api/admin/docs"))
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            add(
+                GuideSummaryDto(
+                    id = o.optString("id"),
+                    title = o.optString("title"),
+                    subtitle = o.optString("subtitle"),
+                    audience = o.optString("audience"),
+                    updatedAt = o.optString("updatedAt")
+                )
+            )
+        }
+    }
+}
+
+suspend fun ApiClient.fetchAdminGuideDetail(id: String): GuideDetailDto {
+    val o = JSONObject(getJson("/api/admin/docs/$id"))
+    val secArr = o.optJSONArray("sections") ?: JSONArray()
+    return GuideDetailDto(
+        id = o.optString("id"),
+        title = o.optString("title"),
+        subtitle = o.optString("subtitle"),
+        audience = o.optString("audience"),
+        updatedAt = o.optString("updatedAt"),
+        sections = buildList {
+            for (i in 0 until secArr.length()) {
+                val s = secArr.getJSONObject(i)
+                val pArr = s.optJSONArray("paragraphs") ?: JSONArray()
+                val bArr = s.optJSONArray("bullets") ?: JSONArray()
+                add(
+                    GuideSectionDto(
+                        heading = s.optString("heading"),
+                        paragraphs = buildList { for (j in 0 until pArr.length()) add(pArr.optString(j)) },
+                        bullets = buildList { for (j in 0 until bArr.length()) add(bArr.optString(j)) }
+                    )
+                )
+            }
+        }
+    )
 }

@@ -356,6 +356,10 @@ export interface Employee {
   skills: string;
   assignedProject: string | null;
   attendanceRate: number;
+  version?: number;
+  updatedAt?: string;
+  clientRecordId?: string | null;
+  syncState?: SyncState;
 }
 
 export interface LeaveRequest {
@@ -512,6 +516,8 @@ export interface NotificationItem {
   dueDate?: string | null;
   isRead: boolean;
   isArchived: boolean;
+  snoozedUntil?: string | null;
+  completedAt?: string | null;
   sensitive: boolean;
   linkedModule: ModuleResource;
   linkedId: string | null;
@@ -535,6 +541,8 @@ export interface NotificationRule {
 export interface UserNotificationPreferences {
   desktopEnabled: boolean;
   mobileEnabled: boolean;
+  soundEnabled?: boolean;
+  repeatOverdueEnabled?: boolean;
   minPriority: PriorityLevel;
   quietHoursEnabled: boolean;
   quietStartHour: number;
@@ -604,13 +612,73 @@ export interface AuditEvent {
   createdAt: string;
 }
 
+export type OutboxEntityType =
+  | 'TASK_STATUS'
+  | 'TASK_CREATE'
+  | 'NOTE_CREATE'
+  | 'CALENDAR_EVENT_CREATE'
+  | 'TASK_COMMENT'
+  | 'EMPLOYEE_CREATE'
+  | 'EMPLOYEE_UPDATE'
+  | 'PROJECT_CREATE'
+  | 'DOCUMENT_UPLOAD';
+
 export interface OutboxOperation {
   idempotencyKey: string;
-  entityType: 'TASK_STATUS' | 'NOTE_CREATE' | 'CALENDAR_EVENT_CREATE' | 'TASK_COMMENT';
-  method: 'POST' | 'PATCH';
+  entityType: OutboxEntityType;
+  method: 'POST' | 'PATCH' | 'PUT';
   endpoint: string;
   payload: Record<string, unknown>;
   label: string;
+  state: SyncState;
+  attempts: number;
+  errorMessage: string | null;
+  createdAt: string;
+  deviceId?: string;
+  actorId?: string;
+  actorName?: string;
+  clientRecordId?: string;
+  expectedVersion?: number;
+  baseSnapshot?: Record<string, unknown>;
+  nextRetryAt?: string | null;
+  conflictId?: string | null;
+}
+
+export interface SyncConflictRecord {
+  id: string;
+  entityType: string;
+  entityId: string;
+  recordLabel: string;
+  deviceId: string | null;
+  idempotencyKey: string | null;
+  baseSnapshot: Record<string, unknown> | null;
+  localSnapshot: Record<string, unknown>;
+  serverSnapshot: Record<string, unknown>;
+  conflictingFields: string[];
+  status: 'OPEN' | 'RESOLVED_LOCAL' | 'RESOLVED_SERVER' | 'RESOLVED_MERGED';
+  resolutionNote: string | null;
+  resolvedBy: string | null;
+  createdAt: string;
+  resolvedAt: string | null;
+}
+
+export interface PendingPhotoItem {
+  id: string;
+  clientDocumentId: string;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  originalSizeBytes: number;
+  contentBase64: string;
+  linkedType: 'PROJECT' | 'CUSTOMER' | 'ASSET' | 'INVOICE' | 'EMPLOYEE' | 'CONTRACT' | 'GENERAL';
+  linkedId: string | null;
+  linkedLabel: string | null;
+  category: DocumentRecord['category'];
+  accessLevel: DocumentRecord['accessLevel'];
+  expiresAt: string | null;
+  description: string;
+  tags: string;
   state: SyncState;
   attempts: number;
   errorMessage: string | null;

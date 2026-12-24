@@ -10,9 +10,13 @@ import {
   RefreshCw,
   CalendarClock,
   Lock,
+  Camera,
 } from 'lucide-react';
-import { apiRequest, downloadAuthorizedFile, fetchAuthorizedBlobUrl } from '../api/client';
+import { ApiError, apiRequest, downloadAuthorizedFile, fetchAuthorizedBlobUrl } from '../api/client';
+import { buildMobileDocumentId, compressedImageToFile, type CompressedImageResult } from '../services/cameraService';
+import { enqueuePendingPhoto } from '../services/offlineStore';
 import type { DocumentRecord, DocumentVersion } from '../types/domain';
+import { CameraCaptureModal } from './CameraCaptureModal';
 import { Button, Field, Modal, StatusText, inputCls } from './ui/Primitives';
 
 interface Props {
@@ -76,6 +80,9 @@ export function EntityDocumentsDrawer({
   const [tags, setTags] = useState('');
   const [accessLevel, setAccessLevel] = useState<DocumentRecord['accessLevel']>('COMPANY');
   const [file, setFile] = useState<File | null>(null);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [capturedMeta, setCapturedMeta] = useState<CompressedImageResult | null>(null);
+  const [syncNotice, setSyncNotice] = useState('');
 
   const [previewDoc, setPreviewDoc] = useState<{ doc: DocumentRecord; url: string; mimeType: string } | null>(null);
   const [historyDoc, setHistoryDoc] = useState<DocumentRecord | null>(null);
@@ -112,26 +119,33 @@ export function EntityDocumentsDrawer({
 
   const handleUpload = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !file) {
-      setError('Veuillez renseigner un titre et sélectionner un fichier.');
+    if (!title.trim() || (!file && !capturedMeta)) {
+      setError('Veuillez renseigner un titre et sélectionner un fichier ou prendre une photo.');
       return;
     }
     setUploading(true);
     setError('');
+    setSyncNotice('');
+    const clientDocumentId = buildMobileDocumentId();
+    const docFileName = capturedMeta?.fileName || file?.name || 'photo.jpg';
+    const docMimeType = capturedMeta?.mimeType || file?.type || 'application/octet-stream';
+    const docAccessLevel = category === 'HR_RESTRICTED' ? 'RESTRICTED_HR' : accessLevel;
+    let contentBase64 = '';
     try {
-      const contentBase64 = await fileToBase64(file);
+      contentBase64 = capturedMeta ? capturedMeta.contentBase64 : await fileToBase64(file!);
       await apiRequest('/api/documents', {
         method: 'POST',
         body: JSON.stringify({
+          clientDocumentId,
           title: title.trim(),
           category,
-          fileName: file.name,
-          mimeType: file.type || 'application/octet-stream',
+          fileName: docFileName,
+          mimeType: docMimeType,
           contentBase64,
           linkedType,
           linkedId,
           linkedLabel,
-          accessLevel: category === 'HR_RESTRICTED' ? 'RESTRICTED_HR' : accessLevel,
+          accessLevel: docAccessLevel,
           expiresAt: expiresAt || null,
           description: description.trim(),
           tags: tags.trim(),
@@ -142,9 +156,45 @@ export function EntityDocumentsDrawer({
       setTags('');
       setExpiresAt('');
       setFile(null);
+      setCapturedMeta(null);
       setShowUpload(false);
       await load();
     } catch (err) {
+      if (err instanceof ApiError && err.isNetworkError && contentBase64) {
+        const sizeBytes = capturedMeta?.sizeBytes || file?.size || Math.floor((contentBase64.length * 3) / 4);
+        await enqueuePendingPhoto({
+          id: clientDocumentId,
+          clientDocumentId,
+          title: title.trim(),
+          category,
+          fileName: docFileName,
+          mimeType: docMimeType,
+          contentBase64,
+          sizeBytes,
+          originalSizeBytes: capturedMeta?.originalSizeBytes || sizeBytes,
+          linkedType,
+          linkedId,
+          linkedLabel,
+          accessLevel: docAccessLevel,
+          expiresAt: expiresAt || null,
+          tags: tags.trim(),
+          description: description.trim(),
+          createdAt: new Date().toISOString(),
+          attempts: 0,
+          errorMessage: null,
+          state: 'PENDING',
+        });
+        window.dispatchEvent(new CustomEvent('rvt:outbox-updated'));
+        setTitle('');
+        setDescription('');
+        setTags('');
+        setExpiresAt('');
+        setFile(null);
+        setCapturedMeta(null);
+        setShowUpload(false);
+        setSyncNotice('Hors ligne : photo enregistrée localement — envoi automatique dès le retour de la connexion.');
+        return;
+      }
       setError(err instanceof Error ? err.message : 'Échec du téléversement.');
     } finally {
       setUploading(false);
@@ -227,10 +277,16 @@ export function EntityDocumentsDrawer({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             {canEdit && (
-              <Button size="sm" variant="primary" onClick={() => setShowUpload((v) => !v)}>
-                <Upload className="h-3.5 w-3.5" />
-                <span>Ajouter</span>
-              </Button>
+              <>
+                <Button size="sm" variant="secondary" onClick={() => setCameraOpen(true)}>
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>Photo</span>
+                </Button>
+                <Button size="sm" variant="primary" onClick={() => setShowUpload((v) => !v)}>
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>Ajouter</span>
+                </Button>
+              </>
             )}
             <button
               type="button"
@@ -244,6 +300,12 @@ export function EntityDocumentsDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+          {syncNotice && (
+            <div className="rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-3.5 py-2.5 text-xs text-[var(--text-primary)]">
+              {syncNotice}
+            </div>
+          )}
+
           {error && (
             <div className="rounded-xl border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs text-[var(--danger)]">
               {error}
@@ -316,14 +378,27 @@ export function EntityDocumentsDrawer({
                   placeholder="Précisions utiles sur la pièce"
                 />
               </Field>
-              <Field label="Fichier (PDF, Word, Excel, image…)">
-                <input
-                  type="file"
-                  accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods"
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
-                  className="w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent)] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[var(--accent-on)] file:cursor-pointer"
-                  required
-                />
+              <Field label="Fichier (PDF, Word, Excel, image…) ou photo">
+                {capturedMeta ? (
+                  <div className="flex items-center gap-2.5 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-2">
+                    <img src={capturedMeta.previewDataUrl} alt="Capture" className="h-12 w-12 rounded-lg object-cover shrink-0" />
+                    <div className="min-w-0 flex-1 text-xs">
+                      <p className="font-medium text-[var(--text-primary)] truncate">{capturedMeta.fileName}</p>
+                      <p className="text-[var(--text-muted)] font-mono-tabular">{formatSize(capturedMeta.sizeBytes)}</p>
+                    </div>
+                    <Button size="sm" variant="ghost" onClick={() => { setCapturedMeta(null); setFile(null); }}>
+                      Retirer
+                    </Button>
+                  </div>
+                ) : (
+                  <input
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,.webp,.txt,.csv,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods"
+                    onChange={(e) => setFile(e.target.files?.[0] || null)}
+                    className="w-full text-xs text-[var(--text-secondary)] file:mr-3 file:rounded-lg file:border-0 file:bg-[var(--accent)] file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-[var(--accent-on)] file:cursor-pointer"
+                    required={!capturedMeta}
+                  />
+                )}
               </Field>
               <div className="flex justify-end gap-2">
                 <Button size="sm" variant="ghost" onClick={() => setShowUpload(false)}>
@@ -515,6 +590,22 @@ export function EntityDocumentsDrawer({
           )}
         </div>
       </Modal>
+
+      <CameraCaptureModal
+        open={cameraOpen}
+        title="Capturer une photo liée"
+        contextLabel={linkedLabel}
+        onClose={() => setCameraOpen(false)}
+        onCapture={(result) => {
+          setCapturedMeta(result);
+          setFile(compressedImageToFile(result));
+          if (!title.trim()) {
+            setTitle(`Photo ${linkedLabel} (${new Date().toISOString().slice(0, 10)})`);
+          }
+          setCategory('SITE_PHOTO');
+          setShowUpload(true);
+        }}
+      />
     </div>
   );
 }

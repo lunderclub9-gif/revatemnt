@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Plus, Trash2, Pencil, Paperclip, CheckCircle2, XCircle, CalendarClock, Search, Users, UserCheck } from 'lucide-react';
-import { apiRequest } from '../../api/client';
+import { ApiError, apiRequest } from '../../api/client';
 import { hasPermission } from '../../domain/rbac';
+import { generateIdempotencyKey } from '../../domain/sync';
+import { appendOutboxOperation, getOrCreateDeviceId, loadOfflineSnapshot } from '../../services/offlineStore';
 import type { Employee, LeaveRequest, RoleKey } from '../../types/domain';
 import { Button, ConfirmDeleteModal, Field, LoadingRows, Modal, Panel, SectionHeader, StatusText, inputCls } from '../ui/Primitives';
 import { EntityDocumentsDrawer } from '../EntityDocumentsDrawer';
@@ -39,6 +41,8 @@ export function HrModule({ role }: { role: RoleKey }) {
   const [deleteError, setDeleteError] = useState('');
   const [deleting, setDeleting] = useState(false);
 
+  const [syncNotice, setSyncNotice] = useState('');
+
   const canCreate = hasPermission(role, 'hr', 'create');
   const canEdit = hasPermission(role, 'hr', 'edit');
   const canDelete = hasPermission(role, 'hr', 'delete');
@@ -51,6 +55,14 @@ export function HrModule({ role }: { role: RoleKey }) {
       setLeaves(res.leaves);
       if (!leaveEmployeeId && res.employees.length > 0) {
         setLeaveEmployeeId(res.employees[0].id);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.isNetworkError) {
+        const snap = await loadOfflineSnapshot();
+        if (snap.employees.length > 0) {
+          setEmployees(snap.employees as unknown as Employee[]);
+          setSyncNotice('Hors ligne : affichage de la copie locale des collaborateurs. Les ajouts et modifications seront synchronisés automatiquement.');
+        }
       }
     } finally {
       setLoading(false);
@@ -93,6 +105,7 @@ export function HrModule({ role }: { role: RoleKey }) {
 
   async function handleSaveEmployee(e: React.FormEvent) {
     e.preventDefault();
+    setSyncNotice('');
     const payload = {
       fullName: fullName.trim(),
       roleTitle: roleTitle.trim(),
@@ -105,13 +118,113 @@ export function HrModule({ role }: { role: RoleKey }) {
       skills: skills.trim(),
       status,
     };
-    if (editingEmp) {
-      await apiRequest(`/api/hr/employees/${editingEmp.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
-    } else {
-      await apiRequest('/api/hr/employees', { method: 'POST', body: JSON.stringify(payload) });
+    try {
+      if (editingEmp) {
+        await apiRequest(`/api/hr/employees/${editingEmp.id}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            ...payload,
+            expectedVersion: editingEmp.version,
+          }),
+        });
+      } else {
+        const clientRecordId = generateIdempotencyKey('emp');
+        await apiRequest('/api/hr/employees', {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, clientRecordId }),
+        });
+      }
+      setEmpModalOpen(false);
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        setSyncNotice('Conflit détecté : cette fiche collaborateur a été modifiée sur un autre appareil. Rechargez la liste avant de réessayer.');
+        setEmpModalOpen(false);
+        await load();
+        return;
+      }
+      if (err instanceof ApiError && err.isNetworkError) {
+        const deviceId = getOrCreateDeviceId();
+        const nowIso = new Date().toISOString();
+        if (editingEmp) {
+          const baseSnapshot: Record<string, unknown> = {
+            fullName: editingEmp.fullName,
+            roleTitle: editingEmp.roleTitle,
+            department: editingEmp.department,
+            assignedProject: editingEmp.assignedProject,
+            contractType: editingEmp.contractType,
+            contractEndDate: editingEmp.contractEndDate,
+            phone: editingEmp.phone,
+            email: editingEmp.email,
+            skills: editingEmp.skills,
+            status: editingEmp.status,
+          };
+          appendOutboxOperation({
+            idempotencyKey: generateIdempotencyKey('empupd'),
+            deviceId,
+            entityType: 'EMPLOYEE_UPDATE',
+            endpoint: `/api/hr/employees/${editingEmp.id}`,
+            method: 'PATCH',
+            payload: { ...payload, expectedVersion: editingEmp.version },
+            baseSnapshot,
+            expectedVersion: editingEmp.version,
+            label: `Mise à jour collaborateur : ${payload.fullName}`,
+            createdAt: nowIso,
+            attempts: 0,
+            errorMessage: null,
+            state: 'PENDING',
+          });
+          setEmployees((prev) =>
+            prev.map((row) =>
+              row.id === editingEmp.id ? { ...row, ...payload, syncState: 'PENDING' } : row
+            )
+          );
+          setSyncNotice('Hors ligne : modification enregistrée dans la file d’attente — synchronisation automatique dès le retour de la connexion.');
+        } else {
+          const clientRecordId = generateIdempotencyKey('emp');
+          appendOutboxOperation({
+            idempotencyKey: generateIdempotencyKey('empnew'),
+            deviceId,
+            clientRecordId,
+            entityType: 'EMPLOYEE_CREATE',
+            endpoint: '/api/hr/employees',
+            method: 'POST',
+            payload: { ...payload, clientRecordId },
+            label: `Nouveau collaborateur : ${payload.fullName}`,
+            createdAt: nowIso,
+            attempts: 0,
+            errorMessage: null,
+            state: 'PENDING',
+          });
+          setEmployees((prev) => [
+            {
+              id: `local-${clientRecordId}`,
+              employeeCode: 'EN ATTENTE',
+              fullName: payload.fullName,
+              roleTitle: payload.roleTitle,
+              department: payload.department,
+              assignedProject: payload.assignedProject,
+              contractType: payload.contractType,
+              contractEndDate: payload.contractEndDate,
+              phone: payload.phone,
+              email: payload.email,
+              skills: payload.skills,
+              status: payload.status,
+              hireDate: nowIso.slice(0, 10),
+              attendanceRate: 100,
+              syncState: 'PENDING',
+              clientRecordId,
+            },
+            ...prev,
+          ]);
+          setSyncNotice('Hors ligne : collaborateur ajouté localement — création serveur automatique dès le retour de la connexion.');
+        }
+        window.dispatchEvent(new CustomEvent('rvt:outbox-updated'));
+        setEmpModalOpen(false);
+        return;
+      }
+      setSyncNotice(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement.');
     }
-    setEmpModalOpen(false);
-    await load();
   }
 
   async function handleCreateLeave(e: React.FormEvent) {
@@ -196,6 +309,12 @@ export function HrModule({ role }: { role: RoleKey }) {
         }
       />
 
+      {syncNotice && (
+        <div className="rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2.5 text-xs text-[var(--text-primary)]">
+          {syncNotice}
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">Effectif total</span><Users className="h-4 w-4 text-[var(--accent)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{employees.length}</p><p className="text-xs text-[var(--text-muted)]">Collaborateurs enregistrés</p></Panel>
         <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">En activité</span><UserCheck className="h-4 w-4 text-[var(--success)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{activeCount}</p><p className="text-xs text-[var(--text-muted)]">Statut actif</p></Panel>
@@ -231,7 +350,12 @@ export function HrModule({ role }: { role: RoleKey }) {
               return (
                 <tr key={e.id}>
                   <td className="px-5 py-3.5">
-                    <p className="font-medium text-[var(--text-primary)]">{e.fullName}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-medium text-[var(--text-primary)]">{e.fullName}</p>
+                      {e.syncState === 'PENDING' && (
+                        <StatusText label="En attente synchro" tone="warning" />
+                      )}
+                    </div>
                     <p className="text-xs font-mono-tabular text-[var(--text-secondary)]">{e.employeeCode} · {e.phone}</p>
                   </td>
                   <td className="px-4 py-3.5 text-xs">

@@ -1350,10 +1350,28 @@ coreRouter.patch('/tasks/:id', requirePermission('planning', 'edit'), (req, res)
       nextStatus === 'BLOCKED'
         ? String(req.body?.blockerReason || existing.blocker_reason || 'Blocage signalé sur le terrain.').slice(0, 300)
         : null;
+    const currentVersion = Number(existing.version ?? 1);
+    const expectedVersion = req.body?.expectedVersion !== undefined ? Number(req.body.expectedVersion) : undefined;
+    if (expectedVersion !== undefined && !Number.isNaN(expectedVersion) && expectedVersion !== currentVersion && nextStatus !== String(existing.status)) {
+      return {
+        status: 409,
+        body: {
+          error: 'Conflit de version : cette tâche a été modifiée sur un autre appareil.',
+          serverRecord: {
+            id,
+            title: String(existing.title),
+            status: String(existing.status),
+            blockerReason: existing.blocker_reason ? String(existing.blocker_reason) : null,
+            version: currentVersion,
+          },
+        },
+      };
+    }
+    const nextVersion = currentVersion + 1;
     const now = new Date().toISOString();
-    db.prepare('UPDATE tasks SET status = ?, blocker_reason = ?, updated_at = ? WHERE id = ?').run(nextStatus, blockerReason, now, id);
+    db.prepare('UPDATE tasks SET status = ?, blocker_reason = ?, version = ?, updated_at = ? WHERE id = ?').run(nextStatus, blockerReason, nextVersion, now, id);
     logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_UPDATED', 'task', id, `Tâche « ${String(existing.title)} » passée à ${nextStatus}.`);
-    return { status: 200, body: { ok: true, id, status: nextStatus, blockerReason, updatedAt: now, syncState: 'SYNCED' } };
+    return { status: 200, body: { ok: true, id, status: nextStatus, blockerReason, version: nextVersion, updatedAt: now, syncState: 'SYNCED' } };
   });
 });
 

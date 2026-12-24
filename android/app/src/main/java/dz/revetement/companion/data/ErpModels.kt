@@ -292,7 +292,8 @@ data class AdminUserDto(
     val email: String,
     val role: String,
     val jobTitle: String,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val phone: String = ""
 )
 
 data class AuditEventDto(
@@ -300,13 +301,22 @@ data class AuditEventDto(
     val actorName: String,
     val action: String,
     val summary: String,
-    val createdAt: String
+    val createdAt: String,
+    val actorRole: String = ""
 )
 
 data class BackupRecordDto(
     val fileName: String,
     val sizeBytes: Long,
-    val createdAt: String
+    val createdAt: String,
+    val sha256: String = ""
+)
+
+data class BackupVerifyDto(
+    val valid: Boolean,
+    val projectCount: Int,
+    val uploadedFilesChecked: Int,
+    val missingCount: Int
 )
 
 data class AdminOverviewDto(
@@ -314,6 +324,61 @@ data class AdminOverviewDto(
     val users: List<AdminUserDto>,
     val auditEvents: List<AuditEventDto>,
     val backups: List<BackupRecordDto>
+)
+
+data class ActivityDto(
+    val id: String,
+    val displayName: String,
+    val description: String,
+    val colorHex: String,
+    val isActive: Boolean
+)
+
+data class DeviceSessionDto(
+    val id: String,
+    val userName: String,
+    val deviceName: String,
+    val platform: String,
+    val lastActiveAt: String,
+    val revokedAt: String?,
+    val isCurrent: Boolean
+)
+
+data class SystemHealthDto(
+    val status: String,
+    val uptimeSeconds: Long,
+    val dbSizeBytes: Long,
+    val uploadCount: Int,
+    val uploadSizeBytes: Long,
+    val backupCount: Int,
+    val autoBackupEnabled: Boolean,
+    val autoBackupIntervalHours: Int,
+    val activeSessionsCount: Int,
+    val latestBackupAt: String?,
+    val timestamp: String
+)
+
+data class GuideSummaryDto(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val audience: String,
+    val updatedAt: String
+)
+
+data class GuideSectionDto(
+    val heading: String,
+    val paragraphs: List<String>,
+    val bullets: List<String>
+)
+
+data class GuideDetailDto(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val audience: String,
+    val updatedAt: String,
+    val sections: List<GuideSectionDto>
 )
 
 /** Accent-insensitive search helper for French ERP records. */

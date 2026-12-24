@@ -27,18 +27,18 @@ import {
   FileSignature,
   AlertTriangle,
   ChevronDown,
-  RotateCcw,
   ClipboardCheck,
 } from 'lucide-react';
 import {
   ApiError,
   apiRequest,
-  flushOutboxOperation,
   setMemoryCsrfToken,
   setMemoryToken,
   setUnauthorizedHandler,
 } from './api/client';
 import { hasPermission } from './domain/rbac';
+import { filterActiveUnreadNotifications } from './domain/reminders';
+import { computeRetryDelayMs, isOperationDueForRetry } from './domain/sync';
 import {
   type AdminDeepLinkTab,
   type AppNavModule,
@@ -50,17 +50,35 @@ import type {
   ModuleResource,
   NotificationItem,
   OutboxOperation,
+  PendingPhotoItem,
+  SyncConflictRecord,
   UserNotificationPreferences,
   UserProfile,
 } from './types/domain';
-import { dispatchDesktopNotifications } from './services/desktopNotifications';
+import { dispatchDesktopNotifications, evaluateOfflineReminders } from './services/desktopNotifications';
+import {
+  clearOfflineCacheForLogout,
+  getOrCreateDeviceId,
+  loadCachedUser,
+  loadLastSyncAt,
+  loadOfflineSnapshot,
+  loadOutboxSync,
+  loadPendingPhotos,
+  mergeIncrementalPullSnapshot,
+  saveCachedUser,
+  saveLastSyncAt,
+  saveOutbox,
+  savePendingPhotos,
+  type OfflineSnapshot,
+} from './services/offlineStore';
 import { AccountModal } from './components/AccountModal';
 import { AuthScreen } from './components/AuthScreen';
 import { ContextPanel, type ContextSelection } from './components/ContextPanel';
 import { GlobalSearch } from './components/GlobalSearch';
 import { QuickCreate } from './components/QuickCreate';
+import { SyncCenterModal } from './components/SyncCenterModal';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
-import { AccessDeniedState, Button, LoadingRows, Modal } from './components/ui/Primitives';
+import { AccessDeniedState, Button, LoadingRows } from './components/ui/Primitives';
 import { DashboardModule } from './components/modules/DashboardModule';
 
 const ProjectsModule = lazy(() => import('./components/modules/ProjectsModule').then((m) => ({ default: m.ProjectsModule })));
@@ -111,19 +129,21 @@ export default function App() {
   const [profileOpen, setProfileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
-  const [pendingDismissKey, setPendingDismissKey] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   const notifRef = useRef<HTMLDivElement>(null);
   const profileRef = useRef<HTMLDivElement>(null);
+  const syncInFlightRef = useRef(false);
 
-  // Explicit sync state tracking
+  // Persistent multi-device offline & sync state tracking
   const [isOffline, setIsOffline] = useState(false);
-  const [outbox, setOutbox] = useState<OutboxOperation[]>([]);
+  const [outbox, setOutbox] = useState<OutboxOperation[]>(() => loadOutboxSync());
+  const [pendingPhotos, setPendingPhotos] = useState<PendingPhotoItem[]>([]);
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflictRecord[]>([]);
   const [syncing, setSyncing] = useState(false);
-  const [lastSyncAt, setLastSyncAt] = useState<string>(new Date().toISOString());
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(() => loadLastSyncAt());
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -168,9 +188,30 @@ export default function App() {
     };
   }, []);
 
-  // Track real browser connectivity
+  // Hydrate persistent pending photos on mount and listen to cross-module enqueue events
   useEffect(() => {
-    const handleOnline = () => setIsOffline(false);
+    void loadPendingPhotos().then(setPendingPhotos);
+    const onOutboxUpdated = () => {
+      setOutbox(loadOutboxSync());
+      void loadPendingPhotos().then(setPendingPhotos);
+      if (navigator.onLine && !isOffline) {
+        void runFullSync();
+      }
+    };
+    window.addEventListener('rvt:outbox-updated', onOutboxUpdated);
+    return () => window.removeEventListener('rvt:outbox-updated', onOutboxUpdated);
+  }, [isOffline]);
+
+  // Track real browser connectivity and auto-sync upon reconnect
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOffline(false);
+      if (user) {
+        void runFullSync();
+      } else {
+        void checkServerStatus();
+      }
+    };
     const handleOffline = () => setIsOffline(true);
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
@@ -178,7 +219,7 @@ export default function App() {
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [user]);
 
   async function checkServerStatus() {
     setBootState('checking');
@@ -195,6 +236,7 @@ export default function App() {
       setMemoryCsrfToken(res.csrfToken ?? null);
       if (res.authenticated && res.user) {
         setUser(res.user);
+        saveCachedUser(res.user);
         setSessionNotice(null);
       } else {
         setUser(null);
@@ -207,6 +249,17 @@ export default function App() {
       setIsOffline(false);
       setBootState('ready');
     } catch (err) {
+      const cached = loadCachedUser();
+      if (cached) {
+        // Honest offline boot into cached workspace with local reminders
+        setUser(cached);
+        setIsOffline(true);
+        setBootState('ready');
+        const snap = await loadOfflineSnapshot();
+        const localAlerts = evaluateOfflineReminders(snap);
+        setNotifications([...snap.notifications, ...localAlerts]);
+        return;
+      }
       const msg =
         err instanceof ApiError
           ? err.message
@@ -220,6 +273,7 @@ export default function App() {
   useEffect(() => {
     setUnauthorizedHandler(() => {
       setUser(null);
+      clearOfflineCacheForLogout();
       setSessionNotice('Votre session a expiré ou a été révoquée. Veuillez vous reconnecter.');
       setContextSel(null);
     });
@@ -227,39 +281,178 @@ export default function App() {
     return () => setUnauthorizedHandler(null);
   }, []);
 
-  useEffect(() => {
-    if (!user || isOffline) return;
-    let active = true;
-    const syncNotifications = async () => {
-      try {
-        const [list, prefs] = await Promise.all([
-          apiRequest<NotificationItem[]>('/api/notifications'),
-          apiRequest<UserNotificationPreferences>('/api/notifications/preferences').catch(() => null),
-        ]);
-        if (!active) return;
-        setNotifications(list);
-        await dispatchDesktopNotifications(list, prefs, (targetModule) => {
-          navigateTo(targetModule);
+  async function runFullSync(opts?: { manual?: boolean }) {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    setSyncing(true);
+    try {
+      const deviceId = getOrCreateDeviceId();
+      const currentOutbox = loadOutboxSync();
+      const nowMs = Date.now();
+      const dueOps = currentOutbox.filter((op) =>
+        opts?.manual ? op.state !== 'CONFLICT' && op.state !== 'SYNCED' : isOperationDueForRetry(op, nowMs)
+      );
+
+      // 1. Push queued offline operations with idempotency keys and conflict detection
+      let nextOutbox = [...currentOutbox];
+      if (dueOps.length > 0) {
+        const pushRes = await apiRequest<{
+          results: Array<{
+            idempotencyKey: string;
+            status: 'SYNCED' | 'DUPLICATE' | 'CONFLICT' | 'FORBIDDEN' | 'POLICY_REJECTED' | 'ERROR';
+            entityId?: string;
+            version?: number;
+            error?: string;
+            conflictId?: string;
+          }>;
+        }>('/api/sync/push', {
+          method: 'POST',
+          body: JSON.stringify({
+            deviceId,
+            operations: dueOps.map((op) => ({
+              idempotencyKey: op.idempotencyKey,
+              entityType: op.entityType,
+              endpoint: op.endpoint,
+              method: op.method,
+              payload: op.payload,
+              clientRecordId: op.clientRecordId,
+              expectedVersion: op.expectedVersion,
+              baseSnapshot: op.baseSnapshot,
+              label: op.label,
+            })),
+          }),
         });
-      } catch {
-        // Ignore transient network errors during background poll
+        const resultMap = new Map(pushRes.results.map((r) => [r.idempotencyKey, r]));
+        const updated: OutboxOperation[] = [];
+        for (const op of currentOutbox) {
+          const r = resultMap.get(op.idempotencyKey);
+          if (!r) {
+            updated.push(op);
+            continue;
+          }
+          if (r.status === 'SYNCED' || r.status === 'DUPLICATE') {
+            continue; // Safely remove from outbox
+          }
+          if (r.status === 'CONFLICT') {
+            updated.push({
+              ...op,
+              state: 'CONFLICT',
+              attempts: op.attempts + 1,
+              conflictId: r.conflictId,
+              errorMessage: r.error || 'Conflit multi-appareils à résoudre.',
+            });
+            continue;
+          }
+          const attempts = op.attempts + 1;
+          const nextDelay = computeRetryDelayMs(attempts);
+          updated.push({
+            ...op,
+            state: 'FAILED',
+            attempts,
+            nextRetryAt: new Date(Date.now() + nextDelay).toISOString(),
+            errorMessage: r.error || 'Échec de synchronisation.',
+          });
+        }
+        nextOutbox = updated;
+        saveOutbox(nextOutbox);
+        setOutbox(nextOutbox);
       }
-    };
-    void syncNotifications();
+
+      // 2. Upload pending captured photos (idempotent via clientDocumentId)
+      const currentPhotos = await loadPendingPhotos();
+      if (currentPhotos.length > 0) {
+        const remainingPhotos: PendingPhotoItem[] = [];
+        for (const p of currentPhotos) {
+          try {
+            await apiRequest('/api/documents', {
+              method: 'POST',
+              body: JSON.stringify({
+                clientDocumentId: p.clientDocumentId,
+                title: p.title,
+                category: p.category,
+                fileName: p.fileName,
+                mimeType: p.mimeType,
+                contentBase64: p.contentBase64,
+                linkedType: p.linkedType,
+                linkedId: p.linkedId,
+                linkedLabel: p.linkedLabel,
+                accessLevel: p.accessLevel,
+                description: p.description,
+              }),
+            });
+          } catch (err) {
+            remainingPhotos.push({
+              ...p,
+              attempts: p.attempts + 1,
+              state: 'FAILED',
+              errorMessage: err instanceof Error ? err.message : 'Échec envoi photo.',
+            });
+          }
+        }
+        await savePendingPhotos(remainingPhotos);
+        setPendingPhotos(remainingPhotos);
+      }
+
+      // 3. Incremental pull for multi-device freshness & offline reminders
+      const since = loadLastSyncAt();
+      const pullRes = await apiRequest<{
+        serverTime: string;
+        incremental: boolean;
+        changes: Partial<OfflineSnapshot>;
+      }>(`/api/sync/pull${since ? `?since=${encodeURIComponent(since)}` : ''}`);
+      await mergeIncrementalPullSnapshot(pullRes.incremental, pullRes.changes, pullRes.serverTime);
+      saveLastSyncAt(pullRes.serverTime);
+      setLastSyncAt(pullRes.serverTime);
+
+      // 4. Refresh notifications, preferences & open conflicts
+      const [list, prefs, conflictsRes] = await Promise.all([
+        apiRequest<NotificationItem[]>('/api/notifications'),
+        apiRequest<UserNotificationPreferences>('/api/notifications/preferences').catch(() => null),
+        apiRequest<SyncConflictRecord[]>('/api/sync/conflicts').catch(() => []),
+      ]);
+      setNotifications(list);
+      setSyncConflicts(Array.isArray(conflictsRes) ? conflictsRes : []);
+      setIsOffline(false);
+      await dispatchDesktopNotifications(list, prefs, (targetModule) => {
+        navigateTo(targetModule);
+      });
+    } catch (err) {
+      if (err instanceof ApiError && err.isNetworkError) {
+        setIsOffline(true);
+        const snap = await loadOfflineSnapshot();
+        const localAlerts = evaluateOfflineReminders(snap);
+        setNotifications([...snap.notifications, ...localAlerts]);
+      }
+    } finally {
+      syncInFlightRef.current = false;
+      setSyncing(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!user) return;
+    if (isOffline) {
+      void loadOfflineSnapshot().then((snap) => {
+        const localAlerts = evaluateOfflineReminders(snap);
+        setNotifications([...snap.notifications, ...localAlerts]);
+      });
+      return;
+    }
+    void runFullSync();
     const timer = window.setInterval(() => {
-      void syncNotifications();
+      void runFullSync();
     }, 60_000);
     return () => {
-      active = false;
       window.clearInterval(timer);
     };
-  }, [user, activeModule, isOffline]);
+  }, [user, isOffline]);
 
   async function handleLogout() {
     setProfileOpen(false);
     await apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {});
     setMemoryToken(null);
     setMemoryCsrfToken(null);
+    clearOfflineCacheForLogout();
     setUser(null);
     setSessionNotice(null);
     setContextSel(null);
@@ -268,41 +461,35 @@ export default function App() {
 
   async function handleFlushOutbox() {
     if (isOffline) return;
-    if (outbox.length === 0) {
-      setSyncing(true);
-      try {
-        const list = await apiRequest<NotificationItem[]>('/api/notifications');
-        setNotifications(list);
-        setLastSyncAt(new Date().toISOString());
-      } catch {
-        setIsOffline(true);
-      } finally {
-        setSyncing(false);
-      }
-      return;
-    }
-    setSyncing(true);
-    const remaining: OutboxOperation[] = [];
-    for (const op of outbox) {
-      try {
-        await flushOutboxOperation(op);
-      } catch (err) {
-        const status = err instanceof ApiError ? err.status : 0;
-        remaining.push({
-          ...op,
-          state: status === 409 ? 'CONFLICT' : 'FAILED',
-          attempts: op.attempts + 1,
-          errorMessage: err instanceof Error ? err.message : 'Erreur de synchronisation',
-        });
-      }
-    }
-    setOutbox(remaining);
-    setLastSyncAt(new Date().toISOString());
-    setSyncing(false);
+    await runFullSync({ manual: true });
   }
 
   function handleDismissOp(idempotencyKey: string) {
-    setOutbox((prev) => prev.filter((o) => o.idempotencyKey !== idempotencyKey));
+    const next = loadOutboxSync().filter((o) => o.idempotencyKey !== idempotencyKey);
+    saveOutbox(next);
+    setOutbox(next);
+  }
+
+  async function handleDismissPhoto(clientDocumentId: string) {
+    const next = (await loadPendingPhotos()).filter((p) => p.clientDocumentId !== clientDocumentId);
+    await savePendingPhotos(next);
+    setPendingPhotos(next);
+  }
+
+  async function handleResolveConflict(
+    conflictId: string,
+    resolution: 'KEEP_LOCAL' | 'KEEP_SERVER' | 'MERGE_SAFE',
+    mergedPayload?: Record<string, unknown>
+  ) {
+    await apiRequest(`/api/sync/conflicts/${conflictId}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ resolution, mergedPayload }),
+    });
+    // Remove matching conflict entry from local outbox if present
+    const nextOutbox = loadOutboxSync().filter((op) => op.conflictId !== conflictId);
+    saveOutbox(nextOutbox);
+    setOutbox(nextOutbox);
+    await runFullSync({ manual: true });
   }
 
   function navigateTo(module: ModuleResource, recordId?: string) {
@@ -382,6 +569,7 @@ export default function App() {
         initialNotice={sessionNotice}
         onAuthenticated={(authenticatedUser) => {
           setUser(authenticatedUser);
+          saveCachedUser(authenticatedUser);
           setSetupRequired(false);
           setSessionNotice(null);
           setLastSyncAt(new Date().toISOString());
@@ -391,22 +579,22 @@ export default function App() {
   }
 
   const t = UI_LABELS[lang];
-  const unreadNotifs = notifications.filter((n) => !n.isRead).length;
-  const failedCount = outbox.filter((o) => o.state === 'FAILED').length;
-  const conflictCount = outbox.filter((o) => o.state === 'CONFLICT').length;
-  const pendingCount = outbox.filter((o) => o.state === 'PENDING').length;
+  const unreadNotifs = filterActiveUnreadNotifications(notifications).length;
+  const failedCount = outbox.filter((o) => o.state === 'FAILED').length + pendingPhotos.filter((p) => p.state === 'FAILED').length;
+  const conflictCount = syncConflicts.length + outbox.filter((o) => o.state === 'CONFLICT').length;
+  const pendingCount = outbox.filter((o) => o.state === 'PENDING').length + pendingPhotos.filter((p) => p.state === 'PENDING').length;
 
   const syncStatus = isOffline
-    ? { label: t.offline, color: 'text-[var(--warning)]', Icon: WifiOff }
+    ? { label: 'Mode hors ligne', color: 'text-[var(--warning)]', Icon: WifiOff }
     : syncing
-    ? { label: lang === 'en' ? 'Syncing…' : 'Synchronisation…', color: 'text-[var(--accent-text)]', Icon: RefreshCw }
+    ? { label: 'Synchronisation…', color: 'text-[var(--accent-text)]', Icon: RefreshCw }
     : conflictCount > 0
-    ? { label: lang === 'en' ? `Conflict (${conflictCount})` : `Conflit (${conflictCount})`, color: 'text-[var(--danger)]', Icon: AlertTriangle }
+    ? { label: `Conflit (${conflictCount})`, color: 'text-[var(--danger)]', Icon: AlertTriangle }
     : failedCount > 0
-    ? { label: lang === 'en' ? `Failed (${failedCount})` : `Échec (${failedCount})`, color: 'text-[var(--danger)]', Icon: AlertTriangle }
+    ? { label: `Échec (${failedCount})`, color: 'text-[var(--danger)]', Icon: AlertTriangle }
     : pendingCount > 0
     ? { label: `${pendingCount} ${t.pendingOps}`, color: 'text-[var(--warning)]', Icon: Wifi }
-    : { label: lang === 'en' ? 'Synced' : 'Synchronisé', color: 'text-[var(--success)]', Icon: Wifi };
+    : { label: 'Synchronisé', color: 'text-[var(--success)]', Icon: Wifi };
 
   const SyncIcon = syncStatus.Icon;
 
@@ -557,14 +745,14 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col relative isolate">
       {/* Global ERP Command Header — Clean, single-row, adapts cleanly in Android embedded mode */}
-      <header className={`sticky top-0 z-30 flex ${embedAndroid ? 'h-14' : 'h-[76px]'} items-center justify-between gap-3 sm:gap-4 border-b border-[var(--border-subtle)] dark:border-white/[0.07] bg-[var(--bg-nav-glass)] dark:bg-[#0b090e]/85 backdrop-blur-2xl shadow-sm dark:shadow-[0_18px_55px_-35px_rgba(148,27,75,.75)] px-3 sm:px-4 lg:px-7 no-print`}>
-        <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 min-w-0">
+      <header className={`sticky top-0 z-30 flex ${embedAndroid ? 'h-14' : 'h-[76px]'} items-center justify-between gap-2 sm:gap-4 border-b border-[var(--border-subtle)] dark:border-white/[0.07] bg-[var(--bg-nav-glass)] dark:bg-[#0b090e]/85 backdrop-blur-2xl shadow-sm dark:shadow-[0_18px_55px_-35px_rgba(148,27,75,.75)] px-2.5 sm:px-4 lg:px-7 no-print`}>
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0 min-w-0">
           {!embedAndroid && (
             <button
               type="button"
               onClick={() => setSidebarOpen((v) => !v)}
               aria-label="Ouvrir le menu de navigation"
-              className="lg:hidden flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] cursor-pointer shrink-0"
+              className="lg:hidden flex h-9 w-9 sm:h-10 sm:w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] cursor-pointer shrink-0"
             >
               {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
             </button>
@@ -572,10 +760,10 @@ export default function App() {
           <button
             type="button"
             onClick={() => navigateTo('dashboard')}
-            className="flex items-center gap-2.5 cursor-pointer whitespace-nowrap shrink-0"
+            className="flex items-center gap-2 sm:gap-2.5 cursor-pointer whitespace-nowrap shrink-0"
           >
-            <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg shrink-0" />
-            <span className="font-display text-sm sm:text-base font-extrabold tracking-[0.17em] text-[var(--text-primary)] dark:bg-gradient-to-r dark:from-white dark:via-[#f3dce7] dark:to-[#d875a1] dark:bg-clip-text dark:text-transparent">
+            <img src="/icon.svg" alt="" className="h-6 w-6 sm:h-7 sm:w-7 rounded-lg shrink-0" />
+            <span className="font-display text-xs sm:text-base font-extrabold tracking-[0.1em] sm:tracking-[0.17em] text-[var(--text-primary)] dark:bg-gradient-to-r dark:from-white dark:via-[#f3dce7] dark:to-[#d875a1] dark:bg-clip-text dark:text-transparent">
               {t.brand}
             </span>
           </button>
@@ -595,7 +783,7 @@ export default function App() {
           </kbd>
         </button>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setSearchOpen(true)}
@@ -608,7 +796,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-semibold text-[var(--accent-on)] hover:bg-[var(--accent-hover)] whitespace-nowrap cursor-pointer shadow-sm transition-all active:scale-[0.985]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-2.5 sm:px-3.5 text-xs font-semibold text-[var(--accent-on)] hover:bg-[var(--accent-hover)] whitespace-nowrap cursor-pointer shadow-sm transition-all active:scale-[0.985]"
           >
             <Plus className="h-4 w-4" />
             <span className="hidden sm:inline">{t.quickCreate}</span>
@@ -672,7 +860,7 @@ export default function App() {
             )}
           </div>
 
-          <div className="relative pl-1" ref={profileRef}>
+          <div className="relative pl-0 sm:pl-1" ref={profileRef}>
             <button
               type="button"
               onClick={() => {
@@ -680,7 +868,7 @@ export default function App() {
                 setNotifOpen(false);
               }}
               aria-label="Menu utilisateur"
-              className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] px-2 py-1 hover:border-[var(--border-strong)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer"
+              className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] p-1 sm:px-2 sm:py-1 hover:border-[var(--border-strong)] hover:bg-[var(--bg-panel)] transition-colors cursor-pointer"
             >
               <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-xs font-semibold text-[var(--accent-text)]">
                 {user.avatarInitials}
@@ -849,6 +1037,23 @@ export default function App() {
 
         {/* Primary Work Surface */}
         <main className={`flex-1 min-w-0 overflow-y-auto ${embedAndroid ? 'p-3 sm:p-4 pb-8' : 'p-4 sm:p-6 lg:p-9 xl:p-10'}`}>
+          {isOffline && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)] px-4 py-2.5 text-xs text-[var(--text-primary)]">
+              <span className="flex items-center gap-2">
+                <WifiOff className="h-4 w-4 text-[var(--warning)] shrink-0" />
+                <span>
+                  Mode hors ligne — données locales, aucune synchronisation en cours. Les actions financières, validations et mouvements de stock exigent le serveur.
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setSyncModalOpen(true)}
+                className="font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+              >
+                Voir la file ({pendingCount + failedCount + conflictCount})
+              </button>
+            </div>
+          )}
           <Suspense fallback={<LoadingRows count={5} />}>{renderModule()}</Suspense>
         </main>
 
@@ -862,10 +1067,8 @@ export default function App() {
         <div className="flex items-center gap-4">
           <button
             type="button"
-            onClick={() => outbox.length > 0 && setSyncModalOpen(true)}
-            className={`inline-flex items-center gap-1.5 font-medium ${syncStatus.color} ${
-              outbox.length > 0 ? 'cursor-pointer hover:underline' : 'cursor-default'
-            }`}
+            onClick={() => setSyncModalOpen(true)}
+            className={`inline-flex items-center gap-1.5 font-medium ${syncStatus.color} cursor-pointer hover:underline`}
           >
             <SyncIcon className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
             <span>{syncStatus.label}</span>
@@ -873,10 +1076,12 @@ export default function App() {
           <span className="hidden sm:inline text-[var(--text-muted)]">
             {t.lastSync} :{' '}
             <span className="font-mono-tabular">
-              {new Date(lastSyncAt).toLocaleTimeString(lang === 'en' ? 'en-GB' : 'fr-FR', {
-                hour: '2-digit',
-                minute: '2-digit',
-              })}
+              {lastSyncAt
+                ? new Date(lastSyncAt).toLocaleTimeString('fr-FR', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '—'}
             </span>
           </span>
         </div>
@@ -893,55 +1098,20 @@ export default function App() {
       </footer>
       )}
 
-      <Modal open={syncModalOpen} title="Opérations en attente de synchronisation" onClose={() => setSyncModalOpen(false)}>
-        <div className="space-y-3">
-          {outbox.length === 0 ? (
-            <p className="text-sm text-[var(--text-secondary)]">Toutes les opérations sont synchronisées.</p>
-          ) : (
-            <>
-              <div className="divide-y divide-[var(--border-subtle)]">
-                {outbox.map((op) => (
-                  <div key={op.idempotencyKey} className="flex items-start justify-between gap-3 py-3 text-xs">
-                    <div className="min-w-0 space-y-1">
-                      <p className="font-medium text-[var(--text-primary)]">{op.label}</p>
-                      <p className="text-[var(--text-muted)]">
-                        {op.state} · {op.attempts} tentative(s){op.errorMessage ? ` · ${op.errorMessage}` : ''}
-                      </p>
-                    </div>
-                    {pendingDismissKey === op.idempotencyKey ? (
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => {
-                            handleDismissOp(op.idempotencyKey);
-                            setPendingDismissKey(null);
-                          }}
-                        >
-                          Confirmer
-                        </Button>
-                        <Button size="sm" variant="ghost" onClick={() => setPendingDismissKey(null)}>
-                          Annuler
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button size="sm" variant="ghost" onClick={() => setPendingDismissKey(op.idempotencyKey)}>
-                        Retirer
-                      </Button>
-                    )}
-                  </div>
-                ))}
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="primary" size="sm" onClick={() => void handleFlushOutbox()} disabled={syncing || isOffline}>
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>Réessayer tout</span>
-                </Button>
-              </div>
-            </>
-          )}
-        </div>
-      </Modal>
+      <SyncCenterModal
+        open={syncModalOpen}
+        isOffline={isOffline}
+        syncing={syncing}
+        lastSyncAt={lastSyncAt}
+        outbox={outbox}
+        pendingPhotos={pendingPhotos}
+        conflicts={syncConflicts}
+        onClose={() => setSyncModalOpen(false)}
+        onSyncNow={() => void handleFlushOutbox()}
+        onDismissOutboxOp={handleDismissOp}
+        onDismissPhoto={(id) => void handleDismissPhoto(id)}
+        onResolveConflict={handleResolveConflict}
+      />
 
       <AccountModal open={accountOpen} user={user} onClose={() => setAccountOpen(false)} />
       <GlobalSearch open={searchOpen} onClose={() => setSearchOpen(false)} onNavigate={navigateTo} />

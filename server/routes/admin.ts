@@ -578,6 +578,78 @@ adminRouter.post('/admin/users', requirePermission('admin', 'manage'), (req, res
   res.status(201).json({ id });
 });
 
+adminRouter.patch('/admin/users/:id', requirePermission('admin', 'manage'), (req, res) => {
+  const id = String(req.params.id);
+  const schema = z.object({
+    fullName: z.string().min(2, 'Nom complet de 2 caractères minimum.').max(100),
+    email: z.string().email('Adresse e-mail invalide.'),
+    role: z.enum(['OWNER', 'ADMIN', 'MANAGER', 'SUPERVISOR', 'ACCOUNTANT', 'EMPLOYEE']),
+    title: z.string().min(2, 'Fonction de 2 caractères minimum.').max(80),
+    phone: z.string().max(40).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Informations de compte invalides.' });
+    return;
+  }
+
+  const db = getDb();
+  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!target) {
+    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    return;
+  }
+  const targetRole = String(target.role);
+  const actorRole = req.auth!.user.role;
+  if (targetRole === 'OWNER' && actorRole !== 'OWNER') {
+    res.status(403).json({ error: 'Seul le Propriétaire peut modifier son propre compte.' });
+    return;
+  }
+  if (parsed.data.role === 'OWNER' && actorRole !== 'OWNER') {
+    res.status(403).json({ error: 'Seul le Propriétaire peut attribuer le rôle Propriétaire.' });
+    return;
+  }
+  if (targetRole === 'OWNER' && parsed.data.role !== 'OWNER') {
+    res.status(400).json({ error: 'Le rôle du compte Propriétaire principal ne peut pas être rétrogradé.' });
+    return;
+  }
+
+  const nextEmail = parsed.data.email.trim().toLowerCase();
+  const duplicate = db.prepare('SELECT id FROM users WHERE LOWER(email) = ? AND id != ?').get(nextEmail, id);
+  if (duplicate) {
+    res.status(409).json({ error: 'Un autre compte utilise déjà cette adresse e-mail.' });
+    return;
+  }
+
+  const nextName = parsed.data.fullName.trim();
+  const nextTitle = parsed.data.title.trim();
+  const nextPhone = (parsed.data.phone ?? String(target.phone || '')).trim();
+  const initials = nextName
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((p) => p[0])
+    .join('')
+    .toUpperCase()
+    .slice(0, 2) || 'RV';
+
+  db.prepare(
+    `UPDATE users
+     SET full_name = ?, email = ?, role = ?, title = ?, phone = ?, avatar_initials = ?
+     WHERE id = ?`
+  ).run(nextName, nextEmail, parsed.data.role, nextTitle, nextPhone, initials, id);
+
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'USER_UPDATED',
+    'user',
+    id,
+    `Modification du compte ${nextName} (${parsed.data.role}).`
+  );
+  const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown>;
+  res.json(mapUserRow(updated));
+});
+
 adminRouter.patch('/admin/users/:id/toggle', requirePermission('admin', 'manage'), (req, res) => {
   const id = String(req.params.id);
   if (id === req.auth!.user.id) {

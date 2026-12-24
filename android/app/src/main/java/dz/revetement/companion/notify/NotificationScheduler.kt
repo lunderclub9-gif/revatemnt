@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 
 object NotificationScheduler {
     const val WORK_NAME = "revetement_reminders_poll"
+    const val OFFLINE_WORK_NAME = "revetement_offline_reminders_check"
 
     const val CHANNEL_URGENT = "rvt_urgent"
     const val CHANNEL_DEADLINES = "rvt_deadlines"
@@ -99,17 +100,30 @@ object NotificationScheduler {
 
     fun ensureScheduled(context: Context) {
         ensureChannels(context)
-        val constraints = Constraints.Builder()
+        val onlineConstraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)
             .build()
-        // 15 minutes is the minimum periodic interval allowed by Android WorkManager.
-        val request = PeriodicWorkRequestBuilder<ReminderWorker>(15, TimeUnit.MINUTES)
-            .setConstraints(constraints)
+        val offlineConstraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.NOT_REQUIRED)
             .build()
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+        // 15 minutes is the minimum periodic interval allowed by Android WorkManager.
+        val onlineRequest = PeriodicWorkRequestBuilder<ReminderWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(onlineConstraints)
+            .build()
+        val offlineRequest = PeriodicWorkRequestBuilder<LocalReminderWorker>(15, TimeUnit.MINUTES)
+            .setConstraints(offlineConstraints)
+            .build()
+        val wm = WorkManager.getInstance(context)
+        wm.enqueueUniquePeriodicWork(
             WORK_NAME,
             ExistingPeriodicWorkPolicy.KEEP,
-            request
+            onlineRequest
+        )
+        wm.enqueueUniquePeriodicWork(
+            OFFLINE_WORK_NAME,
+            ExistingPeriodicWorkPolicy.KEEP,
+            offlineRequest
         )
     }
 }
+

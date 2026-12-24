@@ -1023,6 +1023,9 @@ operationsRouter.get('/hr', requirePermission('hr', 'view'), (_req, res) => {
     skills: String(e.skills),
     assignedProject: e.assigned_project ? String(e.assigned_project) : null,
     attendanceRate: Number(e.attendance_rate),
+    version: Number(e.version ?? 1),
+    updatedAt: e.updated_at ? String(e.updated_at) : String(e.hire_date),
+    syncState: 'SYNCED' as const,
   }));
   const leaves = db
     .prepare('SELECT l.*, e.full_name AS employee_name FROM leave_requests l JOIN employees e ON e.id = l.employee_id ORDER BY l.start_date DESC')
@@ -1052,6 +1055,7 @@ operationsRouter.post('/hr/employees', requirePermission('hr', 'create'), (req, 
     email: z.string().email().optional().or(z.literal('')),
     skills: z.string().max(240).optional(),
     assignedProject: z.string().max(120).nullable().optional(),
+    clientRecordId: z.string().max(100).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1059,6 +1063,20 @@ operationsRouter.post('/hr/employees', requirePermission('hr', 'create'), (req, 
     return;
   }
   const db = getDb();
+  const idempKey = typeof req.headers['idempotency-key'] === 'string' && req.headers['idempotency-key'].trim()
+    ? req.headers['idempotency-key'].trim().slice(0, 128)
+    : null;
+  const clientRecordId = parsed.data.clientRecordId || idempKey || null;
+  if (clientRecordId) {
+    const existingByClient = db
+      .prepare('SELECT id, employee_code, version FROM employees WHERE client_record_id = ?')
+      .get(clientRecordId) as { id: string; employee_code: string; version: number } | undefined;
+    if (existingByClient) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+      res.status(200).json({ id: existingByClient.id, code: existingByClient.employee_code, version: Number(existingByClient.version ?? 1), duplicate: true });
+      return;
+    }
+  }
   const id = `emp-${crypto.randomUUID().slice(0, 8)}`;
   const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM employees').get() as { cnt: number }).cnt);
   let seq = count + 1;
@@ -1067,10 +1085,11 @@ operationsRouter.post('/hr/employees', requirePermission('hr', 'create'), (req, 
     code = `EMP-${String(seq).padStart(3, '0')}`;
     seq += 1;
   } while (db.prepare('SELECT 1 FROM employees WHERE employee_code = ?').get(code));
+  const now = new Date().toISOString();
 
   db.prepare(
-    `INSERT INTO employees (id, employee_code, full_name, role_title, department, contract_type, phone, email, hire_date, contract_end_date, status, skills, assigned_project, attendance_rate)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 100)`
+    `INSERT INTO employees (id, employee_code, full_name, role_title, department, contract_type, phone, email, hire_date, contract_end_date, status, skills, assigned_project, attendance_rate, version, updated_at, client_record_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 100, 1, ?, ?)`
   ).run(
     id,
     code,
@@ -1080,14 +1099,16 @@ operationsRouter.post('/hr/employees', requirePermission('hr', 'create'), (req, 
     parsed.data.contractType,
     parsed.data.phone || '',
     parsed.data.email || '',
-    parsed.data.hireDate || new Date().toISOString().slice(0, 10),
+    parsed.data.hireDate || now.slice(0, 10),
     parsed.data.contractEndDate || null,
     parsed.data.skills || '',
-    parsed.data.assignedProject || null
+    parsed.data.assignedProject || null,
+    now,
+    clientRecordId
   );
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_CREATED', 'hr', id, `Ajout du collaborateur ${parsed.data.fullName.trim()}.`);
   runMonitoringChecks();
-  res.status(201).json({ id, code });
+  res.status(201).json({ id, code, version: 1, updatedAt: now });
 });
 
 operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (req, res) => {
@@ -1104,6 +1125,7 @@ operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (re
     skills: z.string().max(240).optional(),
     assignedProject: z.string().max(120).nullable().optional(),
     attendanceRate: z.number().min(0).max(100).optional(),
+    expectedVersion: z.number().int().min(1).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -1116,11 +1138,35 @@ operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (re
     res.status(404).json({ error: 'Collaborateur introuvable.' });
     return;
   }
+  const currentVersion = Number(existing.version ?? 1);
   const d = parsed.data;
+  if (d.expectedVersion !== undefined && d.expectedVersion !== currentVersion) {
+    res.status(409).json({
+      error: 'Conflit de version : ce collaborateur a été modifié sur un autre appareil.',
+      serverRecord: {
+        id: String(existing.id),
+        employeeCode: String(existing.employee_code),
+        fullName: String(existing.full_name),
+        roleTitle: String(existing.role_title),
+        department: String(existing.department),
+        contractType: String(existing.contract_type),
+        contractEndDate: existing.contract_end_date ? String(existing.contract_end_date) : null,
+        status: String(existing.status),
+        phone: String(existing.phone || ''),
+        email: String(existing.email || ''),
+        skills: String(existing.skills || ''),
+        assignedProject: existing.assigned_project ? String(existing.assigned_project) : null,
+        version: currentVersion,
+      },
+    });
+    return;
+  }
   const nextName = d.fullName?.trim() ?? String(existing.full_name);
+  const nextVersion = currentVersion + 1;
+  const now = new Date().toISOString();
   db.prepare(
     `UPDATE employees
-     SET full_name = ?, role_title = ?, department = ?, contract_type = ?, contract_end_date = ?, status = ?, phone = ?, email = ?, skills = ?, assigned_project = ?, attendance_rate = ?
+     SET full_name = ?, role_title = ?, department = ?, contract_type = ?, contract_end_date = ?, status = ?, phone = ?, email = ?, skills = ?, assigned_project = ?, attendance_rate = ?, version = ?, updated_at = ?
      WHERE id = ?`
   ).run(
     nextName,
@@ -1134,11 +1180,13 @@ operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (re
     d.skills ?? String(existing.skills),
     d.assignedProject === undefined ? (existing.assigned_project ? String(existing.assigned_project) : null) : d.assignedProject,
     d.attendanceRate ?? Number(existing.attendance_rate),
+    nextVersion,
+    now,
     id
   );
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_UPDATED', 'hr', id, `Mise à jour de ${nextName} (${String(existing.employee_code)}).`);
   runMonitoringChecks();
-  res.json({ ok: true, id });
+  res.json({ ok: true, id, version: nextVersion, updatedAt: now });
 });
 
 operationsRouter.post('/hr/leaves', requirePermission('hr', 'create'), (req, res) => {
@@ -1590,6 +1638,8 @@ function loadUserNotificationPrefs(userId: string) {
   return {
     desktopEnabled: row ? Number(row.desktop_enabled) === 1 : true,
     mobileEnabled: row ? Number(row.mobile_enabled) === 1 : true,
+    soundEnabled: row && row.sound_enabled !== undefined ? Number(row.sound_enabled) === 1 : true,
+    repeatOverdueEnabled: row && row.repeat_overdue_enabled !== undefined ? Number(row.repeat_overdue_enabled) === 1 : true,
     minPriority: (['LOW', 'MEDIUM', 'HIGH', 'URGENT'].includes(minPriority) ? minPriority : 'LOW') as PriorityLevel,
     quietHoursEnabled: row ? Number(row.quiet_hours_enabled) === 1 : false,
     quietStartHour: row ? Number(row.quiet_start_hour) : 22,
@@ -1620,6 +1670,8 @@ function mapNotificationRow(n: Record<string, unknown>) {
     dueDate: n.due_date ? String(n.due_date) : null,
     isRead: Number(n.is_read) === 1,
     isArchived: Number(n.is_archived) === 1,
+    snoozedUntil: n.snoozed_until ? String(n.snoozed_until) : null,
+    completedAt: n.completed_at ? String(n.completed_at) : null,
     sensitive: Number(n.sensitive) === 1,
     linkedModule,
     linkedId: n.linked_id ? String(n.linked_id) : null,
@@ -1645,12 +1697,17 @@ operationsRouter.get('/notifications', requirePermission('notifications', 'view'
     .all(role, role) as Array<Record<string, unknown>>;
 
   let items = rows.map(mapNotificationRow);
+  const nowIso = new Date().toISOString();
   if (unreadOnly || filter === 'unread') {
-    items = items.filter((n) => !n.isArchived && !n.isRead);
+    items = items.filter((n) => !n.isArchived && !n.isRead && !n.completedAt && (!n.snoozedUntil || n.snoozedUntil <= nowIso));
+  } else if (filter === 'snoozed') {
+    items = items.filter((n) => !n.isArchived && Boolean(n.snoozedUntil && n.snoozedUntil > nowIso));
+  } else if (filter === 'completed') {
+    items = items.filter((n) => !n.isArchived && Boolean(n.completedAt));
   } else if (filter === 'archived') {
     items = items.filter((n) => n.isArchived);
   } else if (filter === 'urgent') {
-    items = items.filter((n) => !n.isArchived && (n.priority === 'URGENT' || n.priority === 'HIGH' || n.category === 'URGENT'));
+    items = items.filter((n) => !n.isArchived && !n.completedAt && (n.priority === 'URGENT' || n.priority === 'HIGH' || n.category === 'URGENT'));
   } else if (filter === 'deadlines') {
     items = items.filter((n) => !n.isArchived && (n.category === 'DEADLINE' || n.linkedModule === 'contracts' || n.linkedModule === 'assets' || n.linkedModule === 'documents' || n.linkedModule === 'projects' || n.linkedModule === 'planning' || n.linkedModule === 'calendar'));
   } else if (filter === 'stock') {
@@ -1671,12 +1728,15 @@ operationsRouter.get('/notifications', requirePermission('notifications', 'view'
 operationsRouter.get('/notifications/unread-count', requirePermission('notifications', 'view'), (req, res) => {
   const db = getDb();
   const role = req.auth!.user.role;
+  const nowIso = new Date().toISOString();
   const rows = db
     .prepare(
       `SELECT id, linked_module, priority, category, title FROM notifications
-       WHERE is_archived = 0 AND is_read = 0 AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))`
+       WHERE is_archived = 0 AND is_read = 0 AND completed_at IS NULL
+         AND (snoozed_until IS NULL OR snoozed_until <= ?)
+         AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))`
     )
-    .all(role, role) as Array<Record<string, unknown>>;
+    .all(nowIso, role, role) as Array<Record<string, unknown>>;
   const prefs = loadUserNotificationPrefs(req.auth!.user.id);
   let urgent = 0;
   let matchingPrefs = 0;
@@ -1699,6 +1759,8 @@ operationsRouter.put('/notifications/preferences', requirePermission('notificati
   const schema = z.object({
     desktopEnabled: z.boolean().optional(),
     mobileEnabled: z.boolean().optional(),
+    soundEnabled: z.boolean().optional(),
+    repeatOverdueEnabled: z.boolean().optional(),
     minPriority: z.enum(['LOW', 'MEDIUM', 'HIGH', 'URGENT']).optional(),
     quietHoursEnabled: z.boolean().optional(),
     quietStartHour: z.number().int().min(0).max(23).optional(),
@@ -1724,6 +1786,8 @@ operationsRouter.put('/notifications/preferences', requirePermission('notificati
   const next = {
     desktopEnabled: d.desktopEnabled ?? current.desktopEnabled,
     mobileEnabled: d.mobileEnabled ?? current.mobileEnabled,
+    soundEnabled: d.soundEnabled ?? current.soundEnabled,
+    repeatOverdueEnabled: d.repeatOverdueEnabled ?? current.repeatOverdueEnabled,
     minPriority: d.minPriority ?? current.minPriority,
     quietHoursEnabled: d.quietHoursEnabled ?? current.quietHoursEnabled,
     quietStartHour: d.quietStartHour ?? current.quietStartHour,
@@ -1736,11 +1800,13 @@ operationsRouter.put('/notifications/preferences', requirePermission('notificati
   const now = new Date().toISOString();
   getDb()
     .prepare(
-      `INSERT INTO user_notification_preferences (user_id, desktop_enabled, mobile_enabled, min_priority, quiet_hours_enabled, quiet_start_hour, quiet_end_hour, categories_json, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO user_notification_preferences (user_id, desktop_enabled, mobile_enabled, sound_enabled, repeat_overdue_enabled, min_priority, quiet_hours_enabled, quiet_start_hour, quiet_end_hour, categories_json, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(user_id) DO UPDATE SET
          desktop_enabled = excluded.desktop_enabled,
          mobile_enabled = excluded.mobile_enabled,
+         sound_enabled = excluded.sound_enabled,
+         repeat_overdue_enabled = excluded.repeat_overdue_enabled,
          min_priority = excluded.min_priority,
          quiet_hours_enabled = excluded.quiet_hours_enabled,
          quiet_start_hour = excluded.quiet_start_hour,
@@ -1752,6 +1818,8 @@ operationsRouter.put('/notifications/preferences', requirePermission('notificati
       req.auth!.user.id,
       next.desktopEnabled ? 1 : 0,
       next.mobileEnabled ? 1 : 0,
+      next.soundEnabled ? 1 : 0,
+      next.repeatOverdueEnabled ? 1 : 0,
       next.minPriority,
       next.quietHoursEnabled ? 1 : 0,
       next.quietStartHour,
@@ -1944,17 +2012,46 @@ operationsRouter.post('/notifications/run-checks', requirePermission('notificati
 
 operationsRouter.patch('/notifications/:id', requirePermission('notifications', 'edit'), (req, res) => {
   const id = String(req.params.id);
+  const schema = z.object({
+    isRead: z.boolean().optional(),
+    isArchived: z.boolean().optional(),
+    snoozedUntil: z.string().datetime({ offset: true }).nullable().optional(),
+    snoozeMinutes: z.number().int().min(15).max(43_200).optional(),
+    completed: z.boolean().optional(),
+  });
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Mise à jour de notification invalide.' });
+    return;
+  }
   const db = getDb();
   const existing = db.prepare('SELECT id FROM notifications WHERE id = ?').get(id);
   if (!existing) {
     res.status(404).json({ error: 'Notification introuvable.' });
     return;
   }
-  const isRead = req.body?.isRead !== undefined ? (req.body.isRead ? 1 : 0) : null;
-  const isArchived = req.body?.isArchived !== undefined ? (req.body.isArchived ? 1 : 0) : null;
-  if (isRead !== null) db.prepare('UPDATE notifications SET is_read = ? WHERE id = ?').run(isRead, id);
-  if (isArchived !== null) db.prepare('UPDATE notifications SET is_archived = ? WHERE id = ?').run(isArchived, id);
-  res.json({ ok: true });
+  const d = parsed.data;
+  if (d.isRead !== undefined) db.prepare('UPDATE notifications SET is_read = ? WHERE id = ?').run(d.isRead ? 1 : 0, id);
+  if (d.isArchived !== undefined) db.prepare('UPDATE notifications SET is_archived = ? WHERE id = ?').run(d.isArchived ? 1 : 0, id);
+
+  let nextSnoozedUntil: string | null | undefined = d.snoozedUntil;
+  if (d.snoozeMinutes !== undefined) {
+    nextSnoozedUntil = new Date(Date.now() + d.snoozeMinutes * 60_000).toISOString();
+  }
+  if (nextSnoozedUntil !== undefined) {
+    db.prepare('UPDATE notifications SET snoozed_until = ?, is_read = 0 WHERE id = ?').run(nextSnoozedUntil, id);
+  }
+  let nextCompletedAt: string | null | undefined = undefined;
+  if (d.completed !== undefined) {
+    nextCompletedAt = d.completed ? new Date().toISOString() : null;
+    db.prepare('UPDATE notifications SET completed_at = ?, is_read = CASE WHEN ? = 1 THEN 1 ELSE is_read END, snoozed_until = CASE WHEN ? = 1 THEN NULL ELSE snoozed_until END WHERE id = ?').run(
+      nextCompletedAt,
+      d.completed ? 1 : 0,
+      d.completed ? 1 : 0,
+      id
+    );
+  }
+  res.json({ ok: true, id, snoozedUntil: nextSnoozedUntil ?? undefined, completedAt: nextCompletedAt ?? undefined });
 });
 
 operationsRouter.delete('/notifications/:id', requirePermission('notifications', 'edit'), (req, res) => {

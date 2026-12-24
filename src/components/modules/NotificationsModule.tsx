@@ -16,10 +16,14 @@ import {
   Clock,
   ShieldAlert,
   Activity,
+  AlarmClockOff,
+  CheckCircle2,
+  Volume2,
 } from 'lucide-react';
 import { apiRequest } from '../../api/client';
 import { matchesSearch, sortItems } from '../../domain/collectionTools';
 import { hasPermission } from '../../domain/rbac';
+import { isNotificationSnoozed } from '../../domain/reminders';
 import {
   fireDesktopTestNotification,
   getDesktopNotificationPermission,
@@ -62,7 +66,7 @@ const DELIVERY_STATUS_META: Record<NotificationDeliveryLog['status'], { label: s
   ERROR: { label: 'Erreur', tone: 'danger' },
 };
 
-type InboxFilter = 'unread' | 'all' | 'urgent' | 'deadlines' | 'stock' | 'finance' | 'hr' | 'archived';
+type InboxFilter = 'unread' | 'all' | 'urgent' | 'deadlines' | 'stock' | 'finance' | 'hr' | 'snoozed' | 'completed' | 'archived';
 
 export function NotificationsModule({
   role,
@@ -131,13 +135,18 @@ export function NotificationsModule({
 
   const filtered = useMemo(() => {
     const rank: Record<PriorityLevel, number> = { URGENT: 4, HIGH: 3, MEDIUM: 2, LOW: 1 };
+    const nowIso = new Date().toISOString();
     const matched = notifications.filter((n) => {
-      if (filter === 'unread' && (n.isArchived || n.isRead)) return false;
-      if (filter === 'urgent' && (n.isArchived || (n.priority !== 'URGENT' && n.priority !== 'HIGH' && n.category !== 'URGENT'))) return false;
-      if (filter === 'deadlines' && (n.isArchived || n.category !== 'DEADLINE')) return false;
-      if (filter === 'stock' && (n.isArchived || (n.category !== 'STOCK' && n.linkedModule !== 'stock'))) return false;
-      if (filter === 'finance' && (n.isArchived || (n.category !== 'FINANCE' && n.linkedModule !== 'finance'))) return false;
-      if (filter === 'hr' && (n.isArchived || (n.category !== 'HR' && n.linkedModule !== 'hr'))) return false;
+      const snoozed = isNotificationSnoozed(n.snoozedUntil, nowIso);
+      const completed = Boolean(n.completedAt);
+      if (filter === 'unread' && (n.isArchived || n.isRead || snoozed || completed)) return false;
+      if (filter === 'snoozed' && (n.isArchived || !snoozed)) return false;
+      if (filter === 'completed' && (n.isArchived || !completed)) return false;
+      if (filter === 'urgent' && (n.isArchived || completed || (n.priority !== 'URGENT' && n.priority !== 'HIGH' && n.category !== 'URGENT'))) return false;
+      if (filter === 'deadlines' && (n.isArchived || completed || n.category !== 'DEADLINE')) return false;
+      if (filter === 'stock' && (n.isArchived || completed || (n.category !== 'STOCK' && n.linkedModule !== 'stock'))) return false;
+      if (filter === 'finance' && (n.isArchived || completed || (n.category !== 'FINANCE' && n.linkedModule !== 'finance'))) return false;
+      if (filter === 'hr' && (n.isArchived || completed || (n.category !== 'HR' && n.linkedModule !== 'hr'))) return false;
       if (filter === 'archived' && !n.isArchived) return false;
       if (filter === 'all' && n.isArchived) return false;
       return matchesSearch([n.title, n.summary, n.linkedModule, n.category || ''], searchQuery);
@@ -179,6 +188,39 @@ export function NotificationsModule({
   const toggleArchive = async (n: NotificationItem) => {
     await apiRequest(`/api/notifications/${n.id}`, { method: 'PATCH', body: JSON.stringify({ isArchived: !n.isArchived }) });
     await load();
+  };
+
+  const snoozeNotification = async (n: NotificationItem, minutes: number | null) => {
+    try {
+      await apiRequest(`/api/notifications/${n.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(minutes === null ? { snoozedUntil: null } : { snoozeMinutes: minutes }),
+      });
+      setFeedback(
+        minutes === null
+          ? 'Report annulé — l’alerte est de nouveau active.'
+          : minutes >= 1440
+            ? `Alerte reportée de ${Math.round(minutes / 1440)} jour(s).`
+            : `Alerte reportée de ${Math.round(minutes / 60)} h.`
+      );
+      await load();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Impossible de reporter cette alerte.');
+    }
+  };
+
+  const toggleCompleted = async (n: NotificationItem) => {
+    try {
+      const nextCompleted = !n.completedAt;
+      await apiRequest(`/api/notifications/${n.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ completed: nextCompleted }),
+      });
+      setFeedback(nextCompleted ? 'Alerte marquée comme traitée.' : 'Alerte rouverte.');
+      await load();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Impossible de mettre à jour le statut.');
+    }
   };
 
   const handleDeleteNotification = async () => {
@@ -281,7 +323,7 @@ export function NotificationsModule({
   };
 
   const handleTestDesktop = () => {
-    const res = fireDesktopTestNotification();
+    const res = fireDesktopTestNotification(prefs?.soundEnabled !== false);
     setFeedback(res.message);
   };
 
@@ -364,6 +406,8 @@ export function NotificationsModule({
                   ['stock', 'Stock'],
                   ['finance', 'Finance'],
                   ['hr', 'RH'],
+                  ['snoozed', 'Reportées'],
+                  ['completed', 'Traitées'],
                   ['archived', 'Archivées'],
                 ] as Array<[InboxFilter, string]>
               ).map(([id, label]) => (
@@ -442,8 +486,18 @@ export function NotificationsModule({
                         <span className="text-[11px] text-[var(--text-muted)] font-mono-tabular">
                           {n.createdAt.slice(0, 16).replace('T', ' ')}
                         </span>
+                        {n.snoozedUntil && isNotificationSnoozed(n.snoozedUntil) && (
+                          <span className="text-[11px] font-medium text-[var(--warning)] font-mono-tabular">
+                            Reportée jusqu’au {n.snoozedUntil.slice(0, 16).replace('T', ' ')}
+                          </span>
+                        )}
+                        {n.completedAt && (
+                          <span className="text-[11px] font-medium text-[var(--success)]">
+                            Traitée
+                          </span>
+                        )}
                       </div>
-                      <p className={`text-sm ${n.isRead ? 'text-[var(--text-secondary)]' : 'font-semibold text-[var(--text-primary)]'}`}>
+                      <p className={`text-sm ${n.isRead || n.completedAt ? 'text-[var(--text-secondary)]' : 'font-semibold text-[var(--text-primary)]'}`}>
                         {n.title}
                       </p>
                       <p className="text-xs text-[var(--text-secondary)]">{n.summary}</p>
@@ -453,6 +507,43 @@ export function NotificationsModule({
                         <Button size="sm" variant="secondary" onClick={() => onNavigate(n.linkedModule)}>
                           <span>Ouvrir</span>
                           <ArrowUpRight className="h-3.5 w-3.5" />
+                        </Button>
+                      )}
+                      {!n.isArchived && !n.completedAt && (
+                        <>
+                          {n.snoozedUntil && isNotificationSnoozed(n.snoozedUntil) ? (
+                            <Button size="sm" variant="ghost" onClick={() => void snoozeNotification(n, null)} title="Annuler le report">
+                              <AlarmClockOff className="h-3.5 w-3.5" />
+                              <span>Réactiver</span>
+                            </Button>
+                          ) : (
+                            <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1 py-0.5">
+                              <Clock className="h-3 w-3 text-[var(--text-muted)] mx-1" />
+                              {(
+                                [
+                                  [60, '1h'],
+                                  [240, '4h'],
+                                  [1440, 'Demain'],
+                                  [4320, '3j'],
+                                ] as Array<[number, string]>
+                              ).map(([mins, lbl]) => (
+                                <button
+                                  key={mins}
+                                  type="button"
+                                  onClick={() => void snoozeNotification(n, mins)}
+                                  className="rounded px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)] cursor-pointer"
+                                >
+                                  {lbl}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                      {!n.isArchived && (
+                        <Button size="sm" variant="ghost" onClick={() => void toggleCompleted(n)} title={n.completedAt ? 'Rouvrir' : 'Marquer traitée'}>
+                          <CheckCircle2 className={`h-3.5 w-3.5 ${n.completedAt ? 'text-[var(--success)]' : ''}`} />
+                          <span>{n.completedAt ? 'Rouvrir' : 'Traitée'}</span>
                         </Button>
                       )}
                       <Button size="sm" variant="ghost" onClick={() => void toggleRead(n)}>
@@ -681,7 +772,30 @@ export function NotificationsModule({
                     />
                     <span>Notifications système Android</span>
                   </label>
+                  <label className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] p-3 text-xs text-[var(--text-primary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={prefs.soundEnabled !== false}
+                      onChange={(e) => setPrefs({ ...prefs, soundEnabled: e.target.checked })}
+                      className="h-4 w-4 accent-[var(--accent)]"
+                    />
+                    <Volume2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Son des notifications</span>
+                  </label>
+                  <label className="flex items-center gap-2.5 rounded-xl border border-[var(--border-subtle)] p-3 text-xs text-[var(--text-primary)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={prefs.repeatOverdueEnabled !== false}
+                      onChange={(e) => setPrefs({ ...prefs, repeatOverdueEnabled: e.target.checked })}
+                      className="h-4 w-4 accent-[var(--accent)]"
+                    />
+                    <RefreshCw className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                    <span>Relancer les échéances dépassées</span>
+                  </label>
                 </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Remarque : le volume et la sonnerie finale dépendent toujours du mode silencieux / Ne pas déranger de Windows ou d’Android.
+                </p>
 
                 <label className="block space-y-1">
                   <span className="text-xs font-medium text-[var(--text-secondary)]">Priorité minimale des alertes système</span>

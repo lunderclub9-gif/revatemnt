@@ -731,6 +731,18 @@ function runMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'notifications', 'event_key', 'TEXT');
   ensureColumn(db, 'notifications', 'interval_days', 'INTEGER');
   ensureColumn(db, 'notifications', 'due_date', 'TEXT');
+  ensureColumn(db, 'notifications', 'snoozed_until', 'TEXT');
+  ensureColumn(db, 'notifications', 'completed_at', 'TEXT');
+  ensureColumn(db, 'employees', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'employees', 'updated_at', 'TEXT');
+  ensureColumn(db, 'employees', 'client_record_id', 'TEXT');
+  ensureColumn(db, 'tasks', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'projects', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'calendar_events', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'calendar_events', 'updated_at', 'TEXT');
+  ensureColumn(db, 'notes', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'sync_operations', 'device_id', 'TEXT');
+  ensureColumn(db, 'sync_operations', 'operation_version', 'INTEGER NOT NULL DEFAULT 1');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS contracts (
@@ -820,6 +832,25 @@ function runMigrations(db: DatabaseSync): void {
       gap_minutes INTEGER
     );
 
+    CREATE TABLE IF NOT EXISTS sync_conflicts (
+      id TEXT PRIMARY KEY,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL,
+      record_label TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      device_id TEXT,
+      idempotency_key TEXT,
+      base_json TEXT,
+      local_json TEXT NOT NULL,
+      server_json TEXT NOT NULL,
+      conflicting_fields_json TEXT NOT NULL DEFAULT '[]',
+      status TEXT NOT NULL CHECK (status IN ('OPEN','RESOLVED_LOCAL','RESOLVED_SERVER','RESOLVED_MERGED')) DEFAULT 'OPEN',
+      resolution_note TEXT,
+      resolved_by TEXT,
+      created_at TEXT NOT NULL,
+      resolved_at TEXT
+    );
+
     -- Targeted secondary indexes (additive, idempotent; avoids redundant PK/UNIQUE indexes)
     CREATE INDEX IF NOT EXISTS idx_sessions_user_last_active ON sessions(user_id, last_active_at DESC);
     CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at);
@@ -841,11 +872,15 @@ function runMigrations(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_monitor_runs_finished ON monitor_runs(finished_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_events_created_at ON audit_events(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_events_entity ON audit_events(entity_type, entity_id);
+    CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status_created ON sync_conflicts(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_employees_client_record_id ON employees(client_record_id);
   `);
 
   ensureColumn(db, 'notification_rules', 'intervals_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, 'notification_rules', 'overdue_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'notification_rules', 'category', "TEXT NOT NULL DEFAULT 'DEADLINE'");
+  ensureColumn(db, 'user_notification_preferences', 'sound_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'user_notification_preferences', 'repeat_overdue_enabled', 'INTEGER NOT NULL DEFAULT 1');
 }
 
 function seedUpgradeDefaults(db: DatabaseSync): void {
