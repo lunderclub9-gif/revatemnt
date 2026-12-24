@@ -135,7 +135,30 @@
     radial-gradient(ellipse at 88% 18%, rgba(92, 37, 112, .16), transparent 32%),
     radial-gradient(ellipse at 50% 100%, rgba(116, 28, 58, .10), transparent 42%);
 }
-.dark .surface-card {
+.dark /* NOIR IMPÉRIAL interaction polish — shared across Windows ERP modules */
+:where(button, a, input, select, textarea, [role="button"]):focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 3px;
+}
+
+.surface-card {
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.surface-card:hover {
+  border-color: color-mix(in srgb, var(--accent-hover) 34%, var(--border-subtle));
+  box-shadow: var(--shadow-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .surface-card,
+  .surface-card:hover {
+    transition: none;
+    transform: none;
+  }
+}
+
+.surface-card {
   background: linear-gradient(145deg, rgba(42, 29, 43, .78), rgba(19, 14, 22, .76)) !important;
   border-color: rgba(226, 174, 204, .12) !important;
   backdrop-filter: blur(18px);
