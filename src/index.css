@@ -345,3 +345,50 @@
 @media (max-width: 720px) {
   .dark .surface-card { border-radius: 17px !important; }
 }
+
+
+/* NOIR IMPÉRIAL — finishing layer: editorial hierarchy, tactile surfaces and accessibility */
+::selection {
+  background: rgba(165, 30, 80, .34);
+  color: #fff7fb;
+}
+.dark body {
+  min-height: 100vh;
+  background-color: #08070b;
+}
+.dark .surface-card {
+  isolation: isolate;
+}
+.dark .surface-card::after {
+  content: "";
+  position: absolute;
+  inset: auto -18% -72% 38%;
+  height: 72%;
+  pointer-events: none;
+  background: radial-gradient(ellipse, rgba(148, 27, 75, .095), transparent 68%);
+  opacity: .75;
+}
+.dark main h1,
+.dark main h2 {
+  text-shadow: 0 2px 24px rgba(205, 105, 155, .08);
+}
+.dark main [role="tablist"] {
+  border-color: rgba(224, 167, 198, .12);
+}
+.dark main button:not(:disabled):hover {
+  -webkit-tap-highlight-color: transparent;
+}
+.dark input::placeholder,
+.dark textarea::placeholder {
+  color: rgba(184, 163, 177, .56);
+}
+@media (min-width: 1280px) {
+  .dark main {
+    scrollbar-gutter: stable;
+  }
+}
+@media (max-width: 640px) {
+  .dark .surface-card {
+    box-shadow: 0 1px 0 rgba(255,255,255,.035) inset, 0 12px 32px -25px rgba(0,0,0,.92);
+  }
+}
