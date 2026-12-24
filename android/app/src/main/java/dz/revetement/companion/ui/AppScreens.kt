@@ -56,22 +56,22 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val RvtCanvas = Color(0xFF08080C)
-private val RvtNav = Color(0xFF100D14)
-private val RvtPanel = Color(0xFF17131C)
-private val RvtPanelElevated = Color(0xFF211925)
-private val RvtBorder = Color(0xFF382635)
-private val RvtAccent = Color(0xFF941B4B)
-private val RvtAccentSoft = Color(0x36941B4B)
-private val RvtAccentText = Color(0xFFF09ABD)
-private val RvtTextPrimary = Color(0xFFF7F0F4)
-private val RvtTextSecondary = Color(0xFFB8A8B3)
-private val RvtGold = Color(0xFFD4B27D)
-private val RvtSuccess = Color(0xFF62BE91)
-private val RvtWarning = Color(0xFFE0A45F)
-private val RvtDanger = Color(0xFFE66D83)
-private val RvtGlassTop = Color(0xFF2A1B2A)
-private val RvtGlassBottom = Color(0xFF121019)
+internal val RvtCanvas = Color(0xFF08080C)
+internal val RvtNav = Color(0xFF100D14)
+internal val RvtPanel = Color(0xFF17131C)
+internal val RvtPanelElevated = Color(0xFF211925)
+internal val RvtBorder = Color(0xFF382635)
+internal val RvtAccent = Color(0xFF941B4B)
+internal val RvtAccentSoft = Color(0x36941B4B)
+internal val RvtAccentText = Color(0xFFF09ABD)
+internal val RvtTextPrimary = Color(0xFFF7F0F4)
+internal val RvtTextSecondary = Color(0xFFB8A8B3)
+internal val RvtGold = Color(0xFFD4B27D)
+internal val RvtSuccess = Color(0xFF62BE91)
+internal val RvtWarning = Color(0xFFE0A45F)
+internal val RvtDanger = Color(0xFFE66D83)
+internal val RvtGlassTop = Color(0xFF2A1B2A)
+internal val RvtGlassBottom = Color(0xFF121019)
 
 private val RevetementColorScheme = darkColorScheme(
     primary = RvtAccent,
@@ -379,6 +379,8 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                 else -> MainShell(
                     userName = store.userName,
                     userRole = store.userRole,
+                    serverUrl = store.serverUrl,
+                    sessionToken = store.sessionToken,
                     offlineBanner = offlineBanner,
                     api = api,
                     outbox = outbox,
@@ -387,6 +389,7 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                         if (canManageServer) showServerDialog = true
                     },
                     onSessionExpired = {
+                        clearErpWebViewCookies()
                         loggedIn = false
                         offlineBanner = ""
                         statusMsg = "Votre session a expiré. Veuillez vous reconnecter."
@@ -394,6 +397,7 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
                     },
                     onLogout = {
                         scope.launch {
+                            clearErpWebViewCookies()
                             api.logout()
                             loggedIn = false
                             offlineBanner = ""
@@ -961,6 +965,8 @@ private fun LoginScreen(
 private fun MainShell(
     userName: String,
     userRole: String,
+    serverUrl: String,
+    sessionToken: String,
     offlineBanner: String,
     api: ApiClient,
     outbox: OfflineOutbox,
@@ -973,6 +979,8 @@ private fun MainShell(
     var activeTab by remember { mutableStateOf(MainTab.HOME) }
     var projects by remember { mutableStateOf<List<ProjectSummaryDto>>(emptyList()) }
     var selectedProject by remember { mutableStateOf<ProjectDetailDto?>(null) }
+    var showNotesScreen by remember { mutableStateOf(false) }
+    var activeWebModule by remember { mutableStateOf<Pair<String, String>?>(null) }
     var tasks by remember { mutableStateOf<List<TaskItemDto>>(emptyList()) }
     var notifications by remember { mutableStateOf<List<NotificationItemDto>>(emptyList()) }
     var outboxSnapshot by remember { mutableStateOf(outbox.snapshot()) }
@@ -1025,41 +1033,45 @@ private fun MainShell(
             ),
         containerColor = Color.Transparent,
         bottomBar = {
-            NavigationBar(containerColor = RvtNav.copy(alpha = 0.98f), tonalElevation = 0.dp, windowInsets = NavigationBarDefaults.windowInsets) {
-                listOf(MainTab.HOME, MainTab.PROJECTS, MainTab.TASKS, MainTab.ALERTS, MainTab.MODULES).forEach { tab ->
-                    val selected = activeTab == tab
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = {
-                            selectedProject = null
-                            activeTab = tab
-                        },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (tab == MainTab.ALERTS && unreadCount > 0) {
-                                        Badge(containerColor = RvtAccent, contentColor = RvtTextPrimary) {
-                                            Text(if (unreadCount > 9) "9+" else "$unreadCount")
+            if (activeWebModule == null) {
+                NavigationBar(containerColor = RvtNav.copy(alpha = 0.98f), tonalElevation = 0.dp, windowInsets = NavigationBarDefaults.windowInsets) {
+                    listOf(MainTab.HOME, MainTab.PROJECTS, MainTab.TASKS, MainTab.ALERTS, MainTab.MODULES).forEach { tab ->
+                        val selected = activeTab == tab || (tab == MainTab.MODULES && (showNotesScreen || activeTab == MainTab.PROFILE))
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                selectedProject = null
+                                showNotesScreen = false
+                                activeWebModule = null
+                                activeTab = tab
+                            },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (tab == MainTab.ALERTS && unreadCount > 0) {
+                                            Badge(containerColor = RvtAccent, contentColor = RvtTextPrimary) {
+                                                Text(if (unreadCount > 9) "9+" else "$unreadCount")
+                                            }
                                         }
                                     }
+                                ) {
+                                    Icon(
+                                        painter = painterResource(id = tab.iconRes),
+                                        contentDescription = tab.label,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = tab.iconRes),
-                                    contentDescription = tab.label,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        },
-                        label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = RvtAccentText,
-                            selectedTextColor = RvtAccentText,
-                            indicatorColor = RvtAccent.copy(alpha = 0.24f),
-                            unselectedIconColor = RvtTextSecondary,
-                            unselectedTextColor = RvtTextSecondary
+                            },
+                            label = { Text(tab.label, fontSize = 11.sp, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = RvtAccentText,
+                                selectedTextColor = RvtAccentText,
+                                indicatorColor = RvtAccent.copy(alpha = 0.24f),
+                                unselectedIconColor = RvtTextSecondary,
+                                unselectedTextColor = RvtTextSecondary
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -1069,7 +1081,36 @@ private fun MainShell(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            val webTarget = activeWebModule
             when {
+                webTarget != null -> ErpWebModuleScreen(
+                    moduleTitle = webTarget.first,
+                    moduleKey = webTarget.second,
+                    serverUrl = serverUrl,
+                    sessionToken = sessionToken,
+                    onBack = { activeWebModule = null },
+                    onSessionExpired = {
+                        activeWebModule = null
+                        onSessionExpired()
+                    }
+                )
+                showNotesScreen -> NotesScreen(
+                    api = api,
+                    onBack = { showNotesScreen = false },
+                    onQueueNote = { title, body, visibility ->
+                        val payload = JSONObject()
+                            .put("title", title)
+                            .put("body", body)
+                            .put("visibility", visibility)
+                            .toString()
+                        outbox.enqueue("/api/notes", payload)
+                        outboxSnapshot = outbox.snapshot()
+                        feedback = "Note enregistrée — synchronisation en cours…"
+                        refreshAll()
+                    },
+                    onError = { handleError(it) },
+                    onMessage = { feedback = it }
+                )
                 activeTab == MainTab.HOME -> HomeTab(
                     userName = userName,
                     userRole = userRole,
@@ -1158,7 +1199,14 @@ private fun MainShell(
                     }
                 )
                 activeTab == MainTab.MODULES -> ModulesTab(
-                    onNavigate = { destination -> activeTab = destination },
+                    onOpenNativeProjects = {
+                        selectedProject = null
+                        activeTab = MainTab.PROJECTS
+                    },
+                    onOpenNativeNotes = { showNotesScreen = true },
+                    onOpenWebModule = { title, moduleKey ->
+                        activeWebModule = title to moduleKey
+                    },
                     onOpenProfile = { activeTab = MainTab.PROFILE }
                 )
                 activeTab == MainTab.PROFILE -> ProfileTab(
@@ -1196,30 +1244,41 @@ private fun MainShell(
     }
 }
 
+private data class ModuleDirectoryEntry(
+    val title: String,
+    val subtitle: String,
+    val webKey: String? = null,
+    val isNativeProjects: Boolean = false,
+    val isNativeNotes: Boolean = false
+)
+
 @Composable
 private fun ModulesTab(
-    onNavigate: (MainTab) -> Unit,
+    onOpenNativeProjects: () -> Unit,
+    onOpenNativeNotes: () -> Unit,
+    onOpenWebModule: (title: String, webKey: String) -> Unit,
     onOpenProfile: () -> Unit
 ) {
-    // Keep this directory aligned with the 12 ERP modules exposed by the Web companion.
+    // Complete 12-module ERP directory organized into the 3 canonical groups.
+    // Every module opens either its native Compose screen or the authenticated Web module.
     val groups = listOf(
         "OPÉRATIONS & TERRAIN" to listOf(
-            Triple("Projets & Chantiers", "Phases, activités, qualité et documents", MainTab.PROJECTS),
-            Triple("Contrats & Accords", "Échéances et renouvellements", null),
-            Triple("Clients & Fournisseurs", "Répertoire CRM et pièces jointes", null),
-            Triple("Approbations", "Demandes et validations en attente", null),
-            Triple("Notes terrain", "Notes et observations hors ligne", null)
+            ModuleDirectoryEntry("Projets & Chantiers", "Phases, activités, qualité et documents", isNativeProjects = true),
+            ModuleDirectoryEntry("Contrats & Accords", "Échéances et renouvellements", webKey = "contracts"),
+            ModuleDirectoryEntry("Clients & Fournisseurs", "Répertoire CRM et pièces jointes", webKey = "crm"),
+            ModuleDirectoryEntry("Approbations", "Demandes et validations en attente", webKey = "approvals"),
+            ModuleDirectoryEntry("Notes terrain", "Notes et observations hors ligne", isNativeNotes = true)
         ),
         "GESTION & RESSOURCES" to listOf(
-            Triple("Finance & Facturation", "Devis, factures et paiements", null),
-            Triple("Stock & Achats", "Produits, seuils et commandes", null),
-            Triple("RH & Congés", "Employés, contrats et absences", null),
-            Triple("Parc & Matériel", "Véhicules, contrôles et maintenance", null),
-            Triple("Documents & Archive", "Versions, aperçu et expirations", null)
+            ModuleDirectoryEntry("Finance & Facturation", "Devis, factures et paiements", webKey = "finance"),
+            ModuleDirectoryEntry("Stock & Achats", "Produits, seuils et commandes", webKey = "stock"),
+            ModuleDirectoryEntry("RH & Congés", "Employés, contrats et absences", webKey = "hr"),
+            ModuleDirectoryEntry("Parc & Matériel", "Véhicules, contrôles et maintenance", webKey = "assets"),
+            ModuleDirectoryEntry("Documents & Archive", "Versions, aperçu et expirations", webKey = "documents")
         ),
         "PILOTAGE & SYSTÈME" to listOf(
-            Triple("Rapports & Exports", "Excel, CSV et PDF", null),
-            Triple("Administration", "Entreprise, utilisateurs et sauvegardes", null)
+            ModuleDirectoryEntry("Rapports & Exports", "Excel, CSV et PDF", webKey = "reports"),
+            ModuleDirectoryEntry("Administration", "Entreprise, utilisateurs et sauvegardes", webKey = "admin")
         )
     )
 
@@ -1229,10 +1288,24 @@ private fun ModulesTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text("ESPACE DE GESTION", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
-                Text("Tous les modules", color = RvtTextPrimary, fontSize = 23.sp, fontWeight = FontWeight.Bold)
-                Text("Les 12 modules de l’ERP Web, regroupés par activité.", color = RvtTextSecondary, fontSize = 12.sp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("ESPACE DE GESTION", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                    Text("Tous les modules", color = RvtTextPrimary, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                    Text("Les 12 modules de l’ERP, accessibles directement.", color = RvtTextSecondary, fontSize = 12.sp)
+                }
+                IconButton(onClick = onOpenProfile) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_nav_profile),
+                        contentDescription = "Profil et paramètres",
+                        tint = RvtAccentText,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
         groups.forEach { (groupTitle, modules) ->
@@ -1246,34 +1319,40 @@ private fun ModulesTab(
                     letterSpacing = 1.1.sp
                 )
             }
-            items(modules.size) { index ->
-                val (title, subtitle, destination) = modules[index]
+            items(modules, key = { it.title }) { entry ->
+                val isNative = entry.isNativeProjects || entry.isNativeNotes
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
                     border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.85f)),
-                    onClick = { destination?.let(onNavigate) }
+                    onClick = {
+                        when {
+                            entry.isNativeProjects -> onOpenNativeProjects()
+                            entry.isNativeNotes -> onOpenNativeNotes()
+                            entry.webKey != null -> onOpenWebModule(entry.title, entry.webKey)
+                        }
+                    }
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(
-                            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(RvtAccentSoft),
+                            modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp)).background(RvtAccentSoft),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(title.take(1), color = RvtAccentText, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                            Text(entry.title.take(1), color = RvtAccentText, fontWeight = FontWeight.Bold, fontSize = 17.sp)
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(title, color = RvtTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(subtitle, color = RvtTextSecondary, fontSize = 11.sp)
+                            Text(entry.title, color = RvtTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(entry.subtitle, color = RvtTextSecondary, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                         Text(
-                            if (destination != null) "Ouvrir" else "Web uniquement",
-                            color = if (destination != null) RvtAccentText else RvtTextSecondary,
-                            fontSize = 10.sp,
+                            if (isNative) "Natif" else "ERP Web",
+                            color = if (isNative) RvtSuccess else RvtAccentText,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -1283,7 +1362,7 @@ private fun ModulesTab(
         item {
             OutlinedButton(
                 onClick = onOpenProfile,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
                 shape = RoundedCornerShape(13.dp),
                 border = BorderStroke(1.dp, RvtBorder)
             ) {

@@ -292,7 +292,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
             </Button>
           </form>
 
-          <div className="flex items-center justify-between pt-2 text-xs text-[var(--text-secondary)]">
+          <div className="flex flex-col items-start gap-2 sm:flex-row sm:items-center sm:justify-between pt-2 text-xs text-[var(--text-secondary)]">
             {mode === 'login' ? (
               <button
                 type="button"
@@ -301,7 +301,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
                   setNotice(null);
                   setMode('recover');
                 }}
-                className="hover:text-[var(--accent-text)] transition-colors cursor-pointer"
+                className="whitespace-nowrap hover:text-[var(--accent-text)] transition-colors cursor-pointer"
               >
                 Mot de passe oublié ?
               </button>
@@ -313,12 +313,12 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
                   setNotice(null);
                   setMode('login');
                 }}
-                className="hover:text-[var(--accent-text)] transition-colors cursor-pointer"
+                className="whitespace-nowrap hover:text-[var(--accent-text)] transition-colors cursor-pointer"
               >
                 Retour à la connexion
               </button>
             )}
-            <span>Connexion chiffrée &amp; révocable</span>
+            <span className="whitespace-nowrap text-[var(--text-muted)]">Connexion chiffrée &amp; révocable</span>
           </div>
         </div>
       </div>

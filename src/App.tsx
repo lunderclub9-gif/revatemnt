@@ -28,6 +28,7 @@ import {
   AlertTriangle,
   ChevronDown,
   RotateCcw,
+  ClipboardCheck,
 } from 'lucide-react';
 import {
   ApiError,
@@ -38,6 +39,11 @@ import {
   setUnauthorizedHandler,
 } from './api/client';
 import { hasPermission } from './domain/rbac';
+import {
+  type AdminDeepLinkTab,
+  type AppNavModule,
+  parseModuleDeepLink,
+} from './domain/navigation';
 import { ROLE_LABELS, UI_LABELS } from './i18n/strings';
 import type {
   LanguageCode,
@@ -68,20 +74,7 @@ const AdminModule = lazy(() => import('./components/modules/AdminModule').then((
 const ContractsModule = lazy(() => import('./components/modules/ContractsModule').then((m) => ({ default: m.ContractsModule })));
 const NotificationsModule = lazy(() => import('./components/modules/NotificationsModule').then((m) => ({ default: m.NotificationsModule })));
 
-type NavModule =
-  | 'dashboard'
-  | 'notifications'
-  | 'projects'
-  | 'planning'
-  | 'crm'
-  | 'contracts'
-  | 'finance'
-  | 'stock'
-  | 'hr'
-  | 'assets'
-  | 'documents'
-  | 'reports'
-  | 'admin';
+type NavModule = AppNavModule;
 
 function readStoredTheme(): 'dark' | 'light' {
   try {
@@ -100,9 +93,14 @@ export default function App() {
   const [lang] = useState<LanguageCode>('fr');
   const [theme, setTheme] = useState<'dark' | 'light'>(readStoredTheme);
 
-  const [activeModule, setActiveModule] = useState<NavModule>('dashboard');
-  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
-  const [adminInitialTab, setAdminInitialTab] = useState<'company' | 'approvals' | 'activities' | 'devices' | 'users' | 'backups' | 'audit' | 'docs' | 'diagnostics' | undefined>(undefined);
+  const [deepLink] = useState(() =>
+    typeof window !== 'undefined' ? parseModuleDeepLink(window.location.search) : { module: null, recordId: null, embedAndroid: false }
+  );
+  const embedAndroid = deepLink.embedAndroid;
+
+  const [activeModule, setActiveModule] = useState<NavModule>(deepLink.module || 'dashboard');
+  const [selectedRecordId, setSelectedRecordId] = useState<string | null>(deepLink.recordId);
+  const [adminInitialTab, setAdminInitialTab] = useState<AdminDeepLinkTab | undefined>(deepLink.adminTab);
   const [quickTrigger, setQuickTrigger] = useState<string | null>(null);
   const [contextSel, setContextSel] = useState<ContextSelection | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -391,57 +389,48 @@ export default function App() {
 
   const navGroups: Array<{
     label: string;
-    items: Array<{ key: NavModule; label: string; Icon: React.FC<{ className?: string }> }>;
+    items: Array<{
+      id: string;
+      key: NavModule;
+      label: string;
+      Icon: React.FC<{ className?: string }>;
+      adminTab?: AdminDeepLinkTab;
+      visible: boolean;
+    }>;
   }> = [
     {
-      label: t.navGroups.pilotage,
+      label: 'OPÉRATIONS & TERRAIN',
       items: [
-        { key: 'dashboard', label: t.nav.dashboard, Icon: LayoutDashboard },
-        { key: 'notifications', label: t.nav.notifications, Icon: Bell },
+        { id: 'dashboard', key: 'dashboard', label: t.nav.dashboard, Icon: LayoutDashboard, visible: hasPermission(user.role, 'dashboard', 'view') },
+        { id: 'projects', key: 'projects', label: t.nav.projects, Icon: Briefcase, visible: hasPermission(user.role, 'projects', 'view') },
+        { id: 'planning', key: 'planning', label: t.nav.planning, Icon: CalendarRange, visible: hasPermission(user.role, 'planning', 'view') },
+        { id: 'contracts', key: 'contracts', label: t.nav.contracts, Icon: FileSignature, visible: hasPermission(user.role, 'contracts', 'view') },
+        { id: 'crm', key: 'crm', label: t.nav.crm, Icon: Users, visible: hasPermission(user.role, 'crm', 'view') },
+        { id: 'approvals', key: 'admin', adminTab: 'approvals', label: 'Approbations', Icon: ClipboardCheck, visible: hasPermission(user.role, 'approvals', 'view') },
       ],
     },
     {
-      label: t.navGroups.operations,
+      label: 'GESTION & RESSOURCES',
       items: [
-        { key: 'projects', label: t.nav.projects, Icon: Briefcase },
-        { key: 'planning', label: t.nav.planning, Icon: CalendarRange },
+        { id: 'finance', key: 'finance', label: t.nav.finance, Icon: Wallet, visible: hasPermission(user.role, 'finance', 'view') },
+        { id: 'stock', key: 'stock', label: t.nav.stock, Icon: Boxes, visible: hasPermission(user.role, 'stock', 'view') },
+        { id: 'hr', key: 'hr', label: t.nav.hr, Icon: UserCheck, visible: hasPermission(user.role, 'hr', 'view') },
+        { id: 'assets', key: 'assets', label: t.nav.assets, Icon: Truck, visible: hasPermission(user.role, 'assets', 'view') },
+        { id: 'documents', key: 'documents', label: t.nav.documents, Icon: FolderArchive, visible: hasPermission(user.role, 'documents', 'view') },
       ],
     },
     {
-      label: t.navGroups.commercial,
+      label: 'PILOTAGE & SYSTÈME',
       items: [
-        { key: 'crm', label: t.nav.crm, Icon: Users },
-        { key: 'contracts', label: t.nav.contracts, Icon: FileSignature },
-      ],
-    },
-    {
-      label: t.navGroups.finance,
-      items: [
-        { key: 'finance', label: t.nav.finance, Icon: Wallet },
-        { key: 'stock', label: t.nav.stock, Icon: Boxes },
-      ],
-    },
-    {
-      label: t.navGroups.resources,
-      items: [
-        { key: 'hr', label: t.nav.hr, Icon: UserCheck },
-        { key: 'assets', label: t.nav.assets, Icon: Truck },
-      ],
-    },
-    {
-      label: t.navGroups.library,
-      items: [
-        { key: 'documents', label: t.nav.documents, Icon: FolderArchive },
-        { key: 'reports', label: t.nav.reports, Icon: BarChart3 },
-      ],
-    },
-    {
-      label: hasPermission(user.role, 'admin', 'view') ? t.navGroups.admin : 'Équipe',
-      items: [
+        { id: 'notifications', key: 'notifications', label: t.nav.notifications, Icon: Bell, visible: hasPermission(user.role, 'notifications', 'view') },
+        { id: 'reports', key: 'reports', label: t.nav.reports, Icon: BarChart3, visible: hasPermission(user.role, 'reports', 'view') },
         {
+          id: 'admin',
           key: 'admin',
-          label: hasPermission(user.role, 'admin', 'view') ? t.nav.admin : 'Activités & approbations',
+          adminTab: hasPermission(user.role, 'admin', 'view') ? 'company' : 'activities',
+          label: hasPermission(user.role, 'admin', 'view') ? t.nav.admin : 'Activités',
           Icon: Settings,
+          visible: hasPermission(user.role, 'admin', 'view') || hasPermission(user.role, 'activities', 'view'),
         },
       ],
     },
@@ -544,24 +533,26 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col relative isolate">
-      {/* Global ERP Command Header — Clean, single-row, desktop-focused */}
-      <header className="sticky top-0 z-30 flex h-[76px] items-center justify-between gap-4 border-b border-white/[0.07] bg-[#0b090e]/85 backdrop-blur-2xl shadow-[0_18px_55px_-35px_rgba(148,27,75,.75)] px-4 lg:px-7 no-print">
-        <div className="flex items-center gap-3 shrink-0">
-          <button
-            type="button"
-            onClick={() => setSidebarOpen((v) => !v)}
-            aria-label="Ouvrir le menu de navigation"
-            className="lg:hidden flex h-9 w-9 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] cursor-pointer"
-          >
-            {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-          </button>
+      {/* Global ERP Command Header — Clean, single-row, adapts cleanly in Android embedded mode */}
+      <header className={`sticky top-0 z-30 flex ${embedAndroid ? 'h-14' : 'h-[76px]'} items-center justify-between gap-3 sm:gap-4 border-b border-[var(--border-subtle)] dark:border-white/[0.07] bg-[var(--bg-nav-glass)] dark:bg-[#0b090e]/85 backdrop-blur-2xl shadow-sm dark:shadow-[0_18px_55px_-35px_rgba(148,27,75,.75)] px-3 sm:px-4 lg:px-7 no-print`}>
+        <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 min-w-0">
+          {!embedAndroid && (
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              aria-label="Ouvrir le menu de navigation"
+              className="lg:hidden flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border-subtle)] text-[var(--text-secondary)] cursor-pointer shrink-0"
+            >
+              {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => navigateTo('dashboard')}
             className="flex items-center gap-2.5 cursor-pointer whitespace-nowrap shrink-0"
           >
             <img src="/icon.svg" alt="" className="h-7 w-7 rounded-lg shrink-0" />
-            <span className="font-display text-base font-extrabold tracking-[0.19em] bg-gradient-to-r from-white via-[#f3dce7] to-[#d875a1] bg-clip-text text-transparent">
+            <span className="font-display text-sm sm:text-base font-extrabold tracking-[0.17em] text-[var(--text-primary)] dark:bg-gradient-to-r dark:from-white dark:via-[#f3dce7] dark:to-[#d875a1] dark:bg-clip-text dark:text-transparent">
               {t.brand}
             </span>
           </button>
@@ -570,7 +561,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setSearchOpen(true)}
-          className="hidden md:flex w-full max-w-lg items-center justify-between gap-2.5 rounded-2xl border border-white/[0.08] bg-white/[0.035] px-4 py-3 text-xs text-[var(--text-secondary)] shadow-[inset_0_1px_0_rgba(255,255,255,.035)] hover:border-[#a52b5e]/60 hover:bg-white/[0.055] transition-all cursor-pointer"
+          className="hidden md:flex w-full max-w-lg items-center justify-between gap-2.5 rounded-2xl border border-[var(--border-subtle)] dark:border-white/[0.08] bg-[var(--bg-input)] dark:bg-white/[0.035] px-4 py-2.5 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-hover)]/60 transition-all cursor-pointer"
         >
           <span className="flex items-center gap-2.5 min-w-0">
             <Search className="h-4 w-4 shrink-0" />
@@ -740,88 +731,101 @@ export default function App() {
       </header>
 
       {/* Main Workspace Frame */}
-      <div className="flex flex-1 min-h-0 bg-[radial-gradient(ellipse_at_48%_0%,rgba(126,25,68,.10),transparent_48%)]">
-        {/* Left Grouped Workspace Navigation */}
-        <aside
-          className={`${
-            sidebarOpen ? 'fixed inset-y-16 left-0 z-40 flex shadow-2xl' : 'hidden lg:flex'
-          } ${
-            sidebarCollapsed ? 'lg:w-[72px]' : 'w-64'
-          } shrink-0 flex-col border-r border-white/[0.065] bg-gradient-to-b from-[#120d15]/95 via-[#0e0b11]/95 to-[#09080c]/95 shadow-[18px_0_60px_-42px_rgba(148,27,75,.65)] overflow-y-auto px-3.5 py-5 transition-[width] duration-300 no-print`}
-        >
-          {!sidebarCollapsed && (
-            <div className="mb-5 rounded-2xl border border-white/[0.07] bg-gradient-to-br from-[#341326]/70 via-[#1a111b]/70 to-[#100d14]/70 px-4 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,.045),0_14px_30px_-24px_rgba(148,27,75,.7)]">
-              <p className="mb-2 text-[9px] font-bold tracking-[0.22em] text-[#d98bad]">NOIR IMPÉRIAL</p>
-              <p className="text-[10px] font-medium leading-relaxed tracking-[0.13em] text-[var(--text-muted)]">
-                PEINTURE · DÉCORATION · PROTECTION
-              </p>
+      <div className="flex flex-1 min-h-0 dark:bg-[radial-gradient(ellipse_at_48%_0%,rgba(126,25,68,.10),transparent_48%)]">
+        {/* Left Grouped Workspace Navigation (hidden in embedded Android WebView mode) */}
+        {!embedAndroid && (
+          <aside
+            className={`${
+              sidebarOpen ? 'fixed inset-y-[76px] left-0 z-40 flex shadow-2xl' : 'hidden lg:flex'
+            } ${
+              sidebarCollapsed ? 'lg:w-[72px]' : 'w-64'
+            } shrink-0 flex-col border-r border-[var(--border-subtle)] dark:border-white/[0.065] bg-[var(--bg-nav)] dark:bg-gradient-to-b dark:from-[#120d15]/95 dark:via-[#0e0b11]/95 dark:to-[#09080c]/95 dark:shadow-[18px_0_60px_-42px_rgba(148,27,75,.65)] overflow-y-auto px-3.5 py-5 transition-[width] duration-300 no-print`}
+          >
+            {!sidebarCollapsed && (
+              <div className="mb-5 rounded-2xl border border-[var(--border-subtle)] dark:border-white/[0.07] bg-[var(--bg-panel-elevated)] dark:bg-gradient-to-br dark:from-[#341326]/70 dark:via-[#1a111b]/70 dark:to-[#100d14]/70 px-4 py-3.5 dark:shadow-[inset_0_1px_0_rgba(255,255,255,.045),0_14px_30px_-24px_rgba(148,27,75,.7)]">
+                <p className="mb-1.5 text-[10px] font-bold tracking-[0.18em] text-[var(--accent-text)] dark:text-[#d98bad]">REVÊTEMENT</p>
+                <p className="text-[10px] font-medium leading-relaxed tracking-[0.11em] text-[var(--text-secondary)] dark:text-[var(--text-muted)]">
+                  PEINTURE • DÉCORATION • PROTECTION
+                </p>
+              </div>
+            )}
+
+            <div className="flex-1 space-y-5">
+              {navGroups.map((group) => {
+                const visibleItems = group.items.filter((it) => it.visible);
+                if (visibleItems.length === 0) return null;
+                return (
+                  <div key={group.label} className="space-y-1">
+                    {!sidebarCollapsed && (
+                      <p className="px-3 pb-1 text-[9px] font-bold uppercase tracking-[0.18em] text-[var(--text-muted)] dark:text-[#8f7d8a]">
+                        {group.label}
+                      </p>
+                    )}
+                    {visibleItems.map(({ id, key, adminTab, label, Icon }) => {
+                      const active =
+                        id === 'approvals'
+                          ? activeModule === 'admin' && adminInitialTab === 'approvals'
+                          : id === 'admin'
+                          ? activeModule === 'admin' && adminInitialTab !== 'approvals'
+                          : activeModule === key;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          title={sidebarCollapsed ? label : undefined}
+                          onClick={() => {
+                            setAdminInitialTab(adminTab);
+                            setActiveModule(key);
+                            setSelectedRecordId(null);
+                            setSidebarOpen(false);
+                          }}
+                          className={`flex w-full items-center ${
+                            sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
+                          } rounded-[14px] py-2.5 text-[13px] font-semibold transition-all duration-200 whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'bg-[var(--accent-soft)] text-[var(--accent-text)] dark:bg-gradient-to-r dark:from-[#6f163d]/55 dark:via-[#40152d]/35 dark:to-transparent dark:text-[#f3a6c5] ring-1 ring-inset ring-[var(--accent)]/25 dark:ring-[#bd4d7e]/25 dark:shadow-[0_8px_28px_-18px_rgba(190,55,112,.8)]'
+                              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          <Icon className="h-4 w-4 shrink-0" />
+                          {!sidebarCollapsed && <span className="truncate">{label}</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
             </div>
-          )}
 
-          <div className="flex-1 space-y-5">
-            {navGroups.map((group) => {
-              const visibleItems = group.items.filter(({ key }) =>
-                key === 'admin'
-                  ? hasPermission(user.role, 'activities', 'view')
-                  : hasPermission(user.role, key, 'view')
-              );
-              if (visibleItems.length === 0) return null;
-              return (
-                <div key={group.label} className="space-y-1.5">
-                  {!sidebarCollapsed && (
-                    <p className="px-3 pb-1.5 text-[9px] font-bold uppercase tracking-[0.2em] text-[#8f7d8a]">
-                      {group.label}
-                    </p>
-                  )}
-                  {visibleItems.map(({ key, label, Icon }) => {
-                    const active = activeModule === key;
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        title={sidebarCollapsed ? label : undefined}
-                        onClick={() => {
-                          setAdminInitialTab(undefined);
-                          setActiveModule(key);
-                          setSelectedRecordId(null);
-                          setSidebarOpen(false);
-                        }}
-                        className={`flex w-full items-center ${
-                          sidebarCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
-                        } rounded-[15px] py-3 text-[13px] font-semibold transition-all duration-200 whitespace-nowrap cursor-pointer ${
-                          active
-                            ? 'bg-gradient-to-r from-[#6f163d]/55 via-[#40152d]/35 to-transparent text-[#f3a6c5] ring-1 ring-inset ring-[#bd4d7e]/25 shadow-[0_8px_28px_-18px_rgba(190,55,112,.8)]'
-                            : 'text-[var(--text-secondary)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        <Icon className="h-4 w-4 shrink-0" />
-                        {!sidebarCollapsed && <span className="truncate">{label}</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-              );
-            })}
-          </div>
+            <div className="hidden lg:flex pt-4 mt-4 border-t border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setSidebarCollapsed((v) => !v)}
+                title="Réduire / déplier la barre latérale (Ctrl+B)"
+                aria-label={sidebarCollapsed ? 'Déplier la barre latérale' : 'Réduire la barre latérale'}
+                className={`flex w-full items-center ${
+                  sidebarCollapsed ? 'justify-center' : 'justify-between px-3'
+                } rounded-xl py-2 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-panel-elevated)] hover:text-[var(--text-primary)] cursor-pointer transition-colors`}
+              >
+                {!sidebarCollapsed && <span>Réduire</span>}
+                {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
+              </button>
+            </div>
+          </aside>
+        )}
 
-          <div className="hidden lg:flex pt-4 mt-4 border-t border-[var(--border-subtle)]">
-            <button
-              type="button"
-              onClick={() => setSidebarCollapsed((v) => !v)}
-              title="Réduire / déplier la barre latérale (Ctrl+B)"
-              aria-label={sidebarCollapsed ? 'Déplier la barre latérale' : 'Réduire la barre latérale'}
-              className={`flex w-full items-center ${
-                sidebarCollapsed ? 'justify-center' : 'justify-between px-3'
-              } rounded-xl py-2 text-xs text-[var(--text-muted)] hover:bg-[var(--bg-panel)] hover:text-[var(--text-primary)] cursor-pointer transition-colors`}
-            >
-              {!sidebarCollapsed && <span>Réduire</span>}
-              {sidebarCollapsed ? <PanelLeftOpen className="h-4 w-4" /> : <PanelLeftClose className="h-4 w-4" />}
-            </button>
-          </div>
-        </aside>
+        {/* Mobile sidebar backdrop */}
+        {!embedAndroid && sidebarOpen && (
+          <button
+            type="button"
+            aria-label="Fermer le menu"
+            onClick={() => setSidebarOpen(false)}
+            className="fixed inset-0 top-[76px] z-30 bg-black/50 backdrop-blur-[1px] lg:hidden cursor-pointer"
+          />
+        )}
 
         {/* Primary Work Surface */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-4 sm:p-6 lg:p-9 xl:p-10">
+        <main className={`flex-1 min-w-0 overflow-y-auto ${embedAndroid ? 'p-3 sm:p-4 pb-8' : 'p-4 sm:p-6 lg:p-9 xl:p-10'}`}>
           <Suspense fallback={<LoadingRows count={5} />}>{renderModule()}</Suspense>
         </main>
 
@@ -829,8 +833,9 @@ export default function App() {
         <ContextPanel selection={contextSel} onClose={() => setContextSel(null)} />
       </div>
 
-      {/* Concise Status Footer (real connection & outbox state only) */}
-      <footer className="flex h-10 items-center justify-between gap-4 border-t border-white/[0.07] bg-[#0b090e]/90 backdrop-blur-xl px-4 lg:px-7 text-[11px] text-[var(--text-secondary)] no-print">
+      {/* Concise Status Footer (real connection & outbox state only; hidden in embedded Android mode) */}
+      {!embedAndroid && (
+      <footer className="flex h-10 items-center justify-between gap-4 border-t border-[var(--border-subtle)] dark:border-white/[0.07] bg-[var(--bg-nav)] dark:bg-[#0b090e]/90 backdrop-blur-xl px-4 lg:px-7 text-[11px] text-[var(--text-secondary)] no-print">
         <div className="flex items-center gap-4">
           <button
             type="button"
@@ -863,6 +868,7 @@ export default function App() {
           <span>{t.syncNow}</span>
         </button>
       </footer>
+      )}
 
       <Modal open={syncModalOpen} title="Opérations en attente de synchronisation" onClose={() => setSyncModalOpen(false)}>
         <div className="space-y-3">

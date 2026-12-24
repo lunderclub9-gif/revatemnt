@@ -76,6 +76,17 @@ data class NotificationItemDto(
     val createdAt: String
 )
 
+data class NoteItemDto(
+    val id: String,
+    val title: String,
+    val body: String,
+    val visibility: String,
+    val authorId: String,
+    val authorName: String,
+    val linkedLabel: String?,
+    val updatedAt: String
+)
+
 sealed interface SessionCheckResult {
     data class Valid(val fullName: String, val role: String) : SessionCheckResult
     data object Unauthorized : SessionCheckResult
@@ -368,6 +379,7 @@ class ApiClient(private val sessionStore: SessionStore) {
             val body = jsonBody.toRequestBody(jsonMedia)
             val req = when (method) {
                 "PATCH" -> builder.patch(body).build()
+                "DELETE" -> builder.delete().build()
                 else -> builder.post(body).build()
             }
             try {
@@ -607,16 +619,34 @@ class ApiClient(private val sessionStore: SessionStore) {
     suspend fun fetchTasksSummary(): List<String> =
         fetchTasks().map { "[${it.status}] ${it.title}" }
 
-    suspend fun fetchNotesSummary(): List<String> {
+    suspend fun fetchNotes(): List<NoteItemDto> {
         val raw = getJson("/api/notes")
         val arr = JSONArray(raw)
         return buildList {
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                add("${obj.optString("title")} — ${obj.optString("body")}")
+                add(
+                    NoteItemDto(
+                        id = obj.optString("id"),
+                        title = obj.optString("title"),
+                        body = obj.optString("body"),
+                        visibility = obj.optString("visibility", "SHARED"),
+                        authorId = obj.optString("authorId"),
+                        authorName = obj.optString("authorName"),
+                        linkedLabel = obj.optString("linkedLabel").ifBlank { null },
+                        updatedAt = obj.optString("updatedAt")
+                    )
+                )
             }
         }
     }
+
+    suspend fun deleteNote(noteId: String) {
+        sendJson("DELETE", "/api/notes/$noteId", "{}")
+    }
+
+    suspend fun fetchNotesSummary(): List<String> =
+        fetchNotes().map { "${it.title} — ${it.body}" }
 
     suspend fun fetchUnreadNotificationsCount(): Int =
         fetchNotifications().count { !it.isRead }
