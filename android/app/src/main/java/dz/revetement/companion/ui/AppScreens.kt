@@ -937,7 +937,15 @@ private fun MainShell(
     val bannerState = outbox.bannerState(isSyncing)
 
     Scaffold(
-        containerColor = RvtCanvas,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF261326), RvtCanvas, Color(0xFF08080C)),
+                    radius = 1050f
+                )
+            ),
+        containerColor = Color.Transparent,
         bottomBar = {
             NavigationBar(containerColor = RvtNav.copy(alpha = 0.98f), tonalElevation = 0.dp, windowInsets = NavigationBarDefaults.windowInsets) {
                 MainTab.entries.forEach { tab ->
@@ -1183,12 +1191,24 @@ private fun HomeTab(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF32182C), Color(0xFF1B1421), Color(0xFF111019))
+                        )
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = userName.ifBlank { "Collaborateur" },
                         color = RvtTextPrimary,
@@ -1207,6 +1227,14 @@ private fun HomeTab(
                     painter = painterResource(id = R.drawable.ic_brand_mark),
                     contentDescription = "REVÊTEMENT",
                     modifier = Modifier.size(34.dp)
+                )
+                }
+                Text(
+                    "VOTRE ESPACE DE TRAVAIL",
+                    color = RvtAccentText,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.7.sp
                 )
             }
         }
