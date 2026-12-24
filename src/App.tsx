@@ -751,7 +751,8 @@ export default function App() {
         >
           {!sidebarCollapsed && (
             <div className="mb-5 rounded-2xl border border-white/[0.07] bg-gradient-to-br from-[#341326]/70 via-[#1a111b]/70 to-[#100d14]/70 px-4 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,.045),0_14px_30px_-24px_rgba(148,27,75,.7)]">
-              <p className="mb-2 text-[9px] font-bold tracking-[0.22em] text-[#d98bad]">NOIR IMPÉRIAL</p>\n              <p className="text-[10px] font-medium leading-relaxed tracking-[0.13em] text-[var(--text-muted)]">
+              <p className="mb-2 text-[9px] font-bold tracking-[0.22em] text-[#d98bad]">NOIR IMPÉRIAL</p>
+              <p className="text-[10px] font-medium leading-relaxed tracking-[0.13em] text-[var(--text-muted)]">
                 PEINTURE · DÉCORATION · PROTECTION
               </p>
             </div>
