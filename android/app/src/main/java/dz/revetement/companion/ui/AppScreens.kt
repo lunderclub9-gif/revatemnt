@@ -1271,7 +1271,7 @@ private fun ModulesTab(
                             Text(subtitle, color = RvtTextSecondary, fontSize = 11.sp)
                         }
                         Text(
-                            if (destination != null) "Ouvrir" else "ERP Web",
+                            if (destination != null) "Ouvrir" else "Web uniquement",
                             color = if (destination != null) RvtAccentText else RvtTextSecondary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
