@@ -2892,8 +2892,11 @@ private fun TasksTab(
                                 }
                             }
                             HorizontalDivider(color = RvtBorder.copy(alpha = 0.65f), thickness = 1.dp)
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(allowedNextTaskStatuses(t.status)) { next ->
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                allowedNextTaskStatuses(t.status).forEach { next ->
                                     OutlinedButton(
                                         onClick = { onTransition(t.id, next) },
                                         shape = RoundedCornerShape(11.dp),
