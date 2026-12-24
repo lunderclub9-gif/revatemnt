@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -50,20 +51,22 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private val RvtCanvas = Color(0xFF0A080A)
-private val RvtNav = Color(0xFF120E12)
-private val RvtPanel = Color(0xFF191318)
-private val RvtPanelElevated = Color(0xFF221A20)
-private val RvtBorder = Color(0xFF34272D)
-private val RvtAccent = Color(0xFF8F1D35)
-private val RvtAccentSoft = Color(0x388F1D35)
-private val RvtAccentText = Color(0xFFEB96A9)
-private val RvtTextPrimary = Color(0xFFF5EFF1)
-private val RvtTextSecondary = Color(0xFFB7A6AC)
-private val RvtGold = Color(0xFFC9A97E)
-private val RvtSuccess = Color(0xFF5BB381)
-private val RvtWarning = Color(0xFFD8A45E)
-private val RvtDanger = Color(0xFFE16B7A)
+private val RvtCanvas = Color(0xFF08080C)
+private val RvtNav = Color(0xFF100D14)
+private val RvtPanel = Color(0xFF17131C)
+private val RvtPanelElevated = Color(0xFF211925)
+private val RvtBorder = Color(0xFF382635)
+private val RvtAccent = Color(0xFF941B4B)
+private val RvtAccentSoft = Color(0x36941B4B)
+private val RvtAccentText = Color(0xFFF09ABD)
+private val RvtTextPrimary = Color(0xFFF7F0F4)
+private val RvtTextSecondary = Color(0xFFB8A8B3)
+private val RvtGold = Color(0xFFD4B27D)
+private val RvtSuccess = Color(0xFF62BE91)
+private val RvtWarning = Color(0xFFE0A45F)
+private val RvtDanger = Color(0xFFE66D83)
+private val RvtGlassTop = Color(0xFF2A1B2A)
+private val RvtGlassBottom = Color(0xFF121019)
 
 private val RevetementColorScheme = darkColorScheme(
     primary = RvtAccent,
@@ -217,7 +220,26 @@ fun RevetementCompanionApp(store: SessionStore, api: ApiClient, outbox: OfflineO
         runStartupCheck()
     }
 
-    MaterialTheme(colorScheme = RevetementColorScheme) {
+    MaterialTheme(
+        colorScheme = RevetementColorScheme,
+        typography = Typography(
+            displayLarge = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.8).sp),
+            headlineLarge = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.Bold, letterSpacing = (-0.45).sp),
+            headlineMedium = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+            titleLarge = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+            titleMedium = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+            bodyLarge = MaterialTheme.typography.bodyLarge.copy(letterSpacing = 0.05.sp),
+            bodyMedium = MaterialTheme.typography.bodyMedium.copy(letterSpacing = 0.05.sp),
+            labelLarge = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+        ),
+        shapes = Shapes(
+            extraSmall = RoundedCornerShape(9.dp),
+            small = RoundedCornerShape(13.dp),
+            medium = RoundedCornerShape(23.dp),
+            large = RoundedCornerShape(24.dp),
+            extraLarge = RoundedCornerShape(30.dp)
+        )
+    ) {
         Surface(modifier = Modifier.fillMaxSize(), color = RvtCanvas) {
             when {
                 startupChecking -> StartupSplashScreen()
@@ -400,9 +422,9 @@ private fun ConnectionRetryScreen(
     ) {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(25.dp),
             colors = CardDefaults.cardColors(containerColor = RvtPanel),
-            border = BorderStroke(1.dp, RvtBorder)
+            border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
@@ -433,7 +455,7 @@ private fun ConnectionRetryScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(19.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
                 ) {
                     Text("Réessayer", fontWeight = FontWeight.SemiBold)
@@ -582,7 +604,7 @@ private fun OwnerSetupScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                border = BorderStroke(1.dp, RvtBorder)
+                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
             ) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
@@ -774,7 +796,7 @@ private fun LoginScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                border = BorderStroke(1.dp, RvtBorder)
+                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
             ) {
                 Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
@@ -916,9 +938,17 @@ private fun MainShell(
     val bannerState = outbox.bannerState(isSyncing)
 
     Scaffold(
-        containerColor = RvtCanvas,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(Color(0xFF261326), RvtCanvas, Color(0xFF08080C)),
+                    radius = 1050f
+                )
+            ),
+        containerColor = Color.Transparent,
         bottomBar = {
-            NavigationBar(containerColor = RvtNav, tonalElevation = 0.dp) {
+            NavigationBar(containerColor = RvtNav.copy(alpha = 0.98f), tonalElevation = 0.dp, windowInsets = NavigationBarDefaults.windowInsets) {
                 MainTab.entries.forEach { tab ->
                     val selected = activeTab == tab
                     NavigationBarItem(
@@ -952,7 +982,7 @@ private fun MainShell(
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = RvtAccentText,
                             selectedTextColor = RvtAccentText,
-                            indicatorColor = RvtAccentSoft,
+                            indicatorColor = RvtAccent.copy(alpha = 0.24f),
                             unselectedIconColor = RvtTextSecondary,
                             unselectedTextColor = RvtTextSecondary
                         )
@@ -1162,12 +1192,25 @@ private fun HomeTab(
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF3A1A31), Color(0xFF211522), Color(0xFF111019))
+                        )
+                    )
+                    .border(1.dp, Color(0xFFB85B83).copy(alpha = 0.30f), RoundedCornerShape(24.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = userName.ifBlank { "Collaborateur" },
                         color = RvtTextPrimary,
@@ -1186,6 +1229,14 @@ private fun HomeTab(
                     painter = painterResource(id = R.drawable.ic_brand_mark),
                     contentDescription = "REVÊTEMENT",
                     modifier = Modifier.size(34.dp)
+                )
+                }
+                Text(
+                    "VOTRE ESPACE DE TRAVAIL",
+                    color = RvtAccentText,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.7.sp
                 )
             }
         }
@@ -1245,9 +1296,9 @@ private fun HomeTab(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(21.dp),
                 colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                border = BorderStroke(1.dp, RvtBorder)
+                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
@@ -1277,7 +1328,7 @@ private fun HomeTab(
                                 }
                             },
                             enabled = noteText.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = RvtAccent, contentColor = RvtTextPrimary)
                         ) {
                             Text("Enregistrer")
@@ -1285,7 +1336,7 @@ private fun HomeTab(
                         OutlinedButton(
                             onClick = onRefresh,
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, RvtBorder)
+                            border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                         ) {
                             Text("Actualiser", color = RvtTextPrimary)
                         }
@@ -1298,12 +1349,25 @@ private fun HomeTab(
         }
 
         item {
-            Text(
-                "Tâches prioritaires",
-                color = RvtTextPrimary,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    "VOTRE ACTIVITÉ",
+                    color = RvtAccentText,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.8.sp
+                )
+                Text(
+                    "Tâches prioritaires",
+                    color = RvtTextPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Box(
+                    Modifier.width(54.dp).height(2.dp)
+                        .background(Brush.horizontalGradient(listOf(RvtAccent, RvtAccent.copy(alpha = 0.05f))), RoundedCornerShape(2.dp))
+                )
+            }
         }
 
         val topTasks = tasks.filter { it.status != "DONE" }.take(3)
@@ -1313,7 +1377,7 @@ private fun HomeTab(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                 ) {
                     Text(
                         "Aucune tâche active pour le moment.",
@@ -1331,7 +1395,7 @@ private fun HomeTab(
                         .clickable { onNavigate(MainTab.TASKS) },
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(t.title, color = RvtTextPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
@@ -1358,13 +1422,20 @@ private fun KpiCard(
 ) {
     Card(
         modifier = modifier.clickable { onClick() },
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = RvtPanel),
-        border = BorderStroke(1.dp, RvtBorder)
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+        border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.98f))
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(label, color = RvtTextSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(value, color = accent, fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+        Column(
+            modifier = Modifier.padding(horizontal = 17.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Box(
+                Modifier.width(30.dp).height(3.dp)
+                    .background(Brush.horizontalGradient(listOf(accent, accent.copy(alpha = 0.12f))), RoundedCornerShape(4.dp))
+            )
+            Text(label, color = RvtTextSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.35.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(value, color = accent, fontSize = 28.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.7).sp)
         }
     }
 }
@@ -1398,7 +1469,8 @@ private fun ProjectsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("PORTFOLIO TERRAIN", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Text("Chantiers", color = RvtTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text(
                         "${filteredProjects.size} chantier(s) affiché(s) sur ${projects.size}",
@@ -1444,9 +1516,9 @@ private fun ProjectsTab(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                 ) {
                     Column(
                         modifier = Modifier.padding(18.dp),
@@ -1471,11 +1543,11 @@ private fun ProjectsTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelectProject(p) },
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.95f))
                 ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1591,9 +1663,9 @@ private fun ProjectDetailScreen(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                border = BorderStroke(1.dp, RvtBorder)
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.96f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${detail.summary.customerName} · ${detail.summary.siteAddress}", color = RvtTextSecondary, fontSize = 12.sp)
@@ -1641,7 +1713,7 @@ private fun ProjectDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1676,9 +1748,9 @@ private fun ProjectDetailScreen(
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                border = BorderStroke(1.dp, RvtBorder)
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Ajouter une entrée au journal", color = RvtTextPrimary, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
@@ -1745,9 +1817,9 @@ private fun ProjectDetailScreen(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    shape = RoundedCornerShape(21.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.94f))
                 ) {
                     Text(
                         "Aucune entrée de journal pour ce chantier.",
@@ -1761,9 +1833,9 @@ private fun ProjectDetailScreen(
             items(detail.workLogs, key = { it.id }) { log ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                 ) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("${log.authorName} · ${log.logDate} · ${log.hoursWorked} h", color = RvtTextSecondary, fontSize = 11.sp)
@@ -1806,7 +1878,8 @@ private fun TasksTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("EXÉCUTION & SUIVI", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Text("Tâches terrain", color = RvtTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text("${filtered.size} tâche(s) affichée(s) sur ${tasks.size}", color = RvtTextSecondary, fontSize = 12.sp)
                 }
@@ -1877,9 +1950,9 @@ private fun TasksTab(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                 ) {
                     Text(
                         if (tasks.isEmpty()) "Aucune tâche disponible sur le serveur."
@@ -1900,8 +1973,8 @@ private fun TasksTab(
                 }
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
                     border = BorderStroke(1.dp, if (t.status == "BLOCKED") RvtDanger.copy(alpha = 0.55f) else RvtBorder)
                 ) {
                     Column(modifier = Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -1971,7 +2044,8 @@ private fun AlertsTab(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text("SURVEILLANCE SYSTÈME", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
                     Text("Centre des alertes", color = RvtTextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                     Text("$unreadCount notification(s) non lue(s)", color = RvtTextSecondary, fontSize = 12.sp)
                 }
@@ -2040,9 +2114,9 @@ private fun AlertsTab(
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                 ) {
                     Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                         Text(
@@ -2088,7 +2162,7 @@ private fun AlertsTab(
                             OutlinedButton(
                                 onClick = { onMarkRead(n.id) },
                                 shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, RvtBorder),
+                                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f)),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp)
                             ) {
                                 Text("Marquer comme lue", color = RvtAccentText, fontSize = 11.sp)
@@ -2261,14 +2335,17 @@ private fun ProfileTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Profil & Synchronisation", color = RvtTextPrimary, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("COMPTE & APPAREIL", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("Profil & Synchronisation", color = RvtTextPrimary, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+            }
         }
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                border = BorderStroke(1.dp, RvtBorder)
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = RvtPanelElevated),
+                border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(userName.ifBlank { "Utilisateur" }, color = RvtTextPrimary, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
@@ -2284,7 +2361,7 @@ private fun ProfileTab(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, RvtBorder)
+                        border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                     ) {
                         Text("Modifier mon mot de passe", color = RvtTextPrimary, fontSize = 13.sp)
                     }
@@ -2293,7 +2370,7 @@ private fun ProfileTab(
                             onClick = onOpenServerSettings,
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, RvtBorder)
+                            border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                         ) {
                             Icon(
                                 painter = painterResource(id = R.drawable.ic_settings),
@@ -2346,7 +2423,7 @@ private fun ProfileTab(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = RvtPanel),
-                    border = BorderStroke(1.dp, RvtBorder)
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.82f))
                 ) {
                     Text(
                         "Toutes les opérations terrain sont synchronisées.",

@@ -22,7 +22,7 @@ export function Panel({
 }) {
   return (
     <div
-      className={`surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] ${className}`}
+      className={`surface-card relative overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] before:pointer-events-none before:absolute before:inset-x-8 before:top-0 before:h-px before:bg-gradient-to-r before:from-transparent before:via-[var(--accent-hover)]/45 before:to-transparent ${className}`}
     >
       {children}
     </div>
@@ -73,9 +73,9 @@ export function SectionHeader({
     <div className="flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0 space-y-1">
         {eyebrow && (
-          <p className="text-xs font-medium text-[var(--accent-text)]">{eyebrow}</p>
+          <p className="text-[10px] font-bold tracking-[0.18em] uppercase text-[var(--accent-text)]">{eyebrow}</p>
         )}
-        <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+        <h2 className="font-display text-xl sm:text-[26px] font-bold tracking-tight text-[var(--text-primary)]">
           {title}
         </h2>
         {subtitle && <p className="text-sm text-[var(--text-secondary)]">{subtitle}</p>}
@@ -97,7 +97,7 @@ export function PageHeader({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="space-y-2 border-b border-[var(--border-subtle)] pb-5">
+    <div className="relative space-y-3 border-b border-[var(--border-subtle)] pb-6 before:absolute before:bottom-0 before:left-0 before:h-px before:w-24 before:bg-gradient-to-r before:from-[var(--accent)] before:to-transparent">
       {breadcrumbs && breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} />}
       <SectionHeader title={title} subtitle={subtitle} action={action} />
     </div>
@@ -142,19 +142,19 @@ export function MetricTile({
       : 'bg-[var(--bg-panel-elevated)] text-[var(--text-secondary)]';
 
   const content = (
-    <div className="flex h-full flex-col justify-between gap-2.5 text-left">
-      <div className="flex items-start justify-between gap-2">
-        <span className="text-xs font-medium text-[var(--text-secondary)] leading-snug">{label}</span>
+    <div className="relative z-[1] flex h-full flex-col justify-between gap-3 text-left">
+      <div className="flex items-start justify-between gap-3">
+        <span className="text-[11px] font-bold uppercase tracking-[0.11em] text-[var(--text-secondary)] leading-relaxed">{label}</span>
         {Icon && (
-          <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg ${iconBgClass}`}>
-            <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+          <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-[14px] border border-white/[0.06] shadow-[0_8px_22px_-14px_rgba(0,0,0,.8)] ${iconBgClass}`}>
+            <Icon className="h-[17px] w-[17px]" aria-hidden="true" />
           </span>
         )}
       </div>
-      <span className={`font-display text-xl xl:text-[22px] font-semibold tracking-tight tabular-nums leading-tight ${toneClass}`}>
+      <span className={`font-display text-[25px] xl:text-[28px] font-bold tracking-[-0.035em] tabular-nums leading-tight ${toneClass}`}>
         {value}
       </span>
-      {meta && <span className="text-xs text-[var(--text-muted)] leading-snug">{meta}</span>}
+      {meta && <span className="text-[11px] text-[var(--text-muted)] leading-relaxed">{meta}</span>}
     </div>
   );
 
@@ -163,14 +163,14 @@ export function MetricTile({
       <button
         type="button"
         onClick={onClick}
-        className="surface-card surface-card-interactive w-full rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 hover:border-[var(--accent-hover)]/50 hover:bg-[var(--bg-panel-elevated)] cursor-pointer"
+        className="surface-card surface-card-interactive relative w-full overflow-hidden rounded-[22px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 sm:p-5.5 hover:border-[var(--accent-hover)]/55 hover:bg-[var(--bg-panel-elevated)] cursor-pointer shadow-[inset_0_1px_0_rgba(255,255,255,.04)]"
       >
         {content}
       </button>
     );
   }
   return (
-    <div className="surface-card rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5">
+    <div className="surface-card rounded-[22px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-5 sm:p-5.5 shadow-[inset_0_1px_0_rgba(255,255,255,.04)]">
       {content}
     </div>
   );

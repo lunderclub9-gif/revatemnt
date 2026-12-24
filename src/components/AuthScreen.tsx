@@ -111,21 +111,21 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
   }
 
   return (
-    <div className="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)] grid lg:grid-cols-12 items-stretch">
+    <div className="relative min-h-screen overflow-hidden bg-[#08070b] text-[var(--text-primary)] grid lg:grid-cols-12 items-stretch before:pointer-events-none before:absolute before:-left-40 before:-top-40 before:h-[520px] before:w-[520px] before:rounded-full before:bg-[#8e174b]/15 before:blur-[120px] after:pointer-events-none after:absolute after:-bottom-48 after:right-0 after:h-[560px] after:w-[560px] after:rounded-full after:bg-fuchsia-900/10 after:blur-[130px]">
       {/* Visual brand panel — burgundy & charcoal editorial overlay */}
-      <div className="relative hidden lg:flex lg:col-span-6 overflow-hidden bg-[#120D10]">
+      <div className="relative z-10 hidden lg:flex lg:col-span-6 overflow-hidden border-r border-white/[0.08] bg-[#120D10]">
         <img
           src={authHeroImg}
           alt="Atelier industriel de revêtements, peinture et protection de surfaces"
           referrerPolicy="no-referrer"
-          className="absolute inset-0 h-full w-full object-cover opacity-55"
+          className="absolute inset-0 h-full w-full scale-[1.035] object-cover opacity-65 saturate-[.82]"
         />
-        <div className="absolute inset-0 bg-gradient-to-t from-[#0A080A] via-[#2B0C15]/60 to-[#0A080A]/80" />
-        <div className="relative z-10 flex flex-col justify-between p-12 w-full">
+        <div className="absolute inset-0 bg-[linear-gradient(115deg,rgba(8,7,11,.92),rgba(30,8,20,.48)_48%,rgba(8,7,11,.88)),linear-gradient(to_top,#08070b,transparent_68%)]" />
+        <div className="relative z-10 flex flex-col justify-between p-12 xl:p-16 w-full">
           <div className="flex items-center gap-3">
             <img src="/icon.svg" alt="" className="h-10 w-10 rounded-xl shadow-lg" />
             <div>
-              <span className="block font-display text-2xl font-bold tracking-[0.16em] text-[#F5EFF1]">
+              <span className="block font-display text-2xl font-extrabold tracking-[0.2em] text-transparent bg-clip-text bg-gradient-to-r from-white via-[#f4dce7] to-[#df8eaf]">
                 REVÊTEMENT
               </span>
               <span className="block text-[10px] font-medium tracking-[0.18em] text-[#E5A3B2]">
@@ -133,11 +133,12 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
               </span>
             </div>
           </div>
-          <div className="max-w-lg space-y-4">
-            <h1 className="font-display text-4xl font-semibold leading-tight tracking-tight text-[#F5EFF1]">
+          <div className="max-w-xl space-y-6">
+            <p className="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.28em] text-[#e69abd]">NOIR IMPÉRIAL · ESPACE DE PILOTAGE</p>
+            <h1 className="font-display text-4xl xl:text-5xl font-bold leading-[1.12] tracking-[-0.035em] text-[#F9F1F5]">
               Pilotage centralisé de vos chantiers et opérations.
             </h1>
-            <p className="text-sm leading-relaxed text-[#D8CBD0]">
+            <p className="max-w-md text-[15px] leading-7 text-[#D8CBD0]">
               Suivez vos projets, devis, factures, stocks, équipes et parc matériel depuis une interface unique, sécurisée et conçue pour un usage quotidien.
             </p>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 text-xs text-[#C7B3BA]">
@@ -152,8 +153,8 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
       </div>
 
       {/* Form panel */}
-      <div className="lg:col-span-6 flex items-center justify-center p-6 sm:p-12">
-        <div className="w-full max-w-md space-y-8">
+      <div className="relative z-10 lg:col-span-6 flex items-center justify-center p-6 sm:p-12 xl:p-16">
+        <div className="w-full max-w-md space-y-8 rounded-[32px] border border-[#d98bad]/15 bg-[linear-gradient(145deg,rgba(39,24,39,.94),rgba(18,14,22,.97)_52%,rgba(11,10,15,.98))] p-7 sm:p-10 shadow-[0_34px_110px_-48px_rgba(0,0,0,.98),0_0_70px_-38px_rgba(148,27,75,.62),inset_0_1px_0_rgba(255,255,255,.055)] backdrop-blur-2xl">
           <div className="space-y-2">
             <div className="lg:hidden mb-6 flex items-center gap-3">
               <img src="/icon.svg" alt="" className="h-9 w-9 rounded-xl" />
@@ -166,7 +167,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
                 </span>
               </div>
             </div>
-            <h2 className="font-display text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+            <h2 className="font-display text-[28px] font-bold tracking-tight text-[var(--text-primary)]">
               {mode === 'setup'
                 ? 'Initialisation de l’entreprise'
                 : mode === 'recover'
@@ -182,7 +183,7 @@ export function AuthScreen({ setupRequired, initialNotice, onAuthenticated }: Au
             </p>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} className="space-y-5">
             {mode === 'setup' && (
               <Field label="Nom complet du Propriétaire">
                 <input
