@@ -15,6 +15,26 @@ Keep the existing ERP, SQLite data, Express API, RBAC, synchronization contracts
 
 Do not introduce a custom programming language. Build reusable design tokens and component primitives in TypeScript/CSS for desktop and Kotlin Compose theme/components for Android. This avoids a costly rewrite and preserves platform-native behavior.
 
+## Current delivery status (PR #31 — not merged)
+
+Implemented in this branch:
+- Android project detail now launches the system camera with a scoped FileProvider URI and stores a full-resolution capture in app cache.
+- Camera/gallery image payloads are resized and JPEG-compressed before upload, with a client-side 7 MiB payload ceiling.
+- Existing authenticated project-document upload API is reused; temporary camera files are deleted after the upload attempt.
+- HR dashboard now includes workforce summary cards, employee search, status/department filters, and a no-results state.
+- Employee create/edit supports assigning an existing project/site through the existing API field; no schema migration is required.
+
+Not yet implemented:
+- Offline photo upload queue and multi-photo evidence timeline.
+- Server-originated FCM notifications and device-token lifecycle.
+- Attendance event capture, daily site reports, and inspection checklists.
+- Expanded employee onboarding fields and crew scheduling.
+
+Validation caveats:
+- CI must pass on the latest PR head before merge.
+- Camera capture, device-specific camera behavior, upload, and offline retry still require real-device QA.
+- This PR is not a release and does not claim the remaining workstreams are complete.
+
 ## Feature workstreams
 
 ### 1. People and workforce
