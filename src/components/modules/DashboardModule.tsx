@@ -869,9 +869,9 @@ export function DashboardModule({
     <div className="space-y-6">
       {/* Executive Welcome Header */}
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--border-subtle)] pb-5">
-        <div className="space-y-1 min-w-0">
+        <div className="relative z-10 space-y-2 min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
-            <span className="font-semibold text-[var(--accent-text)]">
+            <span className="font-bold uppercase tracking-[0.18em] text-[var(--accent-text)]">
               {data.companyName || 'REVÊTEMENT'}
             </span>
             <span aria-hidden="true">·</span>
@@ -895,10 +895,10 @@ export function DashboardModule({
               </>
             )}
           </div>
-          <h1 className="font-display text-2xl sm:text-[28px] font-semibold tracking-tight text-[var(--text-primary)]">
+          <h1 className="font-display text-3xl sm:text-[38px] font-bold tracking-[-0.035em] text-[var(--text-primary)]">
             Bonjour {userFirstName || userFullName || ''}
           </h1>
-          <p className="text-sm text-[var(--text-secondary)] capitalize">{todayFormatted}</p>
+          <p className="text-[13px] font-medium text-[#c7b4c0] capitalize">{todayFormatted}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
