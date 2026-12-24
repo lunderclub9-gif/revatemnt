@@ -866,9 +866,9 @@ export function DashboardModule({
   };
 
   return (
-    <div className="space-y-7">
+    <div className="space-y-8 pb-5">
       {/* Noir Impérial executive welcome */}
-      <div className="relative isolate overflow-hidden flex flex-wrap items-end justify-between gap-5 rounded-[28px] border border-[#d58aab]/15 bg-[linear-gradient(118deg,rgba(57,17,42,.92),rgba(25,17,29,.96)_48%,rgba(13,12,18,.98))] px-6 py-7 sm:px-8 sm:py-8 shadow-[0_24px_65px_-42px_rgba(148,27,75,.8),inset_0_1px_0_rgba(255,255,255,.07)] before:pointer-events-none before:absolute before:-right-16 before:-top-28 before:h-80 before:w-80 before:rounded-full before:border before:border-[#e6a1c1]/10 before:shadow-[0_0_0_28px_rgba(230,161,193,.025),0_0_0_58px_rgba(230,161,193,.018)] after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-1/2 after:bg-gradient-to-l after:from-[#941b4b]/10 after:to-transparent">
+      <div className="relative isolate overflow-hidden flex flex-wrap items-end justify-between gap-5 rounded-[30px] border border-[#d58aab]/20 bg-[linear-gradient(118deg,rgba(57,17,42,.92),rgba(25,17,29,.96)_48%,rgba(13,12,18,.98))] px-6 py-8 sm:px-9 sm:py-9 shadow-[0_24px_65px_-42px_rgba(148,27,75,.8),inset_0_1px_0_rgba(255,255,255,.07)] before:pointer-events-none before:absolute before:-right-16 before:-top-28 before:h-80 before:w-80 before:rounded-full before:border before:border-[#e6a1c1]/10 before:shadow-[0_0_0_28px_rgba(230,161,193,.025),0_0_0_58px_rgba(230,161,193,.018)] after:pointer-events-none after:absolute after:inset-y-0 after:right-0 after:w-1/2 after:bg-gradient-to-l after:from-[#941b4b]/10 after:to-transparent">
         <div className="relative z-10 space-y-2 min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--text-muted)]">
             <span className="font-bold uppercase tracking-[0.18em] text-[var(--accent-text)]">
@@ -928,6 +928,17 @@ export function DashboardModule({
             <SlidersHorizontal className="h-3.5 w-3.5" />
             <span>Personnaliser</span>
           </Button>
+        </div>
+
+        <div className="relative z-10 hidden min-w-[190px] items-center gap-3 rounded-[22px] border border-white/[0.09] bg-black/20 px-4 py-3.5 shadow-[inset_0_1px_0_rgba(255,255,255,.06)] xl:flex">
+          <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#d98bad]/20 bg-gradient-to-br from-[#8e1b4b]/45 to-[#321426]/60 text-[#f0a3c2] shadow-[0_8px_28px_-14px_rgba(194,55,112,.8)]">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-[9px] font-bold uppercase tracking-[0.2em] text-[#c98aa7]">Vue d’ensemble</p>
+            <p className="mt-1 font-display text-xl font-bold tracking-tight text-white">{data.kpis.activeProjects} <span className="text-xs font-medium text-[#bcaab5]">chantiers actifs</span></p>
+            <p className="mt-0.5 text-[10px] text-[#a996a2]">{data.kpis.lowStockCount} alerte(s) de stock</p>
+          </div>
         </div>
       </div>
 
