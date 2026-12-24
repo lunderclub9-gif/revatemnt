@@ -96,6 +96,7 @@ private enum class MainTab(val label: String, val iconRes: Int) {
     PROJECTS("Projets", R.drawable.ic_nav_projects),
     TASKS("Tâches", R.drawable.ic_nav_tasks),
     ALERTS("Alertes", R.drawable.ic_nav_alerts),
+    MODULES("Modules", R.drawable.ic_nav_profile),
     PROFILE("Profil", R.drawable.ic_nav_profile)
 }
 
@@ -1025,7 +1026,7 @@ private fun MainShell(
         containerColor = Color.Transparent,
         bottomBar = {
             NavigationBar(containerColor = RvtNav.copy(alpha = 0.98f), tonalElevation = 0.dp, windowInsets = NavigationBarDefaults.windowInsets) {
-                MainTab.entries.forEach { tab ->
+                listOf(MainTab.HOME, MainTab.PROJECTS, MainTab.TASKS, MainTab.ALERTS, MainTab.MODULES).forEach { tab ->
                     val selected = activeTab == tab
                     NavigationBarItem(
                         selected = selected,
@@ -1039,10 +1040,6 @@ private fun MainShell(
                                     if (tab == MainTab.ALERTS && unreadCount > 0) {
                                         Badge(containerColor = RvtAccent, contentColor = RvtTextPrimary) {
                                             Text(if (unreadCount > 9) "9+" else "$unreadCount")
-                                        }
-                                    } else if (tab == MainTab.PROFILE && outboxSnapshot.isNotEmpty()) {
-                                        Badge(containerColor = RvtWarning, contentColor = RvtCanvas) {
-                                            Text("${outboxSnapshot.size}")
                                         }
                                     }
                                 }
@@ -1160,6 +1157,10 @@ private fun MainShell(
                         }
                     }
                 )
+                activeTab == MainTab.MODULES -> ModulesTab(
+                    onNavigate = { destination -> activeTab = destination },
+                    onOpenProfile = { activeTab = MainTab.PROFILE }
+                )
                 activeTab == MainTab.PROFILE -> ProfileTab(
                     userName = userName,
                     userRole = userRole,
@@ -1190,6 +1191,104 @@ private fun MainShell(
                     onOpenServerSettings = onOpenServerSettings,
                     onLogout = onLogout
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModulesTab(
+    onNavigate: (MainTab) -> Unit,
+    onOpenProfile: () -> Unit
+) {
+    val groups = listOf(
+        "OPÉRATIONS & TERRAIN" to listOf(
+            Triple("Projets & Chantiers", "Projets, phases et suivi terrain", MainTab.PROJECTS),
+            Triple("Contrats & Accords", "Contrats, échéances et renouvellements", null),
+            Triple("Clients & Fournisseurs", "Répertoire et suivi CRM", null),
+            Triple("Approbations", "Demandes et validations", null),
+            Triple("Notes terrain", "Observations et comptes rendus", null)
+        ),
+        "GESTION & RESSOURCES" to listOf(
+            Triple("Finance & Facturation", "Devis, factures et paiements", null),
+            Triple("Stock & Achats", "Produits, seuils et commandes", null),
+            Triple("Ressources humaines", "Employés, contrats et congés", null),
+            Triple("Parc & Matériel", "Véhicules, équipements et maintenance", null),
+            Triple("Documents & Archive", "Fichiers, versions et échéances", null)
+        ),
+        "PILOTAGE & SYSTÈME" to listOf(
+            Triple("Rapports & Exports", "Indicateurs et exports", null),
+            Triple("Administration", "Entreprise, utilisateurs et paramètres", null)
+        )
+    )
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("ESPACE DE GESTION", color = RvtAccentText, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp)
+                Text("Tous les modules", color = RvtTextPrimary, fontSize = 23.sp, fontWeight = FontWeight.Bold)
+                Text("12 modules organisés comme dans l’ERP Web.", color = RvtTextSecondary, fontSize = 12.sp)
+            }
+        }
+        groups.forEach { (groupTitle, modules) ->
+            item(key = groupTitle) {
+                Text(
+                    groupTitle,
+                    modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                    color = RvtAccentText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp
+                )
+            }
+            items(modules.size) { index ->
+                val (title, subtitle, destination) = modules[index]
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = RvtPanel),
+                    border = BorderStroke(1.dp, RvtBorder.copy(alpha = 0.85f)),
+                    onClick = { destination?.let(onNavigate) }
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(RvtAccentSoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(title.take(1), color = RvtAccentText, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(title, color = RvtTextPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(subtitle, color = RvtTextSecondary, fontSize = 11.sp)
+                        }
+                        Text(
+                            if (destination != null) "Ouvrir" else "ERP Web",
+                            color = if (destination != null) RvtAccentText else RvtTextSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+        item {
+            OutlinedButton(
+                onClick = onOpenProfile,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(13.dp),
+                border = BorderStroke(1.dp, RvtBorder)
+            ) {
+                Icon(painter = painterResource(id = R.drawable.ic_nav_profile), contentDescription = null, tint = RvtAccentText)
+                Spacer(Modifier.width(8.dp))
+                Text("Profil, synchronisation & paramètres", color = RvtTextPrimary)
             }
         }
     }
