@@ -359,7 +359,20 @@ suspend fun ApiClient.fetchStockSummary(): StockSummaryDto {
                         reservedQty = o.optDouble("reservedQty", 0.0),
                         minQty = o.optDouble("minQty", 0.0),
                         unitCostMinor = o.optLong("unitCostMinor", 0L),
-                        supplierName = o.optString("supplierName").ifBlank { null }
+                        supplierName = o.optString("supplierName").ifBlank { null },
+                        warehouseBalances = buildList {
+                            val balances = o.optJSONArray("warehouseBalances") ?: JSONArray()
+                            for (j in 0 until balances.length()) {
+                                val balance = balances.getJSONObject(j)
+                                add(
+                                    StockWarehouseBalanceDto(
+                                        warehouse = balance.optString("warehouse"),
+                                        availableQty = balance.optDouble("availableQty", 0.0),
+                                        reservedQty = balance.optDouble("reservedQty", 0.0)
+                                    )
+                                )
+                            }
+                        }
                     )
                 )
             }
@@ -1122,12 +1135,14 @@ suspend fun ApiClient.createPurchaseOrder(
 
 suspend fun ApiClient.createStockTransfer(
     productId: String,
+    fromWarehouse: String,
     toWarehouse: String,
     quantity: Double,
     reason: String
 ) {
     val payload = JSONObject()
         .put("productId", productId)
+        .put("fromWarehouse", fromWarehouse.trim())
         .put("toWarehouse", toWarehouse.trim())
         .put("quantity", quantity)
         .put("reason", reason.trim())
