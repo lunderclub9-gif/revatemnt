@@ -122,6 +122,12 @@ data class FinanceSummaryDto(
     val accounts: List<BankAccountDto>
 )
 
+data class StockWarehouseBalanceDto(
+    val warehouse: String,
+    val availableQty: Double,
+    val reservedQty: Double
+)
+
 data class StockProductDto(
     val id: String,
     val sku: String,
@@ -133,7 +139,8 @@ data class StockProductDto(
     val reservedQty: Double,
     val minQty: Double,
     val unitCostMinor: Long,
-    val supplierName: String?
+    val supplierName: String?,
+    val warehouseBalances: List<StockWarehouseBalanceDto> = emptyList()
 )
 
 data class StockMovementDto(
