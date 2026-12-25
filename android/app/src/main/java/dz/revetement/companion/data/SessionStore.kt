@@ -10,8 +10,8 @@ import androidx.security.crypto.MasterKey
  */
 class SessionStore(context: Context) {
     companion object {
-        // Keep new Android installs connected to the existing production server.
-        const val DEFAULT_SERVER_URL = "https://revetement-dz.shares.zrok.io"
+        // Commercial builds must not hardcode a developer tunnel URL; prompt for company server on first launch.
+        const val DEFAULT_SERVER_URL = ""
     }
     private val masterKey = MasterKey.Builder(context)
         .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)

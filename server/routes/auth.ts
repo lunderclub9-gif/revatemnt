@@ -6,6 +6,7 @@ import {
   clearSessionCookie,
   createSession,
   deriveCsrfToken,
+  getActiveCompanyId,
   hashPassword,
   isSetupCompleted,
   mapUserRow,
@@ -56,6 +57,7 @@ authRouter.post('/setup', authStrictLimiter, (req, res) => {
     password: z.string().min(8, 'Le mot de passe doit contenir au moins 8 caractères.').max(128),
     deviceName: z.string().max(80).optional(),
     platform: z.enum(['WINDOWS_ERP', 'ANDROID_COMPANION', 'WEB']).optional(),
+    companyName: z.string().trim().min(2).max(140).optional(),
   });
   const parsed = schema.safeParse(req.body);
   if (!parsed.success) {
@@ -86,10 +88,25 @@ authRouter.post('/setup', authStrictLimiter, (req, res) => {
       res.status(409).json({ error: 'Le compte Propriétaire est déjà configuré.' });
       return;
     }
+    const nowIso = new Date().toISOString();
     db.prepare(
       `INSERT INTO users (id, email, full_name, role, title, phone, avatar_initials, password_salt, password_hash, is_active, created_at)
        VALUES (?, ?, ?, 'OWNER', 'Propriétaire', '', ?, ?, ?, 1, ?)`
-    ).run(ownerId, email, fullName, initials, salt, hash, new Date().toISOString());
+    ).run(ownerId, email, fullName, initials, salt, hash, nowIso);
+    db.prepare(
+      `INSERT OR IGNORE INTO company_memberships (user_id, company_id, role, created_at)
+       VALUES (?, 'default', 'OWNER', ?)`
+    ).run(ownerId, nowIso);
+    if (parsed.data.companyName) {
+      db.prepare("UPDATE companies SET name = ?, updated_at = ? WHERE id = 'default'").run(
+        parsed.data.companyName,
+        nowIso
+      );
+      db.prepare("UPDATE company_settings SET company_name = ?, updated_at = ? WHERE id = 'default'").run(
+        parsed.data.companyName,
+        nowIso
+      );
+    }
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
@@ -156,18 +173,42 @@ authRouter.post('/login', authStrictLimiter, (req, res) => {
     return;
   }
 
+  const membershipRow = db
+    .prepare(
+      `SELECT m.company_id
+       FROM company_memberships m
+       JOIN companies c ON c.id = m.company_id
+       WHERE m.user_id = ? AND c.is_active = 1
+       ORDER BY CASE WHEN m.company_id = 'default' THEN 0 ELSE 1 END, m.created_at ASC
+       LIMIT 1`
+    )
+    .get(String(row.id)) as { company_id: string } | undefined;
+
+  let initialCompanyId = membershipRow?.company_id || '';
+  if (!initialCompanyId) {
+    if (String(row.role) === 'OWNER') {
+      initialCompanyId = 'default';
+    } else {
+      logAudit('Anonyme', 'PUBLIC', 'LOGIN_FAILED', 'auth', email, `Échec de connexion pour ${email} : aucune société active.`);
+      res.status(403).json({ error: 'Aucune société active n’est associée à ce compte.' });
+      return;
+    }
+  }
+
   const { rawToken, sessionId, expiresAt } = createSession(
     String(row.id),
     parsed.data.deviceName || (parsed.data.platform === 'ANDROID_COMPANION' ? 'Compagnon Android' : 'Poste Windows ERP'),
     parsed.data.platform || 'WINDOWS_ERP',
-    getTrustedClientIp(req)
+    getTrustedClientIp(req),
+    initialCompanyId
   );
   setSessionCookie(req, res, rawToken);
   const user = mapUserRow(row);
-  logAudit(user.fullName, user.role, 'LOGIN', 'session', sessionId, `Connexion réussie depuis ${parsed.data.platform || 'WINDOWS_ERP'}.`);
+  logAudit(user.fullName, user.role, 'LOGIN', 'session', sessionId, `Connexion réussie depuis ${parsed.data.platform || 'WINDOWS_ERP'}.`, { companyId: initialCompanyId, sessionId });
   res.json({
     token: rawToken,
     sessionId,
+    companyId: initialCompanyId,
     expiresAt,
     csrfToken: deriveCsrfToken(sessionId),
     user,
@@ -273,18 +314,30 @@ authRouter.get('/permissions', requireAuth, async (req, res) => {
 
 authRouter.get('/sessions', requireAuth, (req, res) => {
   const db = getDb();
-  const isPrivileged = req.auth!.user.role === 'OWNER' || req.auth!.user.role === 'ADMIN';
-  const rows = isPrivileged
-    ? db
-        .prepare(
-          `SELECT s.*, u.full_name AS user_name FROM sessions s JOIN users u ON u.id = s.user_id ORDER BY s.last_active_at DESC LIMIT 50`
-        )
-        .all()
-    : db
-        .prepare(
-          `SELECT s.*, u.full_name AS user_name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.user_id = ? ORDER BY s.last_active_at DESC LIMIT 20`
-        )
-        .all(req.auth!.user.id);
+  const role = req.auth!.user.role;
+  const activeCompanyId = getActiveCompanyId(req);
+  const rows =
+    role === 'OWNER'
+      ? db
+          .prepare(
+            `SELECT s.*, u.full_name AS user_name FROM sessions s JOIN users u ON u.id = s.user_id ORDER BY s.last_active_at DESC LIMIT 50`
+          )
+          .all()
+      : role === 'ADMIN'
+      ? db
+          .prepare(
+            `SELECT s.*, u.full_name AS user_name
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.company_id = ? AND u.role != 'OWNER'
+             ORDER BY s.last_active_at DESC LIMIT 50`
+          )
+          .all(activeCompanyId)
+      : db
+          .prepare(
+            `SELECT s.*, u.full_name AS user_name FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.user_id = ? ORDER BY s.last_active_at DESC LIMIT 20`
+          )
+          .all(req.auth!.user.id);
 
   res.json(
     rows.map((r) => ({
@@ -305,14 +358,22 @@ authRouter.get('/sessions', requireAuth, (req, res) => {
 authRouter.post('/sessions/:id/revoke', requireAuth, (req, res) => {
   const targetId = String(req.params.id);
   const db = getDb();
-  const row = db.prepare('SELECT * FROM sessions WHERE id = ?').get(targetId) as Record<string, unknown> | undefined;
+  const row = db
+    .prepare('SELECT s.*, u.role AS target_role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = ?')
+    .get(targetId) as Record<string, unknown> | undefined;
   if (!row) {
     res.status(404).json({ error: 'Session introuvable.' });
     return;
   }
-  const isPrivileged = req.auth!.user.role === 'OWNER' || req.auth!.user.role === 'ADMIN';
-  if (!isPrivileged && String(row.user_id) !== req.auth!.user.id) {
-    res.status(403).json({ error: 'Vous ne pouvez révoquer que vos propres appareils.' });
+  const actorRole = req.auth!.user.role;
+  const activeCompanyId = getActiveCompanyId(req);
+  const sameUser = String(row.user_id) === req.auth!.user.id;
+  const sameCompany = String(row.company_id || 'default') === activeCompanyId;
+  const isOwner = actorRole === 'OWNER';
+  const isCompanyAdminAllowed = actorRole === 'ADMIN' && sameCompany && String(row.target_role) !== 'OWNER';
+
+  if (!isOwner && !isCompanyAdminAllowed && !sameUser) {
+    res.status(403).json({ error: 'Vous ne pouvez révoquer que vos propres appareils ou ceux de votre société.' });
     return;
   }
   const now = new Date().toISOString();
@@ -323,7 +384,8 @@ authRouter.post('/sessions/:id/revoke', requireAuth, (req, res) => {
     'DEVICE_REVOKED',
     'session',
     targetId,
-    `Révocation immédiate de l’appareil ${String(row.device_name)}.`
+    `Révocation immédiate de l’appareil ${String(row.device_name)}.`,
+    { companyId: activeCompanyId, sessionId: req.auth?.sessionId }
   );
   res.json({ ok: true, revokedAt: now });
 });

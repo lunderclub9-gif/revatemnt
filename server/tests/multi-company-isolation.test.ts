@@ -22,6 +22,8 @@ const { adminRouter } = await import('../routes/admin');
 const { accountingRouter } = await import('../routes/accounting');
 const { taxRouter } = await import('../routes/tax');
 const { syncRouter } = await import('../routes/sync');
+const { contractsRouter } = await import('../routes/contracts');
+const { documentsRouter } = await import('../routes/documents');
 
 let server: http.Server;
 let baseUrl = '';
@@ -61,6 +63,8 @@ before(async () => {
   app.use('/api', accountingRouter);
   app.use('/api', taxRouter);
   app.use('/api', syncRouter);
+  app.use('/api', contractsRouter);
+  app.use('/api', documentsRouter);
 
   server = await new Promise<http.Server>((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
@@ -383,5 +387,154 @@ describe('Server-side multi-company isolation', () => {
       .prepare("SELECT company_id FROM audit_events WHERE action = 'COMPANY_SWITCHED' AND company_id = ?")
       .get(companyBId) as { company_id: string } | undefined;
     assert.equal(auditSwitchB?.company_id, companyBId);
+  });
+
+  it('isolates contracts, documents, projects, HR, assets, approvals, analytics, and validates company customization', async () => {
+    // 1. Validate GET/PATCH /api/companies/current security checks
+    const currentA = await apiJson('GET', '/api/companies/current', undefined, ownerToken);
+    assert.equal(currentA.status, 200);
+    assert.equal(currentA.data.id, 'default');
+
+    // Reject unsafe SVG logo data URL and javascript: website URL
+    const badLogo = await apiJson('PATCH', '/api/companies/current', {
+      name: 'Société Alpha DZ',
+      logoDataUrl: 'data:image/svg+xml;base64,PHN2Zz48c2NyaXB0PmFsZXJ0KDEpPC9zY3JpcHQ+PC9zdmc+',
+    }, ownerToken);
+    assert.equal(badLogo.status, 400);
+
+    const badWeb = await apiJson('PATCH', '/api/companies/current', {
+      name: 'Société Alpha DZ',
+      website: 'javascript:alert(1)',
+    }, ownerToken);
+    assert.equal(badWeb.status, 400);
+
+    const validUpdate = await apiJson('PATCH', '/api/companies/current', {
+      name: 'Société Alpha DZ',
+      legalForm: 'SARL',
+      invoicePrefix: 'ALF',
+      quotePrefix: 'DVA',
+      website: 'https://alpha-coatings.dz',
+      enabledModules: ['dashboard', 'projects', 'finance', 'admin'],
+    }, ownerToken);
+    assert.equal(validUpdate.status, 200);
+    assert.equal(validUpdate.data.invoicePrefix, 'ALF');
+
+    // 2. Create Company A activity, project, contract, employee, asset, document
+    const db = dbMod.getDb();
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT OR IGNORE INTO activities (id, activity_key, display_name, description, color_hex, icon_tag, is_active, is_archived, sort_order, company_id, created_at, updated_at)
+       VALUES ('act-mc-alpha', 'PEINTURE_ALPHA', 'Peinture Alpha', 'Activité test', '#941B4B', 'Layers', 1, 0, 1, 'default', ?, ?)`
+    ).run(now, now);
+
+    const projA = await apiJson('POST', '/api/projects', {
+      name: 'Chantier Confidentiel Alpha',
+      customerId,
+      siteAddress: 'Zone Industrielle Alger',
+      substrate: 'Béton industriel',
+      surfaceM2: 500,
+      budgetMinor: 10000000,
+      revenueMinor: 15000000,
+      startDate: '2026-06-01',
+      dueDate: '2026-08-01',
+      activityIds: ['act-mc-alpha'],
+    }, ownerToken);
+    assert.equal(projA.status, 201);
+
+    const contractA = await apiJson('POST', '/api/contracts', {
+      title: 'Contrat cadre Alpha',
+      kind: 'CLIENT_CONTRACT',
+      partnerId: customerId,
+      projectId: projA.data.id,
+      valueMinor: 5000000,
+      startDate: '2026-06-01',
+      endDate: '2027-06-01',
+      renewalNoticeDays: 30,
+    }, ownerToken);
+    assert.equal(contractA.status, 201);
+
+    const empA = await apiJson('POST', '/api/hr/employees', {
+      fullName: 'Karim Alpha',
+      roleTitle: 'Peintre industriel',
+      department: 'Terrain',
+      contractType: 'CDI',
+      hireDate: '2025-01-10',
+      baseSalaryMinor: 6000000,
+    }, ownerToken);
+    assert.equal(empA.status, 201);
+
+    const assetA = await apiJson('POST', '/api/assets', {
+      name: 'Compresseur Alpha',
+      kind: 'EQUIPMENT',
+      category: 'Sablage',
+      nextMaintenanceDate: '2026-12-01',
+    }, ownerToken);
+    assert.equal(assetA.status, 201);
+
+    const docA = await apiJson('POST', '/api/documents', {
+      title: 'Attestation Alpha',
+      category: 'CONTRACT',
+      fileName: 'attestation.txt',
+      mimeType: 'text/plain',
+      contentBase64: Buffer.from('Confidentiel Alpha').toString('base64'),
+      linkedType: 'PROJECT',
+      linkedId: projA.data.id,
+    }, ownerToken);
+    assert.equal(docA.status, 201);
+
+    // 3. Switch OWNER to Company B and verify ZERO leakage & 404 on direct IDs
+    assert.equal((await apiJson('POST', '/api/companies/switch', { companyId: companyBId }, ownerToken)).status, 200);
+
+    const currentB = await apiJson('GET', '/api/companies/current', undefined, ownerToken);
+    assert.equal(currentB.status, 200);
+    assert.equal(currentB.data.id, companyBId);
+    assert.notEqual(currentB.data.invoicePrefix, 'ALF');
+
+    const projectsB = await apiJson('GET', '/api/projects', undefined, ownerToken);
+    assert.equal(projectsB.status, 200);
+    assert.equal(projectsB.data.length, 0);
+
+    const contractsB = await apiJson('GET', '/api/contracts', undefined, ownerToken);
+    assert.equal(contractsB.status, 200);
+    assert.equal(contractsB.data.length, 0);
+
+    const docsB = await apiJson('GET', '/api/documents', undefined, ownerToken);
+    assert.equal(docsB.status, 200);
+    assert.equal(docsB.data.length, 0);
+
+    const hrB = await apiJson('GET', '/api/hr', undefined, ownerToken);
+    assert.equal(hrB.status, 200);
+    assert.equal(hrB.data.employees.length, 0);
+
+    const assetsB = await apiJson('GET', '/api/assets', undefined, ownerToken);
+    assert.equal(assetsB.status, 200);
+    assert.equal(assetsB.data.assets.length, 0);
+
+    const analyticsB = await apiJson('GET', '/api/reports/analytics', undefined, ownerToken);
+    assert.equal(analyticsB.status, 200);
+    assert.equal(analyticsB.data.totals.totalProjects, 0);
+    assert.equal(analyticsB.data.contractsSummary.totalCount, 0);
+    assert.equal(analyticsB.data.employeesSummary.length, 0);
+
+    // Direct ID tampering MUST return 404
+    assert.equal((await apiJson('DELETE', `/api/contracts/${contractA.data.id}`, undefined, ownerToken)).status, 404);
+    assert.equal((await apiJson('DELETE', `/api/documents/${docA.data.id}`, undefined, ownerToken)).status, 404);
+    assert.equal((await apiJson('DELETE', `/api/hr/employees/${empA.data.id}`, undefined, ownerToken)).status, 404);
+    assert.equal((await apiJson('DELETE', `/api/assets/${assetA.data.id}`, undefined, ownerToken)).status, 404);
+    assert.equal((await apiJson('GET', `/api/projects/${projA.data.id}`, undefined, ownerToken)).status, 404);
+
+    // Foreign partnerId in Company B contract creation MUST fail (404)
+    const crossContract = await apiJson('POST', '/api/contracts', {
+      title: 'Contrat cross-tenant',
+      kind: 'CLIENT_CONTRACT',
+      partnerId: customerId,
+      valueMinor: 1000,
+      startDate: '2026-06-01',
+      endDate: '2027-06-01',
+    }, ownerToken);
+    assert.equal(crossContract.status, 404);
+
+    // Restore OWNER back to default company
+    assert.equal((await apiJson('POST', '/api/companies/switch', { companyId: 'default' }, ownerToken)).status, 200);
   });
 });

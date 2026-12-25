@@ -16,6 +16,7 @@ import { accountingRouter } from './server/routes/accounting';
 import { taxRouter } from './server/routes/tax';
 import { companiesRouter } from './server/routes/companies';
 import { payrollRouter } from './server/routes/payroll';
+import { licenseRouter } from './server/routes/license';
 import { startMonitoringScheduler } from './server/monitor';
 import {
   createCorsMiddleware,
@@ -27,6 +28,26 @@ import {
 const PORT = Number(process.env.REVETEMENT_PORT || process.env.PORT || 3000);
 const HOST = (process.env.REVETEMENT_HOST || '0.0.0.0').trim() || '0.0.0.0';
 const isProduction = process.env.NODE_ENV === 'production';
+
+function readAppVersion(): string {
+  const candidates = [
+    path.resolve(process.cwd(), 'package.json'),
+    path.resolve(path.dirname(new URL(import.meta.url).pathname), '../package.json'),
+  ];
+  for (const pkgPath of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+      if (typeof parsed.version === 'string' && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return 'unknown';
+}
+
+const APP_VERSION = readAppVersion();
 
 // Initialize database and deterministic reminder scheduler eagerly on boot
 getDb();
@@ -72,6 +93,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     status: 'ok',
     service: 'revetement-erp',
+    version: APP_VERSION,
     mode: isProduction ? 'production' : 'development',
     databaseMode: 'sqlite-local',
     supabaseEnvConfigured,
@@ -91,6 +113,7 @@ app.use('/api', accountingRouter);
 app.use('/api', taxRouter);
 app.use('/api', companiesRouter);
 app.use('/api', payrollRouter);
+app.use('/api', licenseRouter);
 
 async function start(): Promise<void> {
   if (!isProduction) {

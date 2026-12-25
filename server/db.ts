@@ -1253,6 +1253,77 @@ function runMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'stock_movements', 'purchase_order_id', 'TEXT');
   ensureColumn(db, 'employees', 'base_salary_minor', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'employees', 'hourly_rate_minor', 'INTEGER NOT NULL DEFAULT 0');
+
+  // Prompt 4: Commercial Multi-Company Edition (strictly additive — zero destructive restructuring)
+  const extraCompanyScopeTables = ['activities', 'approvals', 'assets', 'maintenance_records', 'leave_requests'];
+  for (const tbl of extraCompanyScopeTables) {
+    ensureColumn(db, tbl, 'company_id', "TEXT NOT NULL DEFAULT 'default'");
+  }
+
+  ensureColumn(db, 'companies', 'legal_form', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'companies', 'address', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'companies', 'phone', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'companies', 'email', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'companies', 'website', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'companies', 'logo_data_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'companies', 'invoice_prefix', "TEXT NOT NULL DEFAULT 'FAC'");
+  ensureColumn(db, 'companies', 'quote_prefix', "TEXT NOT NULL DEFAULT 'DEV'");
+  ensureColumn(db, 'companies', 'invoice_footer', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'companies', 'enabled_modules_json', "TEXT NOT NULL DEFAULT '[\"dashboard\",\"projects\",\"crm\",\"finance\",\"stock\",\"planning\",\"hr\",\"assets\",\"documents\",\"contracts\",\"reports\",\"admin\"]'");
+  ensureColumn(db, 'companies', 'default_language', "TEXT NOT NULL DEFAULT 'fr'");
+  ensureColumn(db, 'companies', 'auto_backup_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'companies', 'auto_backup_interval_hours', 'INTEGER NOT NULL DEFAULT 24');
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_contracts_company ON contracts(company_id, end_date ASC);
+    CREATE INDEX IF NOT EXISTS idx_documents_company ON documents(company_id, is_trashed);
+    CREATE INDEX IF NOT EXISTS idx_assets_company ON assets(company_id);
+    CREATE INDEX IF NOT EXISTS idx_approvals_company ON approvals(company_id, status);
+    CREATE INDEX IF NOT EXISTS idx_tasks_company ON tasks(company_id, due_date ASC);
+    CREATE INDEX IF NOT EXISTS idx_partners_company ON partners(company_id, kind);
+    CREATE INDEX IF NOT EXISTS idx_stock_products_company ON stock_products(company_id);
+
+    -- Commercial licensing (asymmetric Ed25519 signature verified server-side only; zero private keys stored)
+    CREATE TABLE IF NOT EXISTS company_licenses (
+      id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL,
+      license_key_id TEXT NOT NULL,
+      plan_code TEXT NOT NULL DEFAULT 'STANDARD',
+      payload_json TEXT NOT NULL,
+      signature_b64 TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'ACTIVE',
+      max_devices INTEGER NOT NULL DEFAULT 5 CHECK (max_devices >= 1),
+      grace_days INTEGER NOT NULL DEFAULT 14 CHECK (grace_days >= 0),
+      issued_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      last_verified_at TEXT NOT NULL,
+      activated_by TEXT NOT NULL,
+      activated_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_company_licenses_company ON company_licenses(company_id, activated_at DESC);
+
+    CREATE TABLE IF NOT EXISTS license_devices (
+      id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL,
+      license_id TEXT NOT NULL,
+      device_fingerprint TEXT NOT NULL,
+      device_name TEXT NOT NULL,
+      platform TEXT NOT NULL DEFAULT 'WEB',
+      status TEXT NOT NULL CHECK (status IN ('ACTIVE','REPLACED','REVOKED')) DEFAULT 'ACTIVE',
+      activated_at TEXT NOT NULL,
+      last_seen_at TEXT NOT NULL,
+      replaced_by_device_id TEXT,
+      replaced_at TEXT,
+      replaced_reason TEXT,
+      FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE,
+      FOREIGN KEY (license_id) REFERENCES company_licenses(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_license_devices_lookup ON license_devices(company_id, license_id, status);
+  `);
 }
 
 function seedUpgradeDefaults(db: DatabaseSync): void {

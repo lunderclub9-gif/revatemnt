@@ -1,6 +1,5 @@
 (function () {
   const KEY_URL = 'revetement_server_url';
-  const DEFAULT_SERVER_URL = 'https://revetement-dz.shares.zrok.io';
 
   const loadingSection = document.getElementById('loadingSection');
   const loadingMsg = document.getElementById('loadingMsg');
@@ -48,13 +47,24 @@
     loadingMsg.textContent = text || 'Ouverture sécurisée de votre espace entreprise…';
     loadingSection.classList.remove('hidden');
     errorSection.classList.add('hidden');
+    adminPanel.classList.remove('visible');
   }
 
   function showError(text) {
-    errorMsg.textContent = text || 'Connexion au service indisponible. Vérifiez votre connexion Internet et réessayez.';
+    errorMsg.textContent = text || 'Connexion au service indisponible. Vérifiez l’adresse du serveur et votre réseau.';
     loadingSection.classList.add('hidden');
     errorSection.classList.remove('hidden');
     retryBtn.disabled = false;
+  }
+
+  function showSetupForm(initialMessage) {
+    loadingSection.classList.add('hidden');
+    errorSection.classList.add('hidden');
+    adminPanel.classList.add('visible');
+    urlInput.value = getSavedTargetUrl() || '';
+    if (initialMessage) {
+      setAdminStatus(initialMessage, '');
+    }
   }
 
   function setAdminStatus(text, kind) {
@@ -70,12 +80,11 @@
         signal: controller.signal,
         cache: 'no-store',
         credentials: 'omit',
-        headers: { skip_zrok_interstitial: '1' },
       });
       if (!res.ok) {
         return {
           ok: false,
-          error: 'Impossible de contacter le service pour le moment. Veuillez réessayer dans quelques instants.',
+          error: 'Impossible de contacter le serveur pour le moment. Vérifiez l’adresse et réessayez.',
         };
       }
       const data = await res.json();
@@ -84,18 +93,18 @@
       }
       return {
         ok: false,
-        error: 'Le service joint ne correspond pas à votre espace REVÊTEMENT.',
+        error: 'Le service joint ne correspond pas à un serveur REVÊTEMENT ERP valide.',
       };
     } catch (err) {
       if (err && err.name === 'AbortError') {
         return {
           ok: false,
-          error: 'Le service met trop de temps à répondre. Vérifiez votre connexion Internet et réessayez.',
+          error: 'Le serveur met trop de temps à répondre. Vérifiez votre réseau et réessayez.',
         };
       }
       return {
         ok: false,
-        error: 'Connexion au service indisponible. Vérifiez votre connexion Internet et réessayez.',
+        error: 'Connexion impossible. Vérifiez l’adresse du serveur entreprise et le certificat HTTPS.',
       };
     } finally {
       clearTimeout(timer);
@@ -105,7 +114,7 @@
   async function connectToTarget(rawUrl) {
     const parsed = normalizeUrl(rawUrl);
     if (!parsed || (parsed.protocol === 'http:' && !isLocalHost(parsed.hostname))) {
-      showError('Configuration de connexion invalide. Contactez l’administrateur de votre entreprise.');
+      showSetupForm('Configurez l’adresse de votre serveur REVÊTEMENT ERP (HTTPS distant ou réseau local).');
       return;
     }
 
@@ -115,12 +124,14 @@
     const check = await probeServer(parsed);
     if (!check.ok) {
       showError(check.error);
+      adminPanel.classList.add('visible');
+      urlInput.value = parsed.url;
       return;
     }
     window.location.href = parsed.url;
   }
 
-  function getActiveTargetUrl() {
+  function getSavedTargetUrl() {
     try {
       const saved = localStorage.getItem(KEY_URL);
       const parsed = normalizeUrl(saved);
@@ -128,54 +139,65 @@
         return parsed.url;
       }
     } catch {
-      // Ignore storage access errors and use default production endpoint
+      // Ignore storage access errors
     }
-    return DEFAULT_SERVER_URL;
+    return '';
   }
 
   retryBtn.addEventListener('click', () => {
-    void connectToTarget(getActiveTargetUrl());
+    const target = getSavedTargetUrl();
+    if (target) {
+      void connectToTarget(target);
+    } else {
+      showSetupForm('Saisissez l’adresse de votre serveur entreprise pour démarrer.');
+    }
   });
 
-  if (isAdminConfigMode) {
-    loadingSection.classList.add('hidden');
-    errorSection.classList.add('hidden');
-    adminPanel.classList.add('visible');
-    urlInput.value = getActiveTargetUrl();
+  resetDefaultBtn.addEventListener('click', () => {
+    try {
+      localStorage.removeItem(KEY_URL);
+    } catch {
+      // Ignore storage errors
+    }
+    urlInput.value = 'http://localhost:3000';
+    setAdminStatus('Adresse locale proposée (http://localhost:3000). Adaptez-la à votre serveur puis enregistrez.', '');
+  });
 
-    resetDefaultBtn.addEventListener('click', () => {
-      urlInput.value = DEFAULT_SERVER_URL;
-      setAdminStatus('Adresse par défaut restaurée. Cliquez sur « Vérifier et enregistrer ».', '');
-    });
+  saveAdminBtn.addEventListener('click', async () => {
+    const parsed = normalizeUrl(urlInput.value);
+    if (!parsed) {
+      setAdminStatus('Veuillez saisir une adresse serveur valide (ex. https://erp.votre-entreprise.dz).', 'err');
+      return;
+    }
+    if (parsed.protocol === 'http:' && !isLocalHost(parsed.hostname)) {
+      setAdminStatus('Par sécurité, utilisez HTTPS pour tout accès distant hors réseau local.', 'err');
+      return;
+    }
+    saveAdminBtn.disabled = true;
+    setAdminStatus('Vérification de la connexion au serveur…', '');
+    const check = await probeServer(parsed);
+    if (!check.ok) {
+      setAdminStatus(check.error, 'err');
+      saveAdminBtn.disabled = false;
+      return;
+    }
+    try {
+      localStorage.setItem(KEY_URL, parsed.url);
+    } catch {
+      // Ignore storage errors
+    }
+    setAdminStatus('Connexion vérifiée. Ouverture de votre espace entreprise…', 'ok');
+    window.location.href = parsed.url;
+  });
 
-    saveAdminBtn.addEventListener('click', async () => {
-      const parsed = normalizeUrl(urlInput.value);
-      if (!parsed) {
-        setAdminStatus('Veuillez saisir une adresse HTTPS valide.', 'err');
-        return;
-      }
-      if (parsed.protocol === 'http:' && !isLocalHost(parsed.hostname)) {
-        setAdminStatus('Par sécurité, utilisez HTTPS pour tout accès distant.', 'err');
-        return;
-      }
-      saveAdminBtn.disabled = true;
-      setAdminStatus('Vérification de la connexion en cours…', '');
-      const check = await probeServer(parsed);
-      if (!check.ok) {
-        setAdminStatus(check.error, 'err');
-        saveAdminBtn.disabled = false;
-        return;
-      }
-      try {
-        localStorage.setItem(KEY_URL, parsed.url);
-      } catch {
-        // Ignore storage errors
-      }
-      setAdminStatus('Connexion vérifiée. Ouverture de l’application…', 'ok');
-      window.location.href = parsed.url;
-    });
+  const savedUrl = getSavedTargetUrl();
+  if (isAdminConfigMode || !savedUrl) {
+    showSetupForm(
+      isAdminConfigMode
+        ? 'Modifiez l’adresse du serveur de votre entreprise puis cliquez sur « Vérifier et enregistrer ».'
+        : 'Première installation : saisissez l’adresse du serveur REVÊTEMENT ERP de votre entreprise.'
+    );
   } else {
-    // Always auto-connect on fresh installs and returning sessions without showing technical setup.
-    void connectToTarget(getActiveTargetUrl());
+    void connectToTarget(savedUrl);
   }
 })();

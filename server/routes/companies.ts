@@ -7,17 +7,60 @@ import { getActiveCompanyId, requireAuth } from '../auth';
 export const companiesRouter = Router();
 companiesRouter.use(requireAuth);
 
+const ALL_MODULE_KEYS = [
+  'dashboard',
+  'projects',
+  'crm',
+  'finance',
+  'stock',
+  'planning',
+  'hr',
+  'assets',
+  'documents',
+  'contracts',
+  'reports',
+  'admin',
+] as const;
+
+function parseEnabledModules(raw: unknown): string[] {
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const filtered = parsed.filter((m): m is string => typeof m === 'string' && (ALL_MODULE_KEYS as readonly string[]).includes(m));
+        if (filtered.length > 0) return Array.from(new Set([...filtered, 'dashboard', 'admin']));
+      }
+    } catch {
+      // fall through to default modules
+    }
+  }
+  return [...ALL_MODULE_KEYS];
+}
+
 function mapCompany(r: Record<string, unknown>) {
   return {
     id: String(r.id),
     name: String(r.name || ''),
+    legalForm: String(r.legal_form || ''),
     taxRegime: String(r.tax_regime || 'REEL_TVA'),
     rcNumber: String(r.rc_number || ''),
     nif: String(r.nif || ''),
     nis: String(r.nis || ''),
     aiNumber: String(r.ai_number || ''),
+    address: String(r.address || ''),
+    phone: String(r.phone || ''),
+    email: String(r.email || ''),
+    website: String(r.website || ''),
+    logoDataUrl: String(r.logo_data_url || ''),
     currency: String(r.currency || 'DZD'),
     defaultTvaBps: Number(r.default_tva_bps ?? 0),
+    invoicePrefix: String(r.invoice_prefix || 'FAC'),
+    quotePrefix: String(r.quote_prefix || 'DEV'),
+    invoiceFooter: String(r.invoice_footer || ''),
+    enabledModules: parseEnabledModules(r.enabled_modules_json),
+    defaultLanguage: String(r.default_language || 'fr'),
+    autoBackupEnabled: Number(r.auto_backup_enabled ?? 1) === 1,
+    autoBackupIntervalHours: Number(r.auto_backup_interval_hours ?? 24),
     isActive: Number(r.is_active) === 1,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
@@ -219,3 +262,211 @@ companiesRouter.post('/companies/:id/members', (req, res) => {
 
   res.status(201).json({ companyId, userId: targetUser.id, role: assignedRole });
 });
+
+// Active company profile & customization (isolated to the authenticated session's active company)
+companiesRouter.get('/companies/current', (req, res) => {
+  const db = getDb();
+  const activeCompanyId = getActiveCompanyId(req);
+  let row = db.prepare('SELECT * FROM companies WHERE id = ?').get(activeCompanyId) as Record<string, unknown> | undefined;
+  if (!row && activeCompanyId === 'default') {
+    const s = db.prepare("SELECT * FROM company_settings WHERE id = 'default'").get() as Record<string, unknown> | undefined;
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT OR IGNORE INTO companies (id, name, legal_form, tax_regime, rc_number, nif, nis, ai_number, address, phone, email, currency, default_tva_bps, is_active, created_at, updated_at)
+       VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+    ).run(
+      String(s?.company_name || ''),
+      String(s?.legal_form || ''),
+      String(s?.tax_regime || 'REEL_TVA'),
+      String(s?.rc_number || ''),
+      String(s?.nif || ''),
+      String(s?.nis || ''),
+      String(s?.ai_number || ''),
+      String(s?.address || ''),
+      String(s?.phone || ''),
+      String(s?.email || ''),
+      String(s?.currency || 'DZD'),
+      Number(s?.default_tva_bps ?? 0),
+      now,
+      now
+    );
+    row = db.prepare('SELECT * FROM companies WHERE id = ?').get('default') as Record<string, unknown> | undefined;
+  }
+  if (!row) {
+    res.status(404).json({ error: 'Société active introuvable.' });
+    return;
+  }
+  res.json(mapCompany(row));
+});
+
+const safeLogoSchema = z
+  .string()
+  .max(480_000, 'Le logo dépasse la taille maximale autorisée (environ 350 Ko).')
+  .refine(
+    (val) =>
+      val === '' ||
+      /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(val),
+    'Format de logo invalide. Utilisez une image PNG, JPEG ou WebP.'
+  );
+
+const safeWebsiteSchema = z
+  .string()
+  .trim()
+  .max(180)
+  .refine(
+    (val) => val === '' || /^https?:\/\/[^\s]+$/i.test(val),
+    'L’adresse web doit commencer par https:// ou http://.'
+  );
+
+const updateCurrentCompanySchema = z.object({
+  name: z.string().trim().min(2, 'Raison sociale requise (minimum 2 caractères).').max(140),
+  legalForm: z.string().trim().max(40).optional(),
+  taxRegime: z.enum(['REEL_TVA', 'IFU', 'EXEMPT']).optional(),
+  rcNumber: z.string().trim().max(64).optional(),
+  nif: z.string().trim().max(64).optional(),
+  nis: z.string().trim().max(64).optional(),
+  aiNumber: z.string().trim().max(64).optional(),
+  address: z.string().trim().max(240).optional(),
+  phone: z.string().trim().max(40).optional(),
+  email: z.string().trim().email('Adresse e-mail invalide.').optional().or(z.literal('')),
+  website: safeWebsiteSchema.optional(),
+  logoDataUrl: safeLogoSchema.optional(),
+  currency: z.enum(['DZD', 'EUR', 'USD', 'MAD', 'TND']).optional(),
+  defaultTvaBps: z.number().int().min(0).max(5000).optional(),
+  invoicePrefix: z.string().trim().regex(/^[A-Za-z0-9_-]{2,12}$/, 'Préfixe facture invalide (2 à 12 caractères alphanumériques).').optional(),
+  quotePrefix: z.string().trim().regex(/^[A-Za-z0-9_-]{2,12}$/, 'Préfixe devis invalide (2 à 12 caractères alphanumériques).').optional(),
+  invoiceFooter: z.string().trim().max(400).optional(),
+  enabledModules: z.array(z.enum(ALL_MODULE_KEYS)).min(2).optional(),
+  autoBackupEnabled: z.boolean().optional(),
+  autoBackupIntervalHours: z.number().int().min(1).max(168).optional(),
+});
+
+companiesRouter.patch('/companies/current', (req, res) => {
+  const actor = req.auth!.user;
+  if (actor.role !== 'OWNER' && actor.role !== 'ADMIN') {
+    res.status(403).json({ error: 'Seuls le Propriétaire et l’Administrateur peuvent personnaliser la société.' });
+    return;
+  }
+  const activeCompanyId = getActiveCompanyId(req);
+  const parsed = updateCurrentCompanySchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres société invalides.' });
+    return;
+  }
+  const db = getDb();
+  const existing = db.prepare('SELECT * FROM companies WHERE id = ?').get(activeCompanyId) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Société active introuvable.' });
+    return;
+  }
+
+  const d = parsed.data;
+  const now = new Date().toISOString();
+  const nextModules = d.enabledModules
+    ? JSON.stringify(Array.from(new Set([...d.enabledModules, 'dashboard', 'admin'])))
+    : String(existing.enabled_modules_json || JSON.stringify(ALL_MODULE_KEYS));
+
+  db.prepare(
+    `UPDATE companies
+     SET name = ?,
+         legal_form = COALESCE(?, legal_form),
+         tax_regime = COALESCE(?, tax_regime),
+         rc_number = COALESCE(?, rc_number),
+         nif = COALESCE(?, nif),
+         nis = COALESCE(?, nis),
+         ai_number = COALESCE(?, ai_number),
+         address = COALESCE(?, address),
+         phone = COALESCE(?, phone),
+         email = COALESCE(?, email),
+         website = COALESCE(?, website),
+         logo_data_url = COALESCE(?, logo_data_url),
+         currency = COALESCE(?, currency),
+         default_tva_bps = COALESCE(?, default_tva_bps),
+         invoice_prefix = COALESCE(?, invoice_prefix),
+         quote_prefix = COALESCE(?, quote_prefix),
+         invoice_footer = COALESCE(?, invoice_footer),
+         enabled_modules_json = ?,
+         auto_backup_enabled = COALESCE(?, auto_backup_enabled),
+         auto_backup_interval_hours = COALESCE(?, auto_backup_interval_hours),
+         updated_at = ?
+     WHERE id = ?`
+  ).run(
+    d.name,
+    d.legalForm ?? null,
+    d.taxRegime ?? null,
+    d.rcNumber ?? null,
+    d.nif ?? null,
+    d.nis ?? null,
+    d.aiNumber ?? null,
+    d.address ?? null,
+    d.phone ?? null,
+    d.email ?? null,
+    d.website ?? null,
+    d.logoDataUrl ?? null,
+    d.currency ?? null,
+    d.defaultTvaBps ?? null,
+    d.invoicePrefix ? d.invoicePrefix.toUpperCase() : null,
+    d.quotePrefix ? d.quotePrefix.toUpperCase() : null,
+    d.invoiceFooter ?? null,
+    nextModules,
+    d.autoBackupEnabled === undefined ? null : d.autoBackupEnabled ? 1 : 0,
+    d.autoBackupIntervalHours ?? null,
+    now,
+    activeCompanyId
+  );
+
+  // Mirror legacy company_settings strictly for the default company so legacy exports stay consistent
+  if (activeCompanyId === 'default') {
+    db.prepare(
+      `UPDATE company_settings
+       SET company_name = ?,
+           legal_form = COALESCE(?, legal_form),
+           tax_id = COALESCE(?, tax_id),
+           tax_regime = COALESCE(?, tax_regime),
+           rc_number = COALESCE(?, rc_number),
+           nif = COALESCE(?, nif),
+           nis = COALESCE(?, nis),
+           ai_number = COALESCE(?, ai_number),
+           address = COALESCE(?, address),
+           phone = COALESCE(?, phone),
+           email = COALESCE(?, email),
+           currency = COALESCE(?, currency),
+           default_tva_bps = COALESCE(?, default_tva_bps),
+           auto_backup_enabled = COALESCE(?, auto_backup_enabled),
+           auto_backup_interval_hours = COALESCE(?, auto_backup_interval_hours),
+           updated_at = ?
+       WHERE id = 'default'`
+    ).run(
+      d.name,
+      d.legalForm ?? null,
+      d.nif ?? null,
+      d.taxRegime ?? null,
+      d.rcNumber ?? null,
+      d.nif ?? null,
+      d.nis ?? null,
+      d.aiNumber ?? null,
+      d.address ?? null,
+      d.phone ?? null,
+      d.email ?? null,
+      d.currency ?? null,
+      d.defaultTvaBps ?? null,
+      d.autoBackupEnabled === undefined ? null : d.autoBackupEnabled ? 1 : 0,
+      d.autoBackupIntervalHours ?? null,
+      now
+    );
+  }
+
+  logAudit(
+    actor.fullName,
+    actor.role,
+    'COMPANY_UPDATED',
+    'company',
+    activeCompanyId,
+    `Personnalisation de la société « ${d.name} » mise à jour.`,
+    { companyId: activeCompanyId, sessionId: req.auth?.sessionId }
+  );
+
+  const updated = db.prepare('SELECT * FROM companies WHERE id = ?').get(activeCompanyId) as Record<string, unknown>;
+  res.json(mapCompany(updated));
+});
+

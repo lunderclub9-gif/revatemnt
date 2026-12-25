@@ -237,18 +237,37 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
   let number = '';
 
   const companyId = getActiveCompanyId(req);
+  const companyCustomer = db.prepare('SELECT id FROM partners WHERE id = ? AND company_id = ?').get(parsed.data.customerId, companyId);
+  if (!companyCustomer) {
+    res.status(404).json({ error: 'Client introuvable dans cette entreprise.' });
+    return;
+  }
+  if (parsed.data.projectId) {
+    const companyProject = db.prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?').get(parsed.data.projectId, companyId);
+    if (!companyProject) {
+      res.status(404).json({ error: 'Chantier introuvable dans cette entreprise.' });
+      return;
+    }
+  }
+  const companyRow = db.prepare('SELECT currency, invoice_prefix, quote_prefix FROM companies WHERE id = ?').get(companyId) as
+    | { currency?: string; invoice_prefix?: string; quote_prefix?: string }
+    | undefined;
+  const activeCurrency = (companyRow?.currency || 'DZD').toUpperCase();
+  const activePrefix = parsed.data.type === 'QUOTE' ? (companyRow?.quote_prefix || 'DEV') : (companyRow?.invoice_prefix || 'FAC');
   db.exec('BEGIN IMMEDIATE;');
   try {
-    let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE type = ?').get(parsed.data.type) as { cnt: number }).cnt) + 1;
+    let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE type = ? AND company_id = ?').get(parsed.data.type, companyId) as { cnt: number }).cnt) + 1;
     do {
-      number = `${prefix}-${year}-${String(seq).padStart(3, '0')}`;
+      number = companyId === 'default'
+        ? `${activePrefix}-${year}-${String(seq).padStart(3, '0')}`
+        : `${activePrefix}-${companyId.slice(0, 4).toUpperCase()}-${year}-${String(seq).padStart(3, '0')}`;
       seq += 1;
     } while (db.prepare('SELECT 1 FROM invoices WHERE number = ?').get(number));
 
     db.prepare(
       `INSERT INTO invoices (id, type, number, customer_id, project_id, status, issue_date, due_date, currency, total_ht_minor, total_tva_minor, total_ttc_minor, paid_minor, notes, company_id, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?, 'DZD', ?, ?, ?, 0, ?, ?, ?)`
-    ).run(id, parsed.data.type, number, parsed.data.customerId, parsed.data.projectId || null, parsed.data.issueDate, parsed.data.dueDate, computed.totalHtMinor, computed.totalTvaMinor, computed.totalTtcMinor, parsed.data.notes?.trim() || '', companyId, now);
+       VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
+    ).run(id, parsed.data.type, number, parsed.data.customerId, parsed.data.projectId || null, parsed.data.issueDate, parsed.data.dueDate, activeCurrency, computed.totalHtMinor, computed.totalTvaMinor, computed.totalTtcMinor, parsed.data.notes?.trim() || '', companyId, now);
 
     const insLine = db.prepare(
       `INSERT INTO invoice_lines (id, invoice_id, description, quantity, unit, unit_price_minor, tva_rate_bps, line_ht_minor, line_tva_minor, line_ttc_minor)
@@ -299,12 +318,18 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
   const dueDateIso = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
   const year = new Date().getUTCFullYear();
 
+  const companyId = getActiveCompanyId(req);
+  const companyMeta = db.prepare('SELECT currency, invoice_prefix FROM companies WHERE id = ?').get(companyId) as
+    | { currency?: string; invoice_prefix?: string }
+    | undefined;
+  const activeCurrency = (companyMeta?.currency || 'DZD').toUpperCase();
+  const invPrefix = companyMeta?.invoice_prefix || 'FAC';
   let responsePayload: Record<string, unknown> | null = null;
   let auditSummary = '';
 
   db.exec('BEGIN IMMEDIATE;');
   try {
-    const quote = db.prepare('SELECT * FROM invoices WHERE id = ?').get(quoteId) as Record<string, unknown> | undefined;
+    const quote = db.prepare('SELECT * FROM invoices WHERE id = ? AND company_id = ?').get(quoteId, companyId) as Record<string, unknown> | undefined;
     if (!quote) {
       db.exec('ROLLBACK;');
       res.status(404).json({ error: 'Devis introuvable.' });
@@ -343,10 +368,12 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         }))
       );
       const newInvId = `inv-${crypto.randomUUID().slice(0, 8)}`;
-      let seq = Number((db.prepare("SELECT COUNT(*) AS cnt FROM invoices WHERE type = 'INVOICE'").get() as { cnt: number }).cnt) + 1;
+      let seq = Number((db.prepare("SELECT COUNT(*) AS cnt FROM invoices WHERE type = 'INVOICE' AND company_id = ?").get(companyId) as { cnt: number }).cnt) + 1;
       let invNumber = '';
       do {
-        invNumber = `FAC-${year}-${String(seq).padStart(3, '0')}`;
+        invNumber = companyId === 'default'
+          ? `${invPrefix}-${year}-${String(seq).padStart(3, '0')}`
+          : `${invPrefix}-${companyId.slice(0, 4).toUpperCase()}-${year}-${String(seq).padStart(3, '0')}`;
         seq += 1;
       } while (db.prepare('SELECT 1 FROM invoices WHERE number = ?').get(invNumber));
 
@@ -355,8 +382,8 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         .join(' · ');
 
       db.prepare(
-        `INSERT INTO invoices (id, type, number, customer_id, project_id, status, issue_date, due_date, currency, total_ht_minor, total_tva_minor, total_ttc_minor, paid_minor, notes, updated_at)
-         VALUES (?, 'INVOICE', ?, ?, ?, 'SENT', ?, ?, 'DZD', ?, ?, ?, 0, ?, ?)`
+        `INSERT INTO invoices (id, type, number, customer_id, project_id, status, issue_date, due_date, currency, total_ht_minor, total_tva_minor, total_ttc_minor, paid_minor, notes, company_id, updated_at)
+         VALUES (?, 'INVOICE', ?, ?, ?, 'SENT', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`
       ).run(
         newInvId,
         invNumber,
@@ -364,10 +391,12 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         quote.project_id ? String(quote.project_id) : null,
         todayIso,
         dueDateIso,
+        activeCurrency,
         computed.totalHtMinor,
         computed.totalTvaMinor,
         computed.totalTtcMinor,
         noteText,
+        companyId,
         now
       );
 
@@ -378,12 +407,12 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
       for (const line of computed.lines) {
         insLine.run(`il-${crypto.randomUUID().slice(0, 8)}`, newInvId, line.description, line.quantity, line.unit, line.unitPriceMinor, line.tvaRateBps, line.lineHtMinor, line.lineTvaMinor, line.lineTtcMinor);
       }
-      db.prepare("UPDATE invoices SET status = 'CONVERTED', updated_at = ? WHERE id = ?").run(now, quoteId);
+      db.prepare("UPDATE invoices SET status = 'CONVERTED', updated_at = ? WHERE id = ? AND company_id = ?").run(now, quoteId, companyId);
 
       responsePayload = { target: 'INVOICE', id: newInvId, number: invNumber, quoteId, quoteNumber: String(quote.number), ...computed };
-      auditSummary = `Devis ${String(quote.number)} converti en facture ${invNumber} (${(computed.totalTtcMinor / 100).toFixed(2)} DA TTC).`;
+      auditSummary = `Devis ${String(quote.number)} converti en facture ${invNumber} (${(computed.totalTtcMinor / 100).toFixed(2)} ${activeCurrency} TTC).`;
     } else {
-      const customer = db.prepare('SELECT id, name, address FROM partners WHERE id = ?').get(String(quote.customer_id)) as
+      const customer = db.prepare('SELECT id, name, address FROM partners WHERE id = ? AND company_id = ?').get(String(quote.customer_id), companyId) as
         | { id: string; name: string; address: string }
         | undefined;
       if (!customer) {
@@ -392,10 +421,12 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         return;
       }
       const newProjectId = `prj-${crypto.randomUUID().slice(0, 8)}`;
-      let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number }).cnt) + 1;
+      let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE company_id = ?').get(companyId) as { cnt: number }).cnt) + 1;
       let reference = '';
       do {
-        reference = `CH-${year}-${String(seq).padStart(3, '0')}`;
+        reference = companyId === 'default'
+          ? `CH-${year}-${String(seq).padStart(3, '0')}`
+          : `CH-${companyId.slice(0, 4).toUpperCase()}-${year}-${String(seq).padStart(3, '0')}`;
         seq += 1;
       } while (db.prepare('SELECT 1 FROM projects WHERE reference = ?').get(reference));
 
@@ -437,8 +468,8 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         .join('\n\n');
 
       db.prepare(
-        `INSERT INTO projects (id, reference, name, customer_id, site_address, substrate, surface_m2, manager_id, status, progress_percent, budget_minor, actual_cost_minor, revenue_minor, start_date, due_date, cover_image, notes, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'À confirmer', ?, ?, 'DRAFT', 0, 0, 0, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO projects (id, reference, name, customer_id, site_address, substrate, surface_m2, manager_id, status, progress_percent, budget_minor, actual_cost_minor, revenue_minor, start_date, due_date, cover_image, notes, company_id, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'À confirmer', ?, ?, 'DRAFT', 0, 0, 0, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         newProjectId,
         reference,
@@ -452,12 +483,13 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         dueDateIso,
         '/src/assets/images/site_epoxy_floor_1797956979166.jpg',
         notes,
+        companyId,
         now
       );
 
       const defaultActivity = db
-        .prepare('SELECT id FROM activities WHERE is_archived = 0 AND is_active = 1 ORDER BY sort_order ASC LIMIT 1')
-        .get() as { id: string } | undefined;
+        .prepare('SELECT id FROM activities WHERE (company_id = ? OR company_id = \'default\') AND is_archived = 0 AND is_active = 1 ORDER BY sort_order ASC LIMIT 1')
+        .get(companyId) as { id: string } | undefined;
       if (defaultActivity) {
         db.prepare(
           `INSERT INTO project_activities (id, project_id, activity_id, sequence_order, allocation_percent, surface_m2, estimated_cost_minor, actual_cost_minor, status)
@@ -482,7 +514,7 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
         ).run(`ins-${crypto.randomUUID().slice(0, 8)}`, newProjectId, cat, label, req.auth!.user.fullName);
       }
 
-      db.prepare("UPDATE invoices SET status = 'CONVERTED', project_id = COALESCE(project_id, ?), updated_at = ? WHERE id = ?").run(newProjectId, now, quoteId);
+      db.prepare("UPDATE invoices SET status = 'CONVERTED', project_id = COALESCE(project_id, ?), updated_at = ? WHERE id = ? AND company_id = ?").run(newProjectId, now, quoteId, companyId);
 
       responsePayload = {
         target: 'PROJECT',
@@ -509,7 +541,10 @@ operationsRouter.post('/finance/invoices/:id/convert', requirePermission('financ
     return;
   }
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'QUOTE_CONVERTED', 'finance', quoteId, auditSummary);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'QUOTE_CONVERTED', 'finance', quoteId, auditSummary, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   if (parsed.data.target === 'INVOICE') runMonitoringChecks();
   res.status(201).json(responsePayload);
 });
@@ -1348,9 +1383,9 @@ operationsRouter.post('/finance/expenses', requirePermission('finance', 'create'
   // Automatically create an approval request (Spec cross-module workflow)
   const aprId = `apr-${crypto.randomUUID().slice(0, 8)}`;
   db.prepare(
-    `INSERT INTO approvals (id, reference, kind, title, context, amount_minor, requested_by, status, linked_type, linked_id, created_at)
-     VALUES (?, ?, 'EXPENSE', ?, ?, ?, ?, 'PENDING', 'EXPENSE', ?, ?)`
-  ).run(aprId, `VAL-${ref}`, `Dépense : ${parsed.data.description}`, parsed.data.category, calc.lineTtcMinor, req.auth!.user.fullName, id, new Date().toISOString());
+    `INSERT INTO approvals (id, reference, kind, title, context, amount_minor, requested_by, status, linked_type, linked_id, company_id, created_at)
+     VALUES (?, ?, 'EXPENSE', ?, ?, ?, ?, 'PENDING', 'EXPENSE', ?, ?, ?)`
+  ).run(aprId, `VAL-${ref}`, `Dépense : ${parsed.data.description}`, parsed.data.category, calc.lineTtcMinor, req.auth!.user.fullName, id, companyId, new Date().toISOString());
 
   res.status(201).json({ id, reference: ref, amountTtcMinor: calc.lineTtcMinor });
 });
@@ -2314,7 +2349,8 @@ operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (re
     return;
   }
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM employees WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT * FROM employees WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Collaborateur introuvable.' });
     return;
@@ -2390,17 +2426,21 @@ operationsRouter.post('/hr/leaves', requirePermission('hr', 'create'), (req, res
     return;
   }
   const db = getDb();
-  const emp = db.prepare('SELECT id, full_name FROM employees WHERE id = ?').get(parsed.data.employeeId) as { id: string; full_name: string } | undefined;
+  const companyId = getActiveCompanyId(req);
+  const emp = db.prepare('SELECT id, full_name FROM employees WHERE id = ? AND company_id = ?').get(parsed.data.employeeId, companyId) as { id: string; full_name: string } | undefined;
   if (!emp) {
     res.status(404).json({ error: 'Collaborateur introuvable.' });
     return;
   }
   const id = `lv-${crypto.randomUUID().slice(0, 8)}`;
   db.prepare(
-    `INSERT INTO leave_requests (id, employee_id, leave_type, start_date, end_date, status, reason)
-     VALUES (?, ?, ?, ?, ?, 'PENDING', ?)`
-  ).run(id, parsed.data.employeeId, parsed.data.leaveType.trim(), parsed.data.startDate, parsed.data.endDate, parsed.data.reason?.trim() || '');
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_CREATED', 'hr', id, `Demande d’absence pour ${emp.full_name} (${parsed.data.startDate} → ${parsed.data.endDate}).`);
+    `INSERT INTO leave_requests (id, employee_id, leave_type, start_date, end_date, status, reason, company_id)
+     VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?)`
+  ).run(id, parsed.data.employeeId, parsed.data.leaveType.trim(), parsed.data.startDate, parsed.data.endDate, parsed.data.reason?.trim() || '', companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_CREATED', 'hr', id, `Demande d’absence pour ${emp.full_name} (${parsed.data.startDate} → ${parsed.data.endDate}).`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.status(201).json({ id });
 });
 
@@ -2415,50 +2455,64 @@ operationsRouter.patch('/hr/leaves/:id', requirePermission('hr', 'edit'), (req, 
     return;
   }
   const db = getDb();
-  const existing = db.prepare('SELECT l.*, e.full_name FROM leave_requests l JOIN employees e ON e.id = l.employee_id WHERE l.id = ?').get(id) as
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT l.*, e.full_name FROM leave_requests l JOIN employees e ON e.id = l.employee_id WHERE l.id = ? AND e.company_id = ?').get(id, companyId) as
     | { id: string; employee_id: string; full_name: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Demande d’absence introuvable.' });
     return;
   }
-  db.prepare('UPDATE leave_requests SET status = ? WHERE id = ?').run(parsed.data.status, id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_UPDATED', 'hr', id, `Congé de ${existing.full_name} marqué « ${parsed.data.status} ».`);
+  db.prepare('UPDATE leave_requests SET status = ? WHERE id = ? AND company_id = ?').run(parsed.data.status, id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_UPDATED', 'hr', id, `Congé de ${existing.full_name} marqué « ${parsed.data.status} ».`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.json({ ok: true, id, status: parsed.data.status });
 });
 
 operationsRouter.delete('/hr/leaves/:id', requirePermission('hr', 'delete'), (req, res) => {
   const id = String(req.params.id);
   const db = getDb();
-  const existing = db.prepare('SELECT id FROM leave_requests WHERE id = ?').get(id);
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT l.id FROM leave_requests l JOIN employees e ON e.id = l.employee_id WHERE l.id = ? AND e.company_id = ?').get(id, companyId);
   if (!existing) {
     res.status(404).json({ error: 'Demande d’absence introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM leave_requests WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_DELETED', 'hr', id, `Suppression d’une demande d’absence.`);
+  db.prepare('DELETE FROM leave_requests WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'LEAVE_DELETED', 'hr', id, `Suppression d’une demande d’absence.`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.json({ deleted: true, id });
 });
 
 operationsRouter.delete('/hr/employees/:id', requirePermission('hr', 'delete'), (req, res) => {
   const id = String(req.params.id);
   const db = getDb();
-  const existing = db.prepare('SELECT id, employee_code, full_name FROM employees WHERE id = ?').get(id) as
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT id, employee_code, full_name FROM employees WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; employee_code: string; full_name: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Collaborateur introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM employees WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_DELETED', 'hr', id, `Suppression du collaborateur ${existing.full_name} (${existing.employee_code}).`);
+  db.prepare('DELETE FROM leave_requests WHERE employee_id = ? AND company_id = ?').run(id, companyId);
+  db.prepare('DELETE FROM employees WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_DELETED', 'hr', id, `Suppression du collaborateur ${existing.full_name} (${existing.employee_code}).`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.json({ deleted: true, id });
 });
 
 // --- VEHICLES & EQUIPMENT ---
-operationsRouter.get('/assets', requirePermission('assets', 'view'), (_req, res) => {
+operationsRouter.get('/assets', requirePermission('assets', 'view'), (req, res) => {
   const db = getDb();
-  const assets = db.prepare('SELECT * FROM assets ORDER BY kind ASC, code ASC').all().map((a) => ({
+  const companyId = getActiveCompanyId(req);
+  const assets = db.prepare('SELECT * FROM assets WHERE company_id = ? ORDER BY kind ASC, code ASC').all(companyId).map((a) => ({
     id: String(a.id),
     code: String(a.code),
     name: String(a.name),
@@ -2476,8 +2530,8 @@ operationsRouter.get('/assets', requirePermission('assets', 'view'), (_req, res)
     notes: String(a.notes),
   }));
   const maintenance = db
-    .prepare('SELECT m.*, a.name AS asset_name FROM maintenance_records m JOIN assets a ON a.id = m.asset_id ORDER BY m.service_date DESC')
-    .all()
+    .prepare('SELECT m.*, a.name AS asset_name FROM maintenance_records m JOIN assets a ON a.id = m.asset_id WHERE a.company_id = ? ORDER BY m.service_date DESC')
+    .all(companyId)
     .map((m) => ({
       id: String(m.id),
       assetId: String(m.asset_id),
@@ -2515,16 +2569,19 @@ operationsRouter.post('/assets', requirePermission('assets', 'create'), (req, re
   }
 
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const data = parsed.data;
   const prefix = data.kind === 'VEHICLE' ? 'VEH' : 'EQP';
   let code = (data.code || '').toUpperCase().replace(/\s+/g, '-');
   if (!code) {
     const existingCount = Number(
-      (db.prepare('SELECT COUNT(*) AS cnt FROM assets WHERE kind = ?').get(data.kind) as { cnt: number }).cnt
+      (db.prepare('SELECT COUNT(*) AS cnt FROM assets WHERE kind = ? AND company_id = ?').get(data.kind, companyId) as { cnt: number }).cnt
     );
     let seq = existingCount + 1;
     do {
-      code = `${prefix}-${String(seq).padStart(3, '0')}`;
+      code = companyId === 'default'
+        ? `${prefix}-${String(seq).padStart(3, '0')}`
+        : `${prefix}-${companyId.slice(0, 4).toUpperCase()}-${String(seq).padStart(3, '0')}`;
       seq += 1;
     } while (db.prepare('SELECT 1 FROM assets WHERE code = ?').get(code));
   } else if (db.prepare('SELECT 1 FROM assets WHERE code = ?').get(code)) {
@@ -2538,8 +2595,8 @@ operationsRouter.post('/assets', requirePermission('assets', 'create'), (req, re
   const technicalInspectionDate = data.technicalInspectionDate || null;
 
   db.prepare(
-    `INSERT INTO assets (id, code, name, kind, category, registration_number, condition_state, assigned_to, usage_hours_or_km, usage_unit, next_maintenance_date, technical_inspection_date, insurance_expiry, total_cost_minor, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO assets (id, code, name, kind, category, registration_number, condition_state, assigned_to, usage_hours_or_km, usage_unit, next_maintenance_date, technical_inspection_date, insurance_expiry, total_cost_minor, notes, company_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     code,
@@ -2555,7 +2612,8 @@ operationsRouter.post('/assets', requirePermission('assets', 'create'), (req, re
     technicalInspectionDate,
     insuranceExpiry,
     data.totalCostMinor,
-    data.notes || ''
+    data.notes || '',
+    companyId
   );
 
   logAudit(
@@ -2564,7 +2622,8 @@ operationsRouter.post('/assets', requirePermission('assets', 'create'), (req, re
     'ASSET_CREATED',
     'assets',
     id,
-    `Ajout ${data.kind === 'VEHICLE' ? 'du véhicule' : 'de l’équipement'} ${data.name} (${code}).`
+    `Ajout ${data.kind === 'VEHICLE' ? 'du véhicule' : 'de l’équipement'} ${data.name} (${code}).`,
+    { companyId, sessionId: req.auth!.sessionId }
   );
   runMonitoringChecks();
   res.status(201).json({ id, code });
@@ -2590,8 +2649,9 @@ operationsRouter.patch('/assets/:id', requirePermission('assets', 'edit'), (req,
   }
 
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const assetId = String(req.params.id);
-  const existing = db.prepare('SELECT * FROM assets WHERE id = ?').get(assetId) as Record<string, unknown> | undefined;
+  const existing = db.prepare('SELECT * FROM assets WHERE id = ? AND company_id = ?').get(assetId, companyId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Véhicule ou équipement introuvable.' });
     return;
@@ -2601,7 +2661,7 @@ operationsRouter.patch('/assets/:id', requirePermission('assets', 'edit'), (req,
   db.prepare(
     `UPDATE assets
      SET name = ?, category = ?, registration_number = ?, condition_state = ?, assigned_to = ?, usage_hours_or_km = ?, next_maintenance_date = ?, technical_inspection_date = ?, insurance_expiry = ?, notes = ?
-     WHERE id = ?`
+     WHERE id = ? AND company_id = ?`
   ).run(
     d.name ?? String(existing.name),
     d.category ?? String(existing.category),
@@ -2613,7 +2673,8 @@ operationsRouter.patch('/assets/:id', requirePermission('assets', 'edit'), (req,
     d.technicalInspectionDate === undefined ? (existing.technical_inspection_date ? String(existing.technical_inspection_date) : null) : d.technicalInspectionDate,
     d.insuranceExpiry === undefined ? (existing.insurance_expiry ? String(existing.insurance_expiry) : null) : d.insuranceExpiry,
     d.notes ?? String(existing.notes),
-    assetId
+    assetId,
+    companyId
   );
 
   logAudit(
@@ -2622,7 +2683,8 @@ operationsRouter.patch('/assets/:id', requirePermission('assets', 'edit'), (req,
     'ASSET_UPDATED',
     'assets',
     assetId,
-    `Mise à jour de ${d.name ?? String(existing.name)} (${String(existing.code)}).`
+    `Mise à jour de ${d.name ?? String(existing.name)} (${String(existing.code)}).`,
+    { companyId, sessionId: req.auth!.sessionId }
   );
   runMonitoringChecks();
   res.json({ id: assetId });
@@ -2630,8 +2692,9 @@ operationsRouter.patch('/assets/:id', requirePermission('assets', 'edit'), (req,
 
 operationsRouter.delete('/assets/:id', requirePermission('assets', 'delete'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const assetId = String(req.params.id);
-  const existing = db.prepare('SELECT id, code, name, kind FROM assets WHERE id = ?').get(assetId) as
+  const existing = db.prepare('SELECT id, code, name, kind FROM assets WHERE id = ? AND company_id = ?').get(assetId, companyId) as
     | { id: string; code: string; name: string; kind: string }
     | undefined;
   if (!existing) {
@@ -2639,8 +2702,8 @@ operationsRouter.delete('/assets/:id', requirePermission('assets', 'delete'), (r
     return;
   }
 
-  db.prepare('DELETE FROM maintenance_records WHERE asset_id = ?').run(assetId);
-  db.prepare('DELETE FROM assets WHERE id = ?').run(assetId);
+  db.prepare('DELETE FROM maintenance_records WHERE asset_id = ? AND company_id = ?').run(assetId, companyId);
+  db.prepare('DELETE FROM assets WHERE id = ? AND company_id = ?').run(assetId, companyId);
 
   logAudit(
     req.auth!.user.fullName,
@@ -2648,7 +2711,8 @@ operationsRouter.delete('/assets/:id', requirePermission('assets', 'delete'), (r
     'ASSET_DELETED',
     'assets',
     assetId,
-    `Suppression ${existing.kind === 'VEHICLE' ? 'du véhicule' : 'de l’équipement'} ${existing.name} (${existing.code}).`
+    `Suppression ${existing.kind === 'VEHICLE' ? 'du véhicule' : 'de l’équipement'} ${existing.name} (${existing.code}).`,
+    { companyId, sessionId: req.auth!.sessionId }
   );
   res.json({ deleted: true, id: assetId });
 });
@@ -2668,27 +2732,32 @@ operationsRouter.post('/assets/:id/maintenance', requirePermission('assets', 'ed
     return;
   }
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const assetId = String(req.params.id);
-  const existing = db.prepare('SELECT id FROM assets WHERE id = ?').get(assetId);
+  const existing = db.prepare('SELECT id FROM assets WHERE id = ? AND company_id = ?').get(assetId, companyId);
   if (!existing) {
     res.status(404).json({ error: 'Véhicule ou équipement introuvable.' });
     return;
   }
   const id = `mnt-${crypto.randomUUID().slice(0, 8)}`;
   db.prepare(
-    `INSERT INTO maintenance_records (id, asset_id, service_date, kind, description, cost_minor, provider)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, assetId, parsed.data.serviceDate, parsed.data.kind, parsed.data.description, parsed.data.costMinor, parsed.data.provider || 'Atelier interne');
+    `INSERT INTO maintenance_records (id, asset_id, service_date, kind, description, cost_minor, provider, company_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, assetId, parsed.data.serviceDate, parsed.data.kind, parsed.data.description, parsed.data.costMinor, parsed.data.provider || 'Atelier interne', companyId);
   if (parsed.data.nextMaintenanceDate) {
-    db.prepare('UPDATE assets SET total_cost_minor = total_cost_minor + ?, next_maintenance_date = ? WHERE id = ?').run(
+    db.prepare('UPDATE assets SET total_cost_minor = total_cost_minor + ?, next_maintenance_date = ? WHERE id = ? AND company_id = ?').run(
       parsed.data.costMinor,
       parsed.data.nextMaintenanceDate,
-      assetId
+      assetId,
+      companyId
     );
   } else {
-    db.prepare('UPDATE assets SET total_cost_minor = total_cost_minor + ? WHERE id = ?').run(parsed.data.costMinor, assetId);
+    db.prepare('UPDATE assets SET total_cost_minor = total_cost_minor + ? WHERE id = ? AND company_id = ?').run(parsed.data.costMinor, assetId, companyId);
   }
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MAINTENANCE_ADDED', 'assets', id, `Intervention ${parsed.data.kind} — ${parsed.data.description}.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MAINTENANCE_ADDED', 'assets', id, `Intervention ${parsed.data.kind} — ${parsed.data.description}.`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   runMonitoringChecks();
   res.status(201).json({ id });
 });
@@ -2697,23 +2766,28 @@ operationsRouter.delete('/assets/:id/maintenance/:mntId', requirePermission('ass
   const assetId = String(req.params.id);
   const mntId = String(req.params.mntId);
   const db = getDb();
-  const existing = db.prepare('SELECT id, cost_minor, description FROM maintenance_records WHERE id = ? AND asset_id = ?').get(mntId, assetId) as
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT m.id, m.cost_minor, m.description FROM maintenance_records m JOIN assets a ON a.id = m.asset_id WHERE m.id = ? AND m.asset_id = ? AND a.company_id = ?').get(mntId, assetId, companyId) as
     | { id: string; cost_minor: number; description: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Intervention introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM maintenance_records WHERE id = ?').run(mntId);
-  db.prepare('UPDATE assets SET total_cost_minor = MAX(0, total_cost_minor - ?) WHERE id = ?').run(Number(existing.cost_minor), assetId);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MAINTENANCE_DELETED', 'assets', mntId, `Suppression intervention « ${existing.description} ».`);
+  db.prepare('DELETE FROM maintenance_records WHERE id = ? AND company_id = ?').run(mntId, companyId);
+  db.prepare('UPDATE assets SET total_cost_minor = MAX(0, total_cost_minor - ?) WHERE id = ? AND company_id = ?').run(Number(existing.cost_minor), assetId, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'MAINTENANCE_DELETED', 'assets', mntId, `Suppression intervention « ${existing.description} ».`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.json({ deleted: true, id: mntId });
 });
 
 // --- APPROVALS (Requires authoritative server confirmation — never offline!) ---
-operationsRouter.get('/approvals', requirePermission('approvals', 'view'), (_req, res) => {
+operationsRouter.get('/approvals', requirePermission('approvals', 'view'), (req, res) => {
   const db = getDb();
-  const rows = db.prepare('SELECT * FROM approvals ORDER BY CASE status WHEN \'PENDING\' THEN 0 ELSE 1 END, created_at DESC').all();
+  const companyId = getActiveCompanyId(req);
+  const rows = db.prepare('SELECT * FROM approvals WHERE company_id = ? ORDER BY CASE status WHEN \'PENDING\' THEN 0 ELSE 1 END, created_at DESC').all(companyId);
   res.json(
     rows.map((a) => ({
       id: String(a.id),
@@ -2750,24 +2824,25 @@ operationsRouter.post('/approvals/:id/decide', requirePermission('approvals', 'a
   }
   const id = String(req.params.id);
   const db = getDb();
-  const row = db.prepare('SELECT * FROM approvals WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const companyId = getActiveCompanyId(req);
+  const row = db.prepare('SELECT * FROM approvals WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
   if (!row) {
     res.status(404).json({ error: 'Demande introuvable.' });
     return;
   }
   const now = new Date().toISOString();
   db.prepare(
-    'UPDATE approvals SET status = ?, decision_by = ?, decision_reason = ?, decision_at = ? WHERE id = ?'
-  ).run(parsed.data.decision, req.auth!.user.fullName, parsed.data.reason?.trim() || '', now, id);
+    'UPDATE approvals SET status = ?, decision_by = ?, decision_reason = ?, decision_at = ? WHERE id = ? AND company_id = ?'
+  ).run(parsed.data.decision, req.auth!.user.fullName, parsed.data.reason?.trim() || '', now, id, companyId);
   if (
     String(row.linked_type) === 'EXPENSE' &&
     row.linked_id &&
     (parsed.data.decision === 'APPROVED' || parsed.data.decision === 'REJECTED')
   ) {
-    db.prepare('UPDATE expenses SET status = ? WHERE id = ?').run(parsed.data.decision, String(row.linked_id));
+    db.prepare('UPDATE expenses SET status = ? WHERE id = ? AND company_id = ?').run(parsed.data.decision, String(row.linked_id), companyId);
     const linkedExpense = db
-      .prepare('SELECT project_id FROM expenses WHERE id = ?')
-      .get(String(row.linked_id)) as { project_id: string | null } | undefined;
+      .prepare('SELECT project_id FROM expenses WHERE id = ? AND company_id = ?')
+      .get(String(row.linked_id), companyId) as { project_id: string | null } | undefined;
     if (linkedExpense?.project_id) {
       recalculateProjectActualCost(db, String(linkedExpense.project_id));
     }
@@ -2779,7 +2854,8 @@ operationsRouter.post('/approvals/:id/decide', requirePermission('approvals', 'a
     `APPROVAL_${parsed.data.decision}`,
     'approval',
     id,
-    `Décision « ${parsed.data.decision} » sur ${String(row.reference)} (${String(row.title)}).`
+    `Décision « ${parsed.data.decision} » sur ${String(row.reference)} (${String(row.title)}).`,
+    { companyId, sessionId: req.auth!.sessionId }
   );
   createNotification({
     dedupeKey: `APPROVAL_DECIDED:${id}:${parsed.data.decision}`,

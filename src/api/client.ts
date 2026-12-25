@@ -51,8 +51,6 @@ export async function apiRequest<T>(
   const { idempotencyKey, timeoutMs = 15_000, ...fetchOptions } = options;
   const method = String(fetchOptions.method || 'GET').toUpperCase();
   const headers = new Headers(fetchOptions.headers || {});
-  // Bypass zrok's free-tier interstitial for same-origin API requests.
-  headers.set('skip_zrok_interstitial', '1');
   if (fetchOptions.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -160,7 +158,6 @@ export function downloadCsv(fileName: string, headers: string[], rows: Array<Arr
 export async function downloadAuthorizedFile(path: string, fileName: string): Promise<void> {
   const headers = new Headers();
   headers.set('X-Requested-With', 'REVETEMENT-WebClient');
-  headers.set('skip_zrok_interstitial', '1');
   if (inMemoryToken) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }
@@ -182,7 +179,6 @@ export async function downloadAuthorizedFile(path: string, fileName: string): Pr
 export async function fetchAuthorizedBlobUrl(path: string): Promise<{ url: string; mimeType: string }> {
   const headers = new Headers();
   headers.set('X-Requested-With', 'REVETEMENT-WebClient');
-  headers.set('skip_zrok_interstitial', '1');
   if (inMemoryToken) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
   }

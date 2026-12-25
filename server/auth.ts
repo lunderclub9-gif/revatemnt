@@ -235,10 +235,20 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
   }
 
   const activeCompanyId = row.session_company_id ? String(row.session_company_id) : 'default';
+  const userProfile = mapUserRow(row);
+  if (userProfile.role !== 'OWNER') {
+    const membership = db
+      .prepare('SELECT 1 FROM company_memberships WHERE user_id = ? AND company_id = ?')
+      .get(userProfile.id, activeCompanyId);
+    if (!membership) {
+      if (viaCookie) req.sessionExpired = true;
+      return next();
+    }
+  }
   req.auth = {
     sessionId: String(row.session_id),
     companyId: activeCompanyId,
-    user: mapUserRow(row),
+    user: userProfile,
   };
   req.authViaCookie = viaCookie;
   next();

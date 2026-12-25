@@ -60,6 +60,7 @@ import {
   StatusText,
   inputCls,
 } from '../ui/Primitives';
+import { CompanyLicensePanel } from './CompanyLicensePanel';
 
 interface AdminOverview {
   company: {
@@ -1073,138 +1074,15 @@ export function AdminModule({
         />
 
         <div className="flex-1 min-w-0 space-y-5">
-          {/* 1. Configuration / Company Settings */}
+          {/* 1. Configuration / Company Settings, Onboarding & Commercial Licensing */}
           {tab === 'company' && overview && canViewAdmin && (
-            <Panel className="p-6 space-y-5">
-              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
-                <div className="flex items-start gap-3">
-                  <Building2 className="h-5 w-5 text-[var(--accent-text)] mt-0.5 shrink-0" />
-                  <div>
-                    <h3 className="font-display text-base font-semibold">Configuration de l’entreprise &amp; sauvegardes</h3>
-                    <p className="text-xs text-[var(--text-secondary)]">
-                      Coordonnées officielles reprises sur les factures, contrats et exports de gestion, ainsi que la cadence de sauvegarde automatique.
-                    </p>
-                  </div>
-                </div>
-                {companyDirty && (
-                  <StatusText label="Modifications non enregistrées" tone="warning" />
-                )}
-              </div>
-
-              <form onSubmit={handleSaveCompany} className="space-y-4">
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <Field label="Raison sociale">
-                    <input
-                      required
-                      disabled={!canManage}
-                      className={inputCls}
-                      value={companyForm.companyName}
-                      onChange={(e) => setCompanyForm({ ...companyForm, companyName: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Forme juridique">
-                    <input
-                      disabled={!canManage}
-                      className={inputCls}
-                      value={companyForm.legalForm}
-                      onChange={(e) => setCompanyForm({ ...companyForm, legalForm: e.target.value })}
-                      placeholder="Ex. SARL, SPA, EURL"
-                    />
-                  </Field>
-                  <Field label="NIF / Identifiant fiscal">
-                    <input
-                      disabled={!canManage}
-                      className={inputCls}
-                      value={companyForm.taxId}
-                      onChange={(e) => setCompanyForm({ ...companyForm, taxId: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="TVA par défaut (facultatif, %)">
-                    <input
-                      type="number"
-                      min="0"
-                      max="50"
-                      step="0.5"
-                      disabled={!canManage}
-                      className={`${inputCls} font-mono-tabular`}
-                      placeholder="Non configuré"
-                      value={companyForm.defaultTvaPct}
-                      onChange={(e) => setCompanyForm({ ...companyForm, defaultTvaPct: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Téléphone">
-                    <input
-                      disabled={!canManage}
-                      className={inputCls}
-                      value={companyForm.phone}
-                      onChange={(e) => setCompanyForm({ ...companyForm, phone: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="E-mail officiel">
-                    <input
-                      type="email"
-                      disabled={!canManage}
-                      className={inputCls}
-                      value={companyForm.email}
-                      onChange={(e) => setCompanyForm({ ...companyForm, email: e.target.value })}
-                    />
-                  </Field>
-                </div>
-                <Field label="Adresse du siège">
-                  <input
-                    disabled={!canManage}
-                    className={inputCls}
-                    value={companyForm.address}
-                    onChange={(e) => setCompanyForm({ ...companyForm, address: e.target.value })}
-                  />
-                </Field>
-
-                <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)]/60 p-4 flex flex-wrap items-center justify-between gap-4">
-                  <label className="flex items-center gap-2.5 text-sm text-[var(--text-primary)] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={!canManage}
-                      checked={companyForm.autoBackupEnabled}
-                      onChange={(e) => setCompanyForm({ ...companyForm, autoBackupEnabled: e.target.checked })}
-                      className="h-4 w-4 accent-[var(--accent)]"
-                    />
-                    <span>Activer les sauvegardes automatiques quotidiennes</span>
-                  </label>
-                  <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                    <span>Fréquence (heures) :</span>
-                    <input
-                      type="number"
-                      min="1"
-                      max="168"
-                      disabled={!canManage || !companyForm.autoBackupEnabled}
-                      value={companyForm.autoBackupIntervalHours}
-                      onChange={(e) => setCompanyForm({ ...companyForm, autoBackupIntervalHours: e.target.value })}
-                      className="w-20 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-sm text-[var(--text-primary)] font-mono-tabular"
-                    />
-                  </div>
-                </div>
-
-                {canManage && (
-                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
-                    {companyDirty && (
-                      <Button
-                        variant="ghost"
-                        type="button"
-                        disabled={savingCompany}
-                        onClick={() => setCompanyForm(savedCompanyForm)}
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        <span>Annuler les modifications</span>
-                      </Button>
-                    )}
-                    <Button variant="primary" type="submit" disabled={savingCompany || !companyDirty}>
-                      <Save className="h-4 w-4" />
-                      <span>{savingCompany ? 'Enregistrement…' : 'Enregistrer les paramètres'}</span>
-                    </Button>
-                  </div>
-                )}
-              </form>
-            </Panel>
+            <CompanyLicensePanel
+              canManage={canManage}
+              usersCount={overview.users.length}
+              backupsCount={overview.backups.length}
+              onNavigateTab={(target) => selectTab(target)}
+              onSaved={() => void load({ silent: true })}
+            />
           )}
 
           {/* 2. Business Activities */}

@@ -71,10 +71,15 @@ before(async () => {
   const db = dbMod.getDb();
   const empId = 'u-emp-sync-test';
   const pw = authMod.hashPassword('EmpPass!2026');
+  const nowIso = new Date().toISOString();
   db.prepare(
     `INSERT INTO users (id, email, full_name, role, title, phone, avatar_initials, password_salt, password_hash, is_active, created_at)
      VALUES (?, ?, ?, 'EMPLOYEE', 'Opérateur terrain', '', 'ES', ?, ?, 1, ?)`
-  ).run(empId, 'emp-sync@revetement.local', 'Employe Terrain', pw.salt, pw.hash, new Date().toISOString());
+  ).run(empId, 'emp-sync@revetement.local', 'Employe Terrain', pw.salt, pw.hash, nowIso);
+  db.prepare(
+    `INSERT OR IGNORE INTO company_memberships (user_id, company_id, role, created_at)
+     VALUES (?, 'default', 'EMPLOYEE', ?)`
+  ).run(empId, nowIso);
   const loginEmp = await apiJson('POST', '/api/auth/login', {
     email: 'emp-sync@revetement.local',
     password: 'EmpPass!2026',

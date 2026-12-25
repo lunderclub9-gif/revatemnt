@@ -280,15 +280,15 @@
           </div>
         </section>
 
-        <!-- Hidden unless explicitly launched in administrator maintenance mode (?configure=1) -->
+        <!-- Displayed on first launch (when no server URL is saved) or in maintenance mode (?configure=1) -->
         <section id="adminPanel" class="admin-panel">
           <p class="admin-note">
-            Maintenance réservée à l’administrateur système. Toute modification de l’adresse invalide la session locale.
+            Connectez ce poste Windows au serveur REVÊTEMENT ERP de votre entreprise (HTTPS distant ou adresse locale).
           </p>
-          <label for="serverUrl">Adresse HTTPS du service</label>
-          <input id="serverUrl" type="url" required />
+          <label for="serverUrl">Adresse du serveur entreprise</label>
+          <input id="serverUrl" type="url" placeholder="https://erp.votre-entreprise.dz" required />
           <div class="actions">
-            <button id="resetDefaultBtn" type="button" class="secondary">Valeur par défaut</button>
+            <button id="resetDefaultBtn" type="button" class="secondary">Serveur local</button>
             <button id="saveAdminBtn" type="button" class="primary">Vérifier et enregistrer</button>
           </div>
           <p id="adminStatus" class="message" style="margin-top: 12px; font-size: 12px;"></p>

@@ -5,7 +5,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import ExcelJS from 'exceljs';
 import { BACKUP_DIR, DATA_DIR, UPLOAD_DIR, createDatabaseBackup, deleteBackup, getDb, logAudit, restoreFromBackup, verifyBackupIntegrity } from '../db';
-import { hashPassword, mapUserRow, requireAuth, requirePermission } from '../auth';
+import { getActiveCompanyId, hashPassword, mapUserRow, requireAuth, requirePermission } from '../auth';
 import { sanitizeFileName } from '../security';
 import { BUSINESS_GUIDES } from '../businessGuides';
 import { allocateProjectMetricsByActivity } from '../../src/domain/finance';
@@ -15,9 +15,10 @@ export const adminRouter = Router();
 adminRouter.use(requireAuth);
 
 // --- REPORTS & ACTIVITY-BASED ANALYTICS (Non-double-counted!) ---
-adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (_req, res) => {
+adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (req, res) => {
   const db = getDb();
-  const projects = db.prepare('SELECT id, reference, name, status, surface_m2, budget_minor, actual_cost_minor, revenue_minor FROM projects').all();
+  const companyId = getActiveCompanyId(req);
+  const projects = db.prepare('SELECT id, reference, name, status, surface_m2, budget_minor, actual_cost_minor, revenue_minor FROM projects WHERE company_id = ?').all(companyId);
   const paStmt = db.prepare(
     `SELECT pa.*, a.activity_key, a.display_name, a.color_hex
      FROM project_activities pa JOIN activities a ON a.id = pa.activity_id
@@ -58,8 +59,8 @@ adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (_re
   const totalSurfaceM2 = hydrated.reduce((s, p) => s + p.surfaceM2, 0);
 
   const stockItems = db
-    .prepare('SELECT sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor FROM stock_products ORDER BY name ASC')
-    .all()
+    .prepare('SELECT sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor FROM stock_products WHERE company_id = ? ORDER BY name ASC')
+    .all(companyId)
     .map((s) => ({
       sku: String(s.sku),
       name: String(s.name),
@@ -74,8 +75,8 @@ adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (_re
     }));
 
   const fleetItems = db
-    .prepare('SELECT code, name, kind, category, registration_number, condition_state, usage_hours_or_km, usage_unit, next_maintenance_date, technical_inspection_date, insurance_expiry, total_cost_minor FROM assets ORDER BY kind ASC, code ASC')
-    .all()
+    .prepare('SELECT code, name, kind, category, registration_number, condition_state, usage_hours_or_km, usage_unit, next_maintenance_date, technical_inspection_date, insurance_expiry, total_cost_minor FROM assets WHERE company_id = ? ORDER BY kind ASC, code ASC')
+    .all(companyId)
     .map((a) => ({
       code: String(a.code),
       name: String(a.name),
@@ -92,8 +93,8 @@ adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (_re
     }));
 
   const contractRows = db
-    .prepare('SELECT c.reference, c.title, c.kind, c.status, c.start_date, c.end_date, c.value_minor, c.auto_renew, p.name AS partner_name FROM contracts c LEFT JOIN partners p ON p.id = c.partner_id ORDER BY c.end_date ASC')
-    .all()
+    .prepare('SELECT c.reference, c.title, c.kind, c.status, c.start_date, c.end_date, c.value_minor, c.auto_renew, p.name AS partner_name FROM contracts c LEFT JOIN partners p ON p.id = c.partner_id AND p.company_id = c.company_id WHERE c.company_id = ? ORDER BY c.end_date ASC')
+    .all(companyId)
     .map((c) => ({
       reference: String(c.reference),
       title: String(c.title),
@@ -114,8 +115,8 @@ adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (_re
   };
 
   const employeeStats = db
-    .prepare('SELECT department, COUNT(*) AS cnt, AVG(attendance_rate) AS avg_att FROM employees GROUP BY department ORDER BY cnt DESC')
-    .all()
+    .prepare('SELECT department, COUNT(*) AS cnt, AVG(attendance_rate) AS avg_att FROM employees WHERE company_id = ? GROUP BY department ORDER BY cnt DESC')
+    .all(companyId)
     .map((r) => ({
       department: String(r.department),
       count: Number(r.cnt),
@@ -131,12 +132,12 @@ adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (_re
     const rev = Number(
       (
         db
-          .prepare("SELECT COALESCE(SUM(total_ttc_minor), 0) AS s FROM invoices WHERE type = 'INVOICE' AND status != 'CANCELLED' AND substr(issue_date, 1, 7) = ?")
-          .get(key) as { s: number }
+          .prepare("SELECT COALESCE(SUM(total_ttc_minor), 0) AS s FROM invoices WHERE company_id = ? AND type = 'INVOICE' AND status != 'CANCELLED' AND substr(issue_date, 1, 7) = ?")
+          .get(companyId, key) as { s: number }
       ).s
     );
     const exp = Number(
-      (db.prepare('SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses WHERE substr(expense_date, 1, 7) = ?').get(key) as { s: number }).s
+      (db.prepare('SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses WHERE company_id = ? AND substr(expense_date, 1, 7) = ?').get(companyId, key) as { s: number }).s
     );
     monthlyCashflow.push({
       key,
@@ -174,9 +175,17 @@ adminRouter.get('/reports/analytics', requirePermission('reports', 'view'), (_re
 adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), async (req, res) => {
   try {
     const db = getDb();
-    const company = db.prepare('SELECT company_name, currency FROM company_settings WHERE id = ?').get('default') as {
+    const companyId = getActiveCompanyId(req);
+    const activeCompanyRow = db.prepare('SELECT name, currency FROM companies WHERE id = ?').get(companyId) as
+      | { name: string; currency: string }
+      | undefined;
+    const legacyCompany = db.prepare('SELECT company_name, currency FROM company_settings WHERE id = ?').get('default') as {
       company_name: string;
       currency: string;
+    };
+    const company = {
+      company_name: activeCompanyRow?.name || legacyCompany.company_name,
+      currency: activeCompanyRow?.currency || legacyCompany.currency,
     };
     const money = (minor: number) => Math.round(minor) / 100;
 
@@ -194,13 +203,13 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
     };
 
     // 1. Synthèse
-    const projects = db.prepare('SELECT id, reference, name, status, surface_m2, budget_minor, actual_cost_minor, revenue_minor, due_date FROM projects ORDER BY reference ASC').all();
+    const projects = db.prepare('SELECT id, reference, name, status, surface_m2, budget_minor, actual_cost_minor, revenue_minor, due_date FROM projects WHERE company_id = ? ORDER BY reference ASC').all(companyId);
     const totalRev = projects.reduce((s, p) => s + Number(p.revenue_minor), 0);
     const totalCost = projects.reduce((s, p) => s + Number(p.actual_cost_minor), 0);
     const totalSurf = projects.reduce((s, p) => s + Number(p.surface_m2), 0);
-    const stockVal = Number((db.prepare('SELECT COALESCE(SUM((available_qty + reserved_qty) * unit_cost_minor), 0) AS v FROM stock_products').get() as { v: number }).v);
-    const fleetVal = Number((db.prepare('SELECT COALESCE(SUM(total_cost_minor), 0) AS v FROM assets').get() as { v: number }).v);
-    const ctrActive = Number((db.prepare("SELECT COALESCE(SUM(value_minor), 0) AS v FROM contracts WHERE status = 'ACTIVE'").get() as { v: number }).v);
+    const stockVal = Number((db.prepare('SELECT COALESCE(SUM((available_qty + reserved_qty) * unit_cost_minor), 0) AS v FROM stock_products WHERE company_id = ?').get(companyId) as { v: number }).v);
+    const fleetVal = Number((db.prepare('SELECT COALESCE(SUM(total_cost_minor), 0) AS v FROM assets WHERE company_id = ?').get(companyId) as { v: number }).v);
+    const ctrActive = Number((db.prepare("SELECT COALESCE(SUM(value_minor), 0) AS v FROM contracts WHERE company_id = ? AND status = 'ACTIVE'").get(companyId) as { v: number }).v);
 
     const summary = wb.addWorksheet('Synthèse');
     summary.columns = [
@@ -319,7 +328,7 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
       { header: 'TTC (DA)', key: 'ttc', width: 16 },
       { header: 'Payé (DA)', key: 'paid', width: 16 },
     ];
-    for (const inv of db.prepare('SELECT i.*, c.name AS customer_name FROM invoices i JOIN partners c ON c.id = i.customer_id ORDER BY i.issue_date DESC').all()) {
+    for (const inv of db.prepare('SELECT i.*, c.name AS customer_name FROM invoices i JOIN partners c ON c.id = i.customer_id AND c.company_id = i.company_id WHERE i.company_id = ? ORDER BY i.issue_date DESC').all(companyId)) {
       sFin.addRow({
         number: String(inv.number),
         type: String(inv.type),
@@ -348,7 +357,7 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
       { header: 'Auto-renouvellement', key: 'auto', width: 20 },
       { header: 'Valeur (DA)', key: 'val', width: 16 },
     ];
-    for (const c of db.prepare('SELECT c.*, p.name AS partner_name FROM contracts c LEFT JOIN partners p ON p.id = c.partner_id ORDER BY c.end_date ASC').all()) {
+    for (const c of db.prepare('SELECT c.*, p.name AS partner_name FROM contracts c LEFT JOIN partners p ON p.id = c.partner_id AND p.company_id = c.company_id WHERE c.company_id = ? ORDER BY c.end_date ASC').all(companyId)) {
       sCtr.addRow({
         ref: String(c.reference),
         title: String(c.title),
@@ -376,7 +385,7 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
       { header: 'Coût unit. (DA)', key: 'unitCost', width: 16 },
       { header: 'Valorisation (DA)', key: 'val', width: 18 },
     ];
-    for (const s of db.prepare('SELECT * FROM stock_products ORDER BY name ASC').all()) {
+    for (const s of db.prepare('SELECT * FROM stock_products WHERE company_id = ? ORDER BY name ASC').all(companyId)) {
       sStock.addRow({
         sku: String(s.sku),
         name: String(s.name),
@@ -404,7 +413,7 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
       { header: 'Assurance', key: 'ins', width: 14 },
       { header: 'Coût cumulé (DA)', key: 'cost', width: 18 },
     ];
-    for (const a of db.prepare('SELECT * FROM assets ORDER BY kind ASC, code ASC').all()) {
+    for (const a of db.prepare('SELECT * FROM assets WHERE company_id = ? ORDER BY kind ASC, code ASC').all(companyId)) {
       sFleet.addRow({
         code: String(a.code),
         reg: String(a.registration_number || '—'),
@@ -431,7 +440,7 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
       { header: 'Statut', key: 'status', width: 14 },
       { header: 'Présence (%)', key: 'att', width: 14 },
     ];
-    for (const e of db.prepare('SELECT * FROM employees ORDER BY employee_code ASC').all()) {
+    for (const e of db.prepare('SELECT * FROM employees WHERE company_id = ? ORDER BY employee_code ASC').all(companyId)) {
       sHr.addRow({
         code: String(e.employee_code),
         name: String(e.full_name),
@@ -458,40 +467,57 @@ adminRouter.get('/reports/export/xlsx', requirePermission('reports', 'export'), 
 });
 
 // --- ADMINISTRATION ---
-adminRouter.get('/admin/overview', requirePermission('admin', 'view'), (_req, res) => {
+adminRouter.get('/admin/overview', requirePermission('admin', 'view'), (req, res) => {
   const db = getDb();
-  const users = db.prepare('SELECT * FROM users ORDER BY created_at ASC').all().map(mapUserRow);
+  const companyId = getActiveCompanyId(req);
+  const users = db
+    .prepare(
+      `SELECT u.*
+       FROM users u
+       JOIN company_memberships m ON m.user_id = u.id
+       WHERE m.company_id = ?
+       ORDER BY u.created_at ASC`
+    )
+    .all(companyId)
+    .map(mapUserRow);
+  const activeCompanyRow = db.prepare('SELECT * FROM companies WHERE id = ?').get(companyId) as Record<string, unknown> | undefined;
   const company = db.prepare('SELECT * FROM company_settings WHERE id = ?').get('default') as Record<string, unknown>;
-  const auditEvents = db.prepare('SELECT * FROM audit_events ORDER BY created_at DESC LIMIT 80').all().map((a) => ({
-    id: String(a.id),
-    actorName: String(a.actor_name),
-    actorRole: String(a.actor_role),
-    action: String(a.action),
-    entityType: String(a.entity_type),
-    entityId: String(a.entity_id),
-    summary: String(a.summary),
-    createdAt: String(a.created_at),
-  }));
-  const backups = db.prepare('SELECT * FROM backup_records ORDER BY created_at DESC').all().map((b) => ({
-    fileName: String(b.file_name),
-    sizeBytes: Number(b.size_bytes),
-    sha256: String(b.sha256),
-    createdAt: String(b.created_at),
-  }));
+  const auditEvents = db
+    .prepare('SELECT * FROM audit_events WHERE company_id = ? ORDER BY created_at DESC LIMIT 80')
+    .all(companyId)
+    .map((a) => ({
+      id: String(a.id),
+      actorName: String(a.actor_name),
+      actorRole: String(a.actor_role),
+      action: String(a.action),
+      entityType: String(a.entity_type),
+      entityId: String(a.entity_id),
+      summary: String(a.summary),
+      createdAt: String(a.created_at),
+    }));
+  const backups =
+    req.auth!.user.role === 'OWNER'
+      ? db.prepare('SELECT * FROM backup_records ORDER BY created_at DESC').all().map((b) => ({
+          fileName: String(b.file_name),
+          sizeBytes: Number(b.size_bytes),
+          sha256: String(b.sha256),
+          createdAt: String(b.created_at),
+        }))
+      : [];
 
   res.json({
     company: {
-      companyName: String(company.company_name),
-      legalForm: String(company.legal_form),
-      taxId: String(company.tax_id),
-      address: String(company.address),
-      phone: String(company.phone),
-      email: String(company.email),
-      currency: String(company.currency),
-      defaultTvaBps: Number(company.default_tva_bps),
-      defaultLanguage: String(company.default_language),
-      autoBackupEnabled: Number(company.auto_backup_enabled ?? 1) === 1,
-      autoBackupIntervalHours: Number(company.auto_backup_interval_hours ?? 24),
+      companyName: String(activeCompanyRow?.name || company.company_name),
+      legalForm: String(activeCompanyRow?.legal_form || company.legal_form),
+      taxId: String(activeCompanyRow?.nif || company.tax_id),
+      address: String(activeCompanyRow?.address || company.address),
+      phone: String(activeCompanyRow?.phone || company.phone),
+      email: String(activeCompanyRow?.email || company.email),
+      currency: String(activeCompanyRow?.currency || company.currency),
+      defaultTvaBps: Number(activeCompanyRow?.default_tva_bps ?? company.default_tva_bps),
+      defaultLanguage: String(activeCompanyRow?.default_language || company.default_language),
+      autoBackupEnabled: Number(activeCompanyRow?.auto_backup_enabled ?? company.auto_backup_enabled ?? 1) === 1,
+      autoBackupIntervalHours: Number(activeCompanyRow?.auto_backup_interval_hours ?? company.auto_backup_interval_hours ?? 24),
     },
     users,
     auditEvents,
@@ -517,15 +543,17 @@ adminRouter.patch('/admin/company', requirePermission('admin', 'manage'), (req, 
     return;
   }
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const now = new Date().toISOString();
   db.prepare(
-    `UPDATE company_settings
-     SET company_name = ?, legal_form = COALESCE(?, legal_form), tax_id = COALESCE(?, tax_id),
+    `UPDATE companies
+     SET name = ?, legal_form = COALESCE(?, legal_form), nif = COALESCE(?, nif),
          address = COALESCE(?, address), phone = COALESCE(?, phone), email = COALESCE(?, email),
          default_tva_bps = COALESCE(?, default_tva_bps),
          auto_backup_enabled = COALESCE(?, auto_backup_enabled),
          auto_backup_interval_hours = COALESCE(?, auto_backup_interval_hours),
          updated_at = ?
-     WHERE id = 'default'`
+     WHERE id = ?`
   ).run(
     parsed.data.companyName.trim(),
     parsed.data.legalForm ?? null,
@@ -536,9 +564,33 @@ adminRouter.patch('/admin/company', requirePermission('admin', 'manage'), (req, 
     parsed.data.defaultTvaBps ?? null,
     parsed.data.autoBackupEnabled === undefined ? null : parsed.data.autoBackupEnabled ? 1 : 0,
     parsed.data.autoBackupIntervalHours ?? null,
-    new Date().toISOString()
+    now,
+    companyId
   );
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'COMPANY_UPDATED', 'company', 'default', 'Mise à jour des informations et paramètres de sauvegarde.');
+  if (companyId === 'default') {
+    db.prepare(
+      `UPDATE company_settings
+       SET company_name = ?, legal_form = COALESCE(?, legal_form), tax_id = COALESCE(?, tax_id),
+           address = COALESCE(?, address), phone = COALESCE(?, phone), email = COALESCE(?, email),
+           default_tva_bps = COALESCE(?, default_tva_bps),
+           auto_backup_enabled = COALESCE(?, auto_backup_enabled),
+           auto_backup_interval_hours = COALESCE(?, auto_backup_interval_hours),
+           updated_at = ?
+       WHERE id = 'default'`
+    ).run(
+      parsed.data.companyName.trim(),
+      parsed.data.legalForm ?? null,
+      parsed.data.taxId ?? null,
+      parsed.data.address ?? null,
+      parsed.data.phone ?? null,
+      parsed.data.email ?? null,
+      parsed.data.defaultTvaBps ?? null,
+      parsed.data.autoBackupEnabled === undefined ? null : parsed.data.autoBackupEnabled ? 1 : 0,
+      parsed.data.autoBackupIntervalHours ?? null,
+      now
+    );
+  }
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'COMPANY_UPDATED', 'company', companyId, 'Mise à jour des informations et paramètres de sauvegarde.', { companyId, sessionId: req.auth?.sessionId });
   res.json({ ok: true });
 });
 
@@ -565,16 +617,22 @@ adminRouter.post('/admin/users', requirePermission('admin', 'manage'), (req, res
     .join('')
     .toUpperCase()
     .slice(0, 2);
+  const companyId = getActiveCompanyId(req);
+  const now = new Date().toISOString();
   try {
     db.prepare(
       `INSERT INTO users (id, email, full_name, role, title, phone, avatar_initials, password_salt, password_hash, is_active, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-    ).run(id, parsed.data.email.trim().toLowerCase(), parsed.data.fullName.trim(), parsed.data.role, parsed.data.title.trim(), parsed.data.phone || '', initials, salt, hash, new Date().toISOString());
+    ).run(id, parsed.data.email.trim().toLowerCase(), parsed.data.fullName.trim(), parsed.data.role, parsed.data.title.trim(), parsed.data.phone || '', initials, salt, hash, now);
+    db.prepare(
+      `INSERT OR IGNORE INTO company_memberships (user_id, company_id, role, created_at)
+       VALUES (?, ?, ?, ?)`
+    ).run(id, companyId, parsed.data.role, now);
   } catch {
     res.status(409).json({ error: 'Un compte existe déjà avec cette adresse e-mail.' });
     return;
   }
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_CREATED', 'user', id, `Création du compte ${parsed.data.fullName.trim()} (${parsed.data.role}).`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_CREATED', 'user', id, `Création du compte ${parsed.data.fullName.trim()} (${parsed.data.role}).`, { companyId, sessionId: req.auth?.sessionId });
   res.status(201).json({ id });
 });
 
@@ -594,9 +652,17 @@ adminRouter.patch('/admin/users/:id', requirePermission('admin', 'manage'), (req
   }
 
   const db = getDb();
-  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const companyId = getActiveCompanyId(req);
+  const target = db
+    .prepare(
+      `SELECT u.*
+       FROM users u
+       JOIN company_memberships m ON m.user_id = u.id
+       WHERE u.id = ? AND m.company_id = ?`
+    )
+    .get(id, companyId) as Record<string, unknown> | undefined;
   if (!target) {
-    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    res.status(404).json({ error: 'Utilisateur introuvable dans cette société.' });
     return;
   }
   const targetRole = String(target.role);
@@ -644,7 +710,8 @@ adminRouter.patch('/admin/users/:id', requirePermission('admin', 'manage'), (req
     'USER_UPDATED',
     'user',
     id,
-    `Modification du compte ${nextName} (${parsed.data.role}).`
+    `Modification du compte ${nextName} (${parsed.data.role}).`,
+    { companyId, sessionId: req.auth?.sessionId }
   );
   const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(id) as Record<string, unknown>;
   res.json(mapUserRow(updated));
@@ -657,11 +724,17 @@ adminRouter.patch('/admin/users/:id/toggle', requirePermission('admin', 'manage'
     return;
   }
   const db = getDb();
-  const user = db.prepare('SELECT role, is_active, full_name FROM users WHERE id = ?').get(id) as
-    | { role: string; is_active: number; full_name: string }
-    | undefined;
+  const companyId = getActiveCompanyId(req);
+  const user = db
+    .prepare(
+      `SELECT u.role, u.is_active, u.full_name
+       FROM users u
+       JOIN company_memberships m ON m.user_id = u.id
+       WHERE u.id = ? AND m.company_id = ?`
+    )
+    .get(id, companyId) as { role: string; is_active: number; full_name: string } | undefined;
   if (!user) {
-    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    res.status(404).json({ error: 'Utilisateur introuvable dans cette société.' });
     return;
   }
   if (user.role === 'OWNER' && req.auth!.user.role !== 'OWNER') {
@@ -673,7 +746,7 @@ adminRouter.patch('/admin/users/:id/toggle', requirePermission('admin', 'manage'
   if (nextActive === 0) {
     db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(new Date().toISOString(), id);
   }
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, nextActive ? 'USER_ACTIVATED' : 'USER_DISABLED', 'user', id, `${nextActive ? 'Réactivation' : 'Désactivation'} de ${user.full_name}.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, nextActive ? 'USER_ACTIVATED' : 'USER_DISABLED', 'user', id, `${nextActive ? 'Réactivation' : 'Désactivation'} de ${user.full_name}.`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ ok: true, isActive: Boolean(nextActive) });
 });
 
@@ -688,11 +761,17 @@ adminRouter.post('/admin/users/:id/reset-password', requirePermission('admin', '
     return;
   }
   const db = getDb();
-  const target = db.prepare('SELECT id, role, full_name FROM users WHERE id = ?').get(id) as
-    | { id: string; role: string; full_name: string }
-    | undefined;
+  const companyId = getActiveCompanyId(req);
+  const target = db
+    .prepare(
+      `SELECT u.id, u.role, u.full_name
+       FROM users u
+       JOIN company_memberships m ON m.user_id = u.id
+       WHERE u.id = ? AND m.company_id = ?`
+    )
+    .get(id, companyId) as { id: string; role: string; full_name: string } | undefined;
   if (!target) {
-    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    res.status(404).json({ error: 'Utilisateur introuvable dans cette société.' });
     return;
   }
   if (target.role === 'OWNER' && req.auth!.user.role !== 'OWNER') {
@@ -702,7 +781,7 @@ adminRouter.post('/admin/users/:id/reset-password', requirePermission('admin', '
   const { salt, hash } = hashPassword(parsed.data.newPassword);
   db.prepare('UPDATE users SET password_salt = ?, password_hash = ? WHERE id = ?').run(salt, hash, id);
   db.prepare('UPDATE sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL').run(new Date().toISOString(), id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_PASSWORD_RESET', 'user', id, `Réinitialisation sécurisée du mot de passe de ${target.full_name} et révocation de ses sessions.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_PASSWORD_RESET', 'user', id, `Réinitialisation sécurisée du mot de passe de ${target.full_name} et révocation de ses sessions.`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ ok: true });
 });
 
@@ -713,32 +792,63 @@ adminRouter.delete('/admin/users/:id', requirePermission('admin', 'manage'), (re
     return;
   }
   const db = getDb();
-  const user = db.prepare('SELECT id, role, full_name FROM users WHERE id = ?').get(id) as
-    | { id: string; role: string; full_name: string }
-    | undefined;
+  const companyId = getActiveCompanyId(req);
+  const user = db
+    .prepare(
+      `SELECT u.id, u.role, u.full_name
+       FROM users u
+       JOIN company_memberships m ON m.user_id = u.id
+       WHERE u.id = ? AND m.company_id = ?`
+    )
+    .get(id, companyId) as { id: string; role: string; full_name: string } | undefined;
   if (!user) {
-    res.status(404).json({ error: 'Utilisateur introuvable.' });
+    res.status(404).json({ error: 'Utilisateur introuvable dans cette société.' });
     return;
   }
   if (user.role === 'OWNER') {
     res.status(403).json({ error: 'Le compte Propriétaire ne peut pas être supprimé.' });
     return;
   }
-  const projCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE manager_id = ?').get(id) as { cnt: number }).cnt);
-  const taskCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM tasks WHERE assignee_id = ?').get(id) as { cnt: number }).cnt);
+  const otherMemberships = Number(
+    (db.prepare('SELECT COUNT(*) AS cnt FROM company_memberships WHERE user_id = ? AND company_id != ?').get(id, companyId) as { cnt: number }).cnt
+  );
+  if (otherMemberships > 0 && req.auth!.user.role !== 'OWNER') {
+    res.status(409).json({
+      error: `Impossible de supprimer « ${user.full_name} » : ce compte est rattaché à d’autres sociétés.`,
+    });
+    return;
+  }
+  const projCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE manager_id = ? AND company_id = ?').get(id, companyId) as { cnt: number }).cnt);
+  const taskCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM tasks WHERE assignee_id = ? AND company_id = ?').get(id, companyId) as { cnt: number }).cnt);
   if (projCount > 0 || taskCount > 0) {
     res.status(409).json({
       error: `Impossible de supprimer « ${user.full_name} » : affecté à des chantiers ou tâches. Suspendez plutôt ce compte pour préserver l’historique.`,
     });
     return;
   }
-  db.prepare('DELETE FROM users WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_DELETED', 'user', id, `Suppression du compte ${user.full_name}.`);
+  db.prepare('DELETE FROM company_memberships WHERE user_id = ? AND company_id = ?').run(id, companyId);
+  if (otherMemberships === 0) {
+    db.prepare('DELETE FROM users WHERE id = ?').run(id);
+  }
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'USER_DELETED', 'user', id, `Suppression du compte ${user.full_name}.`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ deleted: true, id });
 });
 
 // --- BACKUPS & RESTORE (Real SQLite online backup + uploaded files + integrity verification) ---
+// Global database snapshots include all companies; restrict strictly to OWNER role.
+function requireOwnerForGlobalBackup(req: Parameters<Parameters<typeof adminRouter.post>[1]>[0], res: Parameters<Parameters<typeof adminRouter.post>[1]>[1]): boolean {
+  if (req.auth?.user.role !== 'OWNER') {
+    res.status(403).json({
+      error: 'Accès refusé : les sauvegardes globales de la base de données sont réservées au Propriétaire.',
+    });
+    return false;
+  }
+  return true;
+}
+
 adminRouter.post('/admin/backups', requirePermission('admin', 'manage'), async (req, res) => {
+  if (!requireOwnerForGlobalBackup(req, res)) return;
+  const companyId = getActiveCompanyId(req);
   try {
     const entry = await createDatabaseBackup('erp');
     logAudit(
@@ -747,7 +857,8 @@ adminRouter.post('/admin/backups', requirePermission('admin', 'manage'), async (
       'BACKUP_CREATED',
       'backup',
       entry.fileName,
-      `Sauvegarde créée (${entry.sizeBytes} octets, ${entry.uploadedFileCount} fichier(s) joint(s)).`
+      `Sauvegarde créée (${entry.sizeBytes} octets, ${entry.uploadedFileCount} fichier(s) joint(s)).`,
+      { companyId, sessionId: req.auth?.sessionId }
     );
     res.status(201).json(entry);
   } catch (err) {
@@ -757,6 +868,7 @@ adminRouter.post('/admin/backups', requirePermission('admin', 'manage'), async (
 });
 
 adminRouter.post('/admin/backups/:fileName/verify', requirePermission('admin', 'manage'), (req, res) => {
+  if (!requireOwnerForGlobalBackup(req, res)) return;
   try {
     const result = verifyBackupIntegrity(String(req.params.fileName));
     res.json(result);
@@ -767,6 +879,8 @@ adminRouter.post('/admin/backups/:fileName/verify', requirePermission('admin', '
 });
 
 adminRouter.get('/admin/backups/:fileName/download', requirePermission('admin', 'manage'), (req, res) => {
+  if (!requireOwnerForGlobalBackup(req, res)) return;
+  const companyId = getActiveCompanyId(req);
   const safeName = path.basename(String(req.params.fileName));
   const fullPath = path.resolve(BACKUP_DIR, safeName);
   if (!fullPath.startsWith(BACKUP_DIR + path.sep) || !fs.existsSync(fullPath)) {
@@ -777,10 +891,12 @@ adminRouter.get('/admin/backups/:fileName/download', requirePermission('admin', 
   res.setHeader('Content-Type', 'application/octet-stream');
   res.setHeader('Content-Disposition', `attachment; filename="${sanitizeFileName(safeName)}"`);
   fs.createReadStream(fullPath).pipe(res);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_DOWNLOADED', 'backup', safeName, `Téléchargement de la sauvegarde ${safeName}.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_DOWNLOADED', 'backup', safeName, `Téléchargement de la sauvegarde ${safeName}.`, { companyId, sessionId: req.auth?.sessionId });
 });
 
 adminRouter.post('/admin/backups/:fileName/restore', requirePermission('admin', 'manage'), async (req, res) => {
+  if (!requireOwnerForGlobalBackup(req, res)) return;
+  const companyId = getActiveCompanyId(req);
   try {
     const result = await restoreFromBackup(String(req.params.fileName));
     logAudit(
@@ -789,7 +905,8 @@ adminRouter.post('/admin/backups/:fileName/restore', requirePermission('admin', 
       'BACKUP_RESTORED',
       'backup',
       result.restoredFrom,
-      `Restauration vérifiée (${result.tableCount} tables, ${result.restoredFiles} fichier(s), instantané de sécurité : ${result.safetyBackup}).`
+      `Restauration vérifiée (${result.tableCount} tables, ${result.restoredFiles} fichier(s), instantané de sécurité : ${result.safetyBackup}).`,
+      { companyId, sessionId: req.auth?.sessionId }
     );
     res.json(result);
   } catch (err) {
@@ -799,9 +916,11 @@ adminRouter.post('/admin/backups/:fileName/restore', requirePermission('admin', 
 });
 
 adminRouter.delete('/admin/backups/:fileName', requirePermission('admin', 'manage'), (req, res) => {
+  if (!requireOwnerForGlobalBackup(req, res)) return;
+  const companyId = getActiveCompanyId(req);
   try {
     const result = deleteBackup(String(req.params.fileName));
-    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_DELETED', 'backup', result.fileName, `Suppression de la sauvegarde ${result.fileName}.`);
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'BACKUP_DELETED', 'backup', result.fileName, `Suppression de la sauvegarde ${result.fileName}.`, { companyId, sessionId: req.auth?.sessionId });
     res.json(result);
   } catch (err) {
     const raw = err instanceof Error ? err.message : '';

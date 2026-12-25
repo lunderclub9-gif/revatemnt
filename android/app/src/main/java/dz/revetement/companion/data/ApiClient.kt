@@ -134,13 +134,7 @@ class ApiClient(private val sessionStore: SessionStore) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
         // zrok free public shares may show an interstitial to browser-like clients.
-        // This native API client explicitly identifies itself as a non-interactive client.
-        .addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("skip_zrok_interstitial", "1")
-                .build()
-            chain.proceed(request)
-        }
+        // Standard commercial client: connect directly to the company-configured HTTPS endpoint.
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .writeTimeout(25, TimeUnit.SECONDS)

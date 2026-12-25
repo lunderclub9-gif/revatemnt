@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
 import { getDb, logAudit, UPLOAD_DIR } from '../db';
-import { requireAuth, requirePermission } from '../auth';
+import { getActiveCompanyId, requireAuth, requirePermission } from '../auth';
 import { canAccessDocumentLevel } from '../../src/domain/rbac';
 import { runMonitoringChecks } from '../monitor';
 import { sanitizeFileName, validateUploadedFileContent } from '../security';
@@ -38,6 +38,36 @@ function extractBase64Payload(data: { contentBase64?: string; base64Data?: strin
   if (!raw || typeof raw !== 'string' || raw.trim().length === 0) return null;
   const idx = raw.indexOf(',');
   return idx >= 0 && raw.slice(0, idx).includes(';base64') ? raw.slice(idx + 1) : raw;
+}
+
+async function writeFileAtomically(targetPath: string, buffer: Buffer): Promise<void> {
+  await fs.promises.mkdir(UPLOAD_DIR, { recursive: true });
+  const baseName = path.basename(targetPath);
+  const tmpPath = path.resolve(UPLOAD_DIR, `.${baseName}.${crypto.randomUUID()}.tmp`);
+  if (!targetPath.startsWith(UPLOAD_DIR + path.sep) || !tmpPath.startsWith(UPLOAD_DIR + path.sep)) {
+    throw new Error('Chemin de fichier hors du répertoire autorisé.');
+  }
+  try {
+    const handle = await fs.promises.open(tmpPath, 'w', 0o600);
+    try {
+      await handle.writeFile(buffer);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await fs.promises.rename(tmpPath, targetPath);
+  } catch (err) {
+    await fs.promises.unlink(tmpPath).catch(() => { /* ignore cleanup error */ });
+    throw err;
+  }
+}
+
+function runMonitoringChecksSafely(context: string): void {
+  try {
+    runMonitoringChecks();
+  } catch (err) {
+    console.warn(`[REVÊTEMENT] Erreur vérification rappels (${context}):`, err instanceof Error ? err.message : err);
+  }
 }
 
 function mapDocRow(d: Record<string, unknown>) {
@@ -77,9 +107,10 @@ documentsRouter.get('/documents', requirePermission('documents', 'view'), (req, 
   const expiringOnly = req.query.expiringOnly === 'true';
   const role = req.auth!.user.role;
 
+  const companyId = getActiveCompanyId(req);
   const rows = db
-    .prepare('SELECT * FROM documents WHERE is_trashed = ? ORDER BY COALESCE(updated_at, created_at) DESC')
-    .all(showTrashed ? 1 : 0);
+    .prepare('SELECT * FROM documents WHERE company_id = ? AND is_trashed = ? ORDER BY COALESCE(updated_at, created_at) DESC')
+    .all(companyId, showTrashed ? 1 : 0);
 
   const todayPlus30 = new Date();
   todayPlus30.setDate(todayPlus30.getDate() + 30);
@@ -152,12 +183,13 @@ documentsRouter.post('/documents', requirePermission('documents', 'create'), asy
   }
 
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const requestedDocumentId = parsed.data.clientDocumentId;
   if (requestedDocumentId) {
-    const existing = db.prepare('SELECT id, uploaded_by, size_bytes, mime_type FROM documents WHERE id = ?')
+    const existing = db.prepare('SELECT id, company_id, uploaded_by, size_bytes, mime_type FROM documents WHERE id = ?')
       .get(requestedDocumentId) as Record<string, unknown> | undefined;
     if (existing) {
-      if (String(existing.uploaded_by) !== req.auth!.user.fullName) {
+      if (String(existing.company_id) !== companyId || String(existing.uploaded_by) !== req.auth!.user.fullName) {
         res.status(409).json({ error: 'Identifiant de téléversement déjà utilisé.' });
         return;
       }
@@ -179,21 +211,25 @@ documentsRouter.post('/documents', requirePermission('documents', 'create'), asy
     return;
   }
 
-  const tempPath = `${targetPath}.part-${crypto.randomUUID()}`;
+  try {
+    await writeFileAtomically(targetPath, buffer);
+  } catch (err) {
+    console.error('[REVÊTEMENT] Erreur écriture document:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible d’enregistrer le fichier sur le serveur.' });
+    return;
+  }
+
   const resolvedMime = contentCheck.detectedMimeType || parsed.data.mimeType || 'application/octet-stream';
   const isImage = resolvedMime.startsWith('image/');
   const now = new Date().toISOString();
 
   try {
-    // Keep file I/O off the event loop and publish only a complete file.
-    await fs.promises.writeFile(tempPath, buffer, { flag: 'wx' });
-    await fs.promises.rename(tempPath, targetPath);
-
     db.prepare(
-      `INSERT INTO documents (id, title, category, file_name, stored_path, mime_type, size_bytes, linked_type, linked_id, linked_label, version, uploaded_by, access_level, is_archived, is_trashed, preview_url, expires_at, description, tags, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO documents (id, company_id, title, category, file_name, stored_path, mime_type, size_bytes, linked_type, linked_id, linked_label, version, uploaded_by, access_level, is_archived, is_trashed, preview_url, expires_at, description, tags, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
+      companyId,
       parsed.data.title.trim(),
       parsed.data.category,
       sanitizeFileName(parsed.data.fileName),
@@ -212,23 +248,19 @@ documentsRouter.post('/documents', requirePermission('documents', 'create'), asy
       now,
       now
     );
-  } catch (error) {
-    await Promise.all([
-      fs.promises.unlink(tempPath).catch(() => undefined),
-      fs.promises.unlink(targetPath).catch(() => undefined),
-    ]);
-    console.error('[REVÊTEMENT] Échec du téléversement du document:', error instanceof Error ? error.message : String(error));
-    res.status(500).json({ error: 'Le fichier n’a pas pu être enregistré. Le serveur reste disponible.' });
+  } catch (err) {
+    await fs.promises.unlink(targetPath).catch(() => { /* ignore cleanup error */ });
+    console.error('[REVÊTEMENT] Erreur enregistrement métadonnées document:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible d’enregistrer le document dans la base de données.' });
     return;
   }
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_UPLOADED', 'document', id, `Téléversement « ${parsed.data.title.trim()} » (${buffer.length} o).`);
-  // Reminder evaluation must never turn a successfully saved upload into a failed request.
   try {
-    runMonitoringChecks();
-  } catch (error) {
-    console.error('[REVÊTEMENT] Vérification des rappels après téléversement échouée:', error instanceof Error ? error.message : String(error));
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_UPLOADED', 'document', id, `Téléversement « ${parsed.data.title.trim()} » (${buffer.length} o).`, { companyId, sessionId: req.auth?.sessionId });
+  } catch (err) {
+    console.warn('[REVÊTEMENT] Erreur journalisation upload:', err instanceof Error ? err.message : err);
   }
+  runMonitoringChecksSafely('upload');
   res.status(201).json({ id, sizeBytes: buffer.length, mimeType: resolvedMime });
 });
 
@@ -252,7 +284,8 @@ documentsRouter.patch('/documents/:id', requirePermission('documents', 'edit'), 
   }
 
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Document introuvable.' });
     return;
@@ -274,7 +307,7 @@ documentsRouter.patch('/documents/:id', requirePermission('documents', 'edit'), 
   db.prepare(
     `UPDATE documents
      SET title = ?, category = ?, linked_type = ?, linked_id = ?, linked_label = ?, access_level = ?, expires_at = ?, description = ?, tags = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ? AND company_id = ?`
   ).run(
     d.title ?? String(existing.title),
     nextCategory,
@@ -286,11 +319,12 @@ documentsRouter.patch('/documents/:id', requirePermission('documents', 'edit'), 
     d.description !== undefined ? d.description.trim() : String(existing.description || ''),
     d.tags !== undefined ? d.tags.trim() : String(existing.tags || ''),
     now,
-    id
+    id,
+    companyId
   );
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_UPDATED', 'document', id, `Mise à jour des métadonnées de « ${d.title ?? String(existing.title)} ».`);
-  runMonitoringChecks();
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_UPDATED', 'document', id, `Mise à jour des métadonnées de « ${d.title ?? String(existing.title)} ».`, { companyId, sessionId: req.auth?.sessionId });
+  runMonitoringChecksSafely('update');
   res.json({ ok: true, id });
 });
 
@@ -330,7 +364,8 @@ documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'e
   }
 
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM documents WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Document introuvable.' });
     return;
@@ -349,24 +384,17 @@ documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'e
     return;
   }
 
-  const tempPath = `${targetPath}.part-${crypto.randomUUID()}`;
+  try {
+    await writeFileAtomically(targetPath, buffer);
+  } catch (err) {
+    console.error('[REVÊTEMENT] Erreur écriture remplacement document:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible d’enregistrer la nouvelle version du fichier.' });
+    return;
+  }
+
   const now = new Date().toISOString();
   const resolvedMime = contentCheck.detectedMimeType || parsed.data.mimeType || 'application/octet-stream';
   const isImage = resolvedMime.startsWith('image/');
-
-  try {
-    // Write a complete replacement asynchronously before changing the active DB record.
-    await fs.promises.writeFile(tempPath, buffer, { flag: 'wx' });
-    await fs.promises.rename(tempPath, targetPath);
-  } catch (error) {
-    await Promise.all([
-      fs.promises.unlink(tempPath).catch(() => undefined),
-      fs.promises.unlink(targetPath).catch(() => undefined),
-    ]);
-    console.error('[REVÊTEMENT] Échec de préparation du remplacement:', error instanceof Error ? error.message : String(error));
-    res.status(500).json({ error: 'Le nouveau fichier n’a pas pu être enregistré. La version actuelle est conservée.' });
-    return;
-  }
 
   db.exec('BEGIN IMMEDIATE;');
   try {
@@ -390,7 +418,7 @@ documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'e
     db.prepare(
       `UPDATE documents
        SET file_name = ?, stored_path = ?, mime_type = ?, size_bytes = ?, version = ?, uploaded_by = ?, preview_url = ?, expires_at = ?, updated_at = ?
-       WHERE id = ?`
+       WHERE id = ? AND company_id = ?`
     ).run(
       sanitizeFileName(parsed.data.fileName),
       safeStoredName,
@@ -401,30 +429,32 @@ documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'e
       isImage ? `/api/documents/${id}/download` : null,
       parsed.data.expiresAt === undefined ? (existing.expires_at ? String(existing.expires_at) : null) : parsed.data.expiresAt,
       now,
-      id
+      id,
+      companyId
     );
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
-    await fs.promises.unlink(targetPath).catch(() => undefined);
+    await fs.promises.unlink(targetPath).catch(() => { /* ignore */ });
     console.error('[REVÊTEMENT] Erreur remplacement document:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Impossible de remplacer le document pour le moment.' });
     return;
   }
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_VERSIONED', 'document', id, `Nouvelle version v${nextVersion} pour « ${String(existing.title)} ».`);
   try {
-    runMonitoringChecks();
-  } catch (error) {
-    console.error('[REVÊTEMENT] Vérification des rappels après remplacement échouée:', error instanceof Error ? error.message : String(error));
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_VERSIONED', 'document', id, `Nouvelle version v${nextVersion} pour « ${String(existing.title)} ».`, { companyId, sessionId: req.auth?.sessionId });
+  } catch (err) {
+    console.warn('[REVÊTEMENT] Erreur journalisation remplacement:', err instanceof Error ? err.message : err);
   }
+  runMonitoringChecksSafely('replace');
   res.json({ ok: true, id, version: nextVersion, mimeType: resolvedMime });
 });
 
 documentsRouter.get('/documents/:id/versions', requirePermission('documents', 'view'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const doc = db.prepare('SELECT access_level FROM documents WHERE id = ?').get(id) as { access_level: string } | undefined;
+  const doc = db.prepare('SELECT access_level FROM documents WHERE id = ? AND company_id = ?').get(id, companyId) as { access_level: string } | undefined;
   if (!doc) {
     res.status(404).json({ error: 'Document introuvable.' });
     return;
@@ -452,8 +482,9 @@ documentsRouter.get('/documents/:id/versions', requirePermission('documents', 'v
 documentsRouter.get('/documents/:id/versions/:versionId/download', requirePermission('documents', 'view'), (req, res) => {
   const id = String(req.params.id);
   const versionId = String(req.params.versionId);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const doc = db.prepare('SELECT access_level FROM documents WHERE id = ?').get(id) as { access_level: string } | undefined;
+  const doc = db.prepare('SELECT access_level FROM documents WHERE id = ? AND company_id = ?').get(id, companyId) as { access_level: string } | undefined;
   if (!doc) {
     res.status(404).json({ error: 'Document introuvable.' });
     return;
@@ -481,8 +512,9 @@ documentsRouter.get('/documents/:id/versions/:versionId/download', requirePermis
 });
 
 documentsRouter.get('/documents/:id/download', requirePermission('documents', 'view'), (req, res) => {
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const doc = db.prepare('SELECT * FROM documents WHERE id = ?').get(String(req.params.id)) as Record<string, unknown> | undefined;
+  const doc = db.prepare('SELECT * FROM documents WHERE id = ? AND company_id = ?').get(String(req.params.id), companyId) as Record<string, unknown> | undefined;
   if (!doc) {
     res.status(404).json({ error: 'Document introuvable.' });
     return;
@@ -524,8 +556,9 @@ documentsRouter.patch('/documents/:id/trash', requirePermission('documents', 'ar
     return;
   }
 
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const doc = db.prepare('SELECT id, title, access_level FROM documents WHERE id = ?').get(id) as
+  const doc = db.prepare('SELECT id, title, access_level FROM documents WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; title: string; access_level: string }
     | undefined;
   if (!doc) {
@@ -538,22 +571,24 @@ documentsRouter.patch('/documents/:id/trash', requirePermission('documents', 'ar
   }
 
   const trashed = nextFlag ? 1 : 0;
-  db.prepare('UPDATE documents SET is_trashed = ?, updated_at = ? WHERE id = ?').run(trashed, new Date().toISOString(), id);
+  db.prepare('UPDATE documents SET is_trashed = ?, updated_at = ? WHERE id = ? AND company_id = ?').run(trashed, new Date().toISOString(), id, companyId);
   logAudit(
     req.auth!.user.fullName,
     req.auth!.user.role,
     trashed ? 'DOCUMENT_TRASHED' : 'DOCUMENT_RESTORED',
     'document',
     id,
-    trashed ? `Document « ${doc.title} » placé en corbeille récupérable.` : `Document « ${doc.title} » restauré depuis la corbeille.`
+    trashed ? `Document « ${doc.title} » placé en corbeille récupérable.` : `Document « ${doc.title} » restauré depuis la corbeille.`,
+    { companyId, sessionId: req.auth?.sessionId }
   );
   res.json({ ok: true, id, isTrashed: nextFlag });
 });
 
 documentsRouter.delete('/documents/:id', requirePermission('documents', 'delete'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const doc = db.prepare('SELECT id, title, stored_path, access_level, is_trashed FROM documents WHERE id = ?').get(id) as
+  const doc = db.prepare('SELECT id, title, stored_path, access_level, is_trashed FROM documents WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; title: string; stored_path: string | null; access_level: string; is_trashed: number }
     | undefined;
   if (!doc) {
@@ -579,7 +614,7 @@ documentsRouter.delete('/documents/:id', requirePermission('documents', 'delete'
       try { fs.unlinkSync(safePath); } catch { /* ignore */ }
     }
   }
-  db.prepare('DELETE FROM documents WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_DELETED', 'document', id, `Suppression définitive du document « ${doc.title} ».`);
+  db.prepare('DELETE FROM documents WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_DELETED', 'document', id, `Suppression définitive du document « ${doc.title} ».`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ deleted: true, id });
 });

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router, type Request, type Response } from 'express';
 import { z } from 'zod';
 import { createNotification, getDb, logAudit } from '../db';
-import { requireAuth, requirePermission } from '../auth';
+import { getActiveCompanyId, requireAuth, requirePermission } from '../auth';
 import { canAccessDocumentLevel, canSeeCompanyFinancials, hasPermission } from '../../src/domain/rbac';
 import { canTransitionProject, canTransitionTask, computeOverallProgress, normalizeActivityKey } from '../../src/domain/workflow';
 import type { ProjectStatus, TaskStatus } from '../../src/types/domain';
@@ -87,6 +87,7 @@ function hydrateProjects(rows: Record<string, unknown>[], includeFinancials: boo
 // --- DASHBOARD / COMMAND CENTER ---
 coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const role = req.auth!.user.role;
   const showFinance = canSeeCompanyFinancials(role);
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -114,31 +115,32 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
     .prepare(
       `SELECT p.*, c.name AS customer_name, u.full_name AS manager_name
        FROM projects p
-       JOIN partners c ON c.id = p.customer_id
+       JOIN partners c ON c.id = p.customer_id AND c.company_id = p.company_id
        JOIN users u ON u.id = p.manager_id
+       WHERE p.company_id = ?
        ORDER BY p.due_date ASC`
     )
-    .all();
+    .all(companyId);
   const projects = hydrateProjects(projectRows, showFinance);
 
   const activeProjects = projects.filter((p) => !['COMPLETED', 'ARCHIVED'].includes(p.status));
   const completedProjects = projects.filter((p) => p.status === 'COMPLETED').length;
   const delayedProjects = activeProjects.filter((p) => p.dueDate < todayIso);
 
-  const tasksOpen = (db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'DONE'").get() as { cnt: number }).cnt;
+  const tasksOpen = (db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE company_id = ? AND status != 'DONE'").get(companyId) as { cnt: number }).cnt;
   const overdueTasksCount = Number(
-    (db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'DONE' AND due_date < ?").get(todayIso) as { cnt: number }).cnt
+    (db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE company_id = ? AND status != 'DONE' AND due_date < ?").get(companyId, todayIso) as { cnt: number }).cnt
   );
   const myOpenTasks = (
-    db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE status != 'DONE' AND assignee_id = ?").get(req.auth!.user.id) as {
+    db.prepare("SELECT COUNT(*) AS cnt FROM tasks WHERE company_id = ? AND status != 'DONE' AND assignee_id = ?").get(companyId, req.auth!.user.id) as {
       cnt: number;
     }
   ).cnt;
   const pendingApprovals = (
-    db.prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE status = 'PENDING'").get() as { cnt: number }
+    db.prepare("SELECT COUNT(*) AS cnt FROM approvals WHERE company_id = ? AND status = 'PENDING'").get(companyId) as { cnt: number }
   ).cnt;
   const lowStockCount = (
-    db.prepare('SELECT COUNT(*) AS cnt FROM stock_products WHERE available_qty <= min_qty').get() as { cnt: number }
+    db.prepare('SELECT COUNT(*) AS cnt FROM stock_products WHERE company_id = ? AND available_qty <= min_qty').get(companyId) as { cnt: number }
   ).cnt;
 
   let revenueMinor = 0;
@@ -154,8 +156,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   let unpaidInvoices: unknown[] = [];
 
   if (showFinance) {
-    const invClauses = ["type = 'INVOICE'", "status != 'CANCELLED'"];
-    const invParams: string[] = [];
+    const invClauses = ['company_id = ?', "type = 'INVOICE'", "status != 'CANCELLED'"];
+    const invParams: string[] = [companyId];
     if (fromDate) {
       invClauses.push('issue_date >= ?');
       invParams.push(fromDate);
@@ -174,8 +176,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
     unpaidInvoicesMinor = Number(invSummary.unpaid);
 
     if (fromDate || toDate) {
-      const payClauses: string[] = [];
-      const payParams: string[] = [];
+      const payClauses: string[] = ['company_id = ?'];
+      const payParams: string[] = [companyId];
       if (fromDate) {
         payClauses.push('payment_date >= ?');
         payParams.push(fromDate);
@@ -194,13 +196,13 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
     overdueInvoicesCount = Number(
       (
         db
-          .prepare("SELECT COUNT(*) AS cnt FROM invoices WHERE type = 'INVOICE' AND paid_minor < total_ttc_minor AND due_date < ? AND status != 'CANCELLED'")
-          .get(todayIso) as { cnt: number }
+          .prepare("SELECT COUNT(*) AS cnt FROM invoices WHERE company_id = ? AND type = 'INVOICE' AND paid_minor < total_ttc_minor AND due_date < ? AND status != 'CANCELLED'")
+          .get(companyId, todayIso) as { cnt: number }
       ).cnt
     );
 
-    const expClauses: string[] = [];
-    const expParams: string[] = [];
+    const expClauses: string[] = ['company_id = ?'];
+    const expParams: string[] = [companyId];
     if (fromDate) {
       expClauses.push('expense_date >= ?');
       expParams.push(fromDate);
@@ -216,7 +218,7 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
            COALESCE(SUM(CASE WHEN status IN ('APPROVED','PAID') THEN amount_ht_minor ELSE 0 END), 0) AS confirmed_ht,
            COALESCE(SUM(CASE WHEN status = 'PENDING' THEN amount_ttc_minor ELSE 0 END), 0) AS pending_ttc,
            COALESCE(SUM(CASE WHEN status = 'REJECTED' THEN amount_ttc_minor ELSE 0 END), 0) AS rejected_ttc
-         FROM expenses${expClauses.length ? ` WHERE ${expClauses.join(' AND ')}` : ''}`
+         FROM expenses WHERE ${expClauses.join(' AND ')}`
       )
       .get(...expParams) as {
         confirmed_ttc: number;
@@ -229,16 +231,16 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
     pendingExpensesMinor = Number(expenseSummary.pending_ttc);
     rejectedExpensesMinor = Number(expenseSummary.rejected_ttc);
     cashBalanceMinor = Number(
-      (db.prepare('SELECT COALESCE(SUM(balance_minor), 0) AS s FROM bank_accounts').get() as { s: number }).s
+      (db.prepare('SELECT COALESCE(SUM(balance_minor), 0) AS s FROM bank_accounts WHERE company_id = ?').get(companyId) as { s: number }).s
     );
     unpaidInvoices = db
       .prepare(
         `SELECT i.id, i.number, i.due_date, i.status, i.total_ttc_minor, i.paid_minor, c.name AS customer_name
-         FROM invoices i JOIN partners c ON c.id = i.customer_id
-         WHERE i.type = 'INVOICE' AND i.paid_minor < i.total_ttc_minor AND i.status != 'CANCELLED'
+         FROM invoices i JOIN partners c ON c.id = i.customer_id AND c.company_id = i.company_id
+         WHERE i.company_id = ? AND i.type = 'INVOICE' AND i.paid_minor < i.total_ttc_minor AND i.status != 'CANCELLED'
          ORDER BY i.due_date ASC LIMIT 5`
       )
-      .all()
+      .all(companyId)
       .map((r) => ({
         id: String(r.id),
         number: String(r.number),
@@ -253,10 +255,11 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
 
   const upcomingEvents = db
     .prepare(
-      `SELECT e.*, p.name AS project_name FROM calendar_events e LEFT JOIN projects p ON p.id = e.project_id
+      `SELECT e.*, p.name AS project_name FROM calendar_events e LEFT JOIN projects p ON p.id = e.project_id AND p.company_id = e.company_id
+       WHERE e.company_id = ?
        ORDER BY e.start_at ASC LIMIT 4`
     )
-    .all()
+    .all(companyId)
     .map((e) => ({
       id: String(e.id),
       title: String(e.title),
@@ -267,14 +270,14 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
 
   const canSeeAdminAudit = ['OWNER', 'ADMIN'].includes(role);
   const recentAuditRows = canSeeAdminAudit
-    ? db.prepare('SELECT * FROM audit_events ORDER BY created_at DESC LIMIT 8').all()
+    ? db.prepare('SELECT * FROM audit_events WHERE company_id = ? ORDER BY created_at DESC LIMIT 8').all(companyId)
     : showFinance
     ? db
-        .prepare("SELECT * FROM audit_events WHERE entity_type NOT IN ('user','backup','company') ORDER BY created_at DESC LIMIT 8")
-        .all()
+        .prepare("SELECT * FROM audit_events WHERE company_id = ? AND entity_type NOT IN ('user','backup','company') ORDER BY created_at DESC LIMIT 8")
+        .all(companyId)
     : db
-        .prepare("SELECT * FROM audit_events WHERE entity_type IN ('project','task','document','activity','asset') ORDER BY created_at DESC LIMIT 8")
-        .all();
+        .prepare("SELECT * FROM audit_events WHERE company_id = ? AND entity_type IN ('project','task','document','activity','asset') ORDER BY created_at DESC LIMIT 8")
+        .all(companyId);
   const recentAudit = recentAuditRows.map((a) => ({
     id: String(a.id),
     actorName: String(a.actor_name),
@@ -288,12 +291,12 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   const priorityTasks = db
     .prepare(
       `SELECT t.*, p.name AS project_name, u.full_name AS assignee_name
-       FROM tasks t LEFT JOIN projects p ON p.id = t.project_id JOIN users u ON u.id = t.assignee_id
-       WHERE t.status != 'DONE'
+       FROM tasks t LEFT JOIN projects p ON p.id = t.project_id AND p.company_id = t.company_id JOIN users u ON u.id = t.assignee_id
+       WHERE t.company_id = ? AND t.status != 'DONE'
        ORDER BY CASE t.priority WHEN 'URGENT' THEN 0 WHEN 'HIGH' THEN 1 WHEN 'MEDIUM' THEN 2 ELSE 3 END, t.due_date ASC
        LIMIT 6`
     )
-    .all()
+    .all(companyId)
     .map((t) => ({
       id: String(t.id),
       title: String(t.title),
@@ -304,9 +307,16 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
       dueDate: String(t.due_date),
     }));
 
-  const company = db.prepare('SELECT company_name, currency FROM company_settings WHERE id = ?').get('default') as {
+  const activeCompanyRow = db.prepare('SELECT name, currency FROM companies WHERE id = ?').get(companyId) as
+    | { name: string; currency: string }
+    | undefined;
+  const legacyCompany = db.prepare('SELECT company_name, currency FROM company_settings WHERE id = ?').get('default') as {
     company_name: string;
     currency: string;
+  };
+  const company = {
+    company_name: activeCompanyRow?.name || legacyCompany.company_name,
+    currency: activeCompanyRow?.currency || legacyCompany.currency,
   };
 
   // --- Automated deadlines & alerts summary (pure deterministic date comparisons) ---
@@ -334,8 +344,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   }> = [];
 
   const maintAssets = db
-    .prepare('SELECT id, code, name, next_maintenance_date FROM assets WHERE next_maintenance_date IS NOT NULL AND next_maintenance_date <= ? ORDER BY next_maintenance_date ASC')
-    .all(horizon30);
+    .prepare('SELECT id, code, name, next_maintenance_date FROM assets WHERE company_id = ? AND next_maintenance_date IS NOT NULL AND next_maintenance_date <= ? ORDER BY next_maintenance_date ASC')
+    .all(companyId, horizon30);
   for (const a of maintAssets) {
     const d = diffDays(String(a.next_maintenance_date));
     upcomingDeadlines.push({
@@ -350,8 +360,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   }
 
   const inspAssets = db
-    .prepare('SELECT id, code, name, technical_inspection_date FROM assets WHERE technical_inspection_date IS NOT NULL AND technical_inspection_date <= ? ORDER BY technical_inspection_date ASC')
-    .all(horizon30);
+    .prepare('SELECT id, code, name, technical_inspection_date FROM assets WHERE company_id = ? AND technical_inspection_date IS NOT NULL AND technical_inspection_date <= ? ORDER BY technical_inspection_date ASC')
+    .all(companyId, horizon30);
   for (const a of inspAssets) {
     const d = diffDays(String(a.technical_inspection_date));
     upcomingDeadlines.push({
@@ -366,8 +376,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   }
 
   const insAssets = db
-    .prepare('SELECT id, code, name, insurance_expiry FROM assets WHERE insurance_expiry IS NOT NULL AND insurance_expiry <= ? ORDER BY insurance_expiry ASC')
-    .all(horizon45);
+    .prepare('SELECT id, code, name, insurance_expiry FROM assets WHERE company_id = ? AND insurance_expiry IS NOT NULL AND insurance_expiry <= ? ORDER BY insurance_expiry ASC')
+    .all(companyId, horizon45);
   for (const a of insAssets) {
     const d = diffDays(String(a.insurance_expiry));
     upcomingDeadlines.push({
@@ -382,8 +392,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   }
 
   const expiringContracts = db
-    .prepare("SELECT id, reference, title, end_date FROM contracts WHERE status IN ('ACTIVE','EXPIRED') AND end_date <= ? ORDER BY end_date ASC")
-    .all(horizon45);
+    .prepare("SELECT id, reference, title, end_date FROM contracts WHERE company_id = ? AND status IN ('ACTIVE','EXPIRED') AND end_date <= ? ORDER BY end_date ASC")
+    .all(companyId, horizon45);
   for (const c of expiringContracts) {
     const d = diffDays(String(c.end_date));
     upcomingDeadlines.push({
@@ -401,8 +411,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   let hrExpiringCount = 0;
   if (canSeeHr) {
     const expiringEmployees = db
-      .prepare("SELECT id, employee_code, full_name, contract_type, contract_end_date FROM employees WHERE status = 'ACTIVE' AND contract_end_date IS NOT NULL AND contract_end_date <= ? ORDER BY contract_end_date ASC")
-      .all(horizon45);
+      .prepare("SELECT id, employee_code, full_name, contract_type, contract_end_date FROM employees WHERE company_id = ? AND status = 'ACTIVE' AND contract_end_date IS NOT NULL AND contract_end_date <= ? ORDER BY contract_end_date ASC")
+      .all(companyId, horizon45);
     hrExpiringCount = expiringEmployees.length;
     for (const e of expiringEmployees) {
       const d = diffDays(String(e.contract_end_date));
@@ -419,8 +429,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   }
 
   const expiringDocs = db
-    .prepare(`SELECT id, title, expires_at FROM documents WHERE is_trashed = 0 AND expires_at IS NOT NULL AND expires_at <= ? ${canSeeHr ? '' : "AND access_level != 'RESTRICTED_HR'"} ORDER BY expires_at ASC`)
-    .all(horizon45);
+    .prepare(`SELECT id, title, expires_at FROM documents WHERE company_id = ? AND is_trashed = 0 AND expires_at IS NOT NULL AND expires_at <= ? ${canSeeHr ? '' : "AND access_level != 'RESTRICTED_HR'"} ORDER BY expires_at ASC`)
+    .all(companyId, horizon45);
   for (const doc of expiringDocs) {
     const d = diffDays(String(doc.expires_at));
     upcomingDeadlines.push({
@@ -447,15 +457,15 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
       const rev = Number(
         (
           db
-            .prepare("SELECT COALESCE(SUM(total_ttc_minor), 0) AS s FROM invoices WHERE type = 'INVOICE' AND status != 'CANCELLED' AND substr(issue_date, 1, 7) = ?")
-            .get(key) as { s: number }
+            .prepare("SELECT COALESCE(SUM(total_ttc_minor), 0) AS s FROM invoices WHERE company_id = ? AND type = 'INVOICE' AND status != 'CANCELLED' AND substr(issue_date, 1, 7) = ?")
+            .get(companyId, key) as { s: number }
         ).s
       );
       const exp = Number(
         (
           db
-            .prepare("SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses WHERE status IN ('APPROVED','PAID') AND substr(expense_date, 1, 7) = ?")
-            .get(key) as { s: number }
+            .prepare("SELECT COALESCE(SUM(amount_ttc_minor), 0) AS s FROM expenses WHERE company_id = ? AND status IN ('APPROVED','PAID') AND substr(expense_date, 1, 7) = ?")
+            .get(companyId, key) as { s: number }
         ).s
       );
       monthlyCashflow.push({
@@ -470,8 +480,8 @@ coreRouter.get('/dashboard', requirePermission('dashboard', 'view'), (req, res) 
   const unreadNotifications = Number(
     (
       db
-        .prepare("SELECT COUNT(*) AS cnt FROM notifications WHERE is_archived = 0 AND is_read = 0 AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))")
-        .get(role, role) as { cnt: number }
+        .prepare("SELECT COUNT(*) AS cnt FROM notifications WHERE company_id = ? AND is_archived = 0 AND is_read = 0 AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))")
+        .get(companyId, role, role) as { cnt: number }
     ).cnt
   );
 
@@ -531,6 +541,7 @@ coreRouter.get('/search', (req, res) => {
   }
   const like = `%${q}%`;
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const role = req.auth!.user.role;
   const userId = req.auth!.user.id;
   const showFinance = canSeeCompanyFinancials(role) && hasPermission(role, 'finance', 'view');
@@ -538,47 +549,47 @@ coreRouter.get('/search', (req, res) => {
   const results: Array<{ id: string; module: string; title: string; subtitle: string }> = [];
 
   if (hasPermission(role, 'projects', 'view')) {
-    for (const r of db.prepare('SELECT id, reference, name, site_address FROM projects WHERE name LIKE ? OR reference LIKE ? OR site_address LIKE ? LIMIT 5').all(like, like, like)) {
+    for (const r of db.prepare('SELECT id, reference, name, site_address FROM projects WHERE company_id = ? AND (name LIKE ? OR reference LIKE ? OR site_address LIKE ?) LIMIT 5').all(companyId, like, like, like)) {
       results.push({ id: String(r.id), module: 'projects', title: String(r.name), subtitle: `${String(r.reference)} · ${String(r.site_address)}` });
     }
   }
   if (hasPermission(role, 'crm', 'view')) {
-    for (const r of db.prepare('SELECT id, code, name, kind FROM partners WHERE name LIKE ? OR code LIKE ? LIMIT 5').all(like, like)) {
+    for (const r of db.prepare('SELECT id, code, name, kind FROM partners WHERE company_id = ? AND (name LIKE ? OR code LIKE ?) LIMIT 5').all(companyId, like, like)) {
       results.push({ id: String(r.id), module: 'crm', title: String(r.name), subtitle: `${String(r.code)} · ${String(r.kind) === 'CUSTOMER' ? 'Client' : 'Fournisseur'}` });
     }
   }
   if (hasPermission(role, 'contracts', 'view')) {
-    for (const r of db.prepare('SELECT id, reference, title, status, end_date FROM contracts WHERE title LIKE ? OR reference LIKE ? LIMIT 5').all(like, like)) {
+    for (const r of db.prepare('SELECT id, reference, title, status, end_date FROM contracts WHERE company_id = ? AND (title LIKE ? OR reference LIKE ?) LIMIT 5').all(companyId, like, like)) {
       results.push({ id: String(r.id), module: 'contracts', title: String(r.title), subtitle: `${String(r.reference)} · Échéance ${String(r.end_date)}` });
     }
   }
   if (hasPermission(role, 'planning', 'view')) {
     const taskRows = role === 'EMPLOYEE'
-      ? db.prepare('SELECT id, title, status, due_date FROM tasks WHERE assignee_id = ? AND title LIKE ? LIMIT 5').all(userId, like)
-      : db.prepare('SELECT id, title, status, due_date FROM tasks WHERE title LIKE ? LIMIT 5').all(like);
+      ? db.prepare('SELECT id, title, status, due_date FROM tasks WHERE company_id = ? AND assignee_id = ? AND title LIKE ? LIMIT 5').all(companyId, userId, like)
+      : db.prepare('SELECT id, title, status, due_date FROM tasks WHERE company_id = ? AND title LIKE ? LIMIT 5').all(companyId, like);
     for (const r of taskRows) {
       results.push({ id: String(r.id), module: 'planning', title: String(r.title), subtitle: `Tâche · Échéance ${String(r.due_date)}` });
     }
   }
   if (showFinance) {
-    for (const r of db.prepare('SELECT id, number, type, status FROM invoices WHERE number LIKE ? LIMIT 5').all(like)) {
+    for (const r of db.prepare('SELECT id, number, type, status FROM invoices WHERE company_id = ? AND number LIKE ? LIMIT 5').all(companyId, like)) {
       results.push({ id: String(r.id), module: 'finance', title: String(r.number), subtitle: `${String(r.type) === 'QUOTE' ? 'Devis' : 'Facture'} · ${String(r.status)}` });
     }
   }
   if (hasPermission(role, 'assets', 'view')) {
-    for (const r of db.prepare('SELECT id, code, name, kind, registration_number FROM assets WHERE name LIKE ? OR code LIKE ? OR registration_number LIKE ? LIMIT 5').all(like, like, like)) {
+    for (const r of db.prepare('SELECT id, code, name, kind, registration_number FROM assets WHERE company_id = ? AND (name LIKE ? OR code LIKE ? OR registration_number LIKE ?) LIMIT 5').all(companyId, like, like, like)) {
       results.push({ id: String(r.id), module: 'assets', title: String(r.name), subtitle: `${String(r.code)} · ${String(r.kind) === 'VEHICLE' ? 'Véhicule' : 'Équipement'}` });
     }
   }
   if (canSeeHr) {
-    for (const r of db.prepare('SELECT id, employee_code, full_name, role_title FROM employees WHERE full_name LIKE ? OR employee_code LIKE ? OR role_title LIKE ? LIMIT 5').all(like, like, like)) {
+    for (const r of db.prepare('SELECT id, employee_code, full_name, role_title FROM employees WHERE company_id = ? AND (full_name LIKE ? OR employee_code LIKE ? OR role_title LIKE ?) LIMIT 5').all(companyId, like, like, like)) {
       results.push({ id: String(r.id), module: 'hr', title: String(r.full_name), subtitle: `${String(r.employee_code)} · ${String(r.role_title)}` });
     }
   }
   if (hasPermission(role, 'documents', 'view')) {
     const docRows = db
-      .prepare('SELECT id, title, category, file_name, access_level FROM documents WHERE is_trashed = 0 AND (title LIKE ? OR file_name LIKE ? OR tags LIKE ?) LIMIT 25')
-      .all(like, like, like);
+      .prepare('SELECT id, title, category, file_name, access_level FROM documents WHERE company_id = ? AND is_trashed = 0 AND (title LIKE ? OR file_name LIKE ? OR tags LIKE ?) LIMIT 25')
+      .all(companyId, like, like, like);
     let docCount = 0;
     for (const r of docRows) {
       if (!canAccessDocumentLevel(role, String(r.access_level))) continue;
@@ -714,30 +725,33 @@ coreRouter.delete('/activities/:id', requirePermission('activities', 'delete'), 
 // --- PROJECTS & WORKSHOPS ---
 coreRouter.get('/projects', requirePermission('projects', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const rows = db
     .prepare(
       `SELECT p.*, c.name AS customer_name, u.full_name AS manager_name
        FROM projects p
-       JOIN partners c ON c.id = p.customer_id
+       JOIN partners c ON c.id = p.customer_id AND c.company_id = p.company_id
        JOIN users u ON u.id = p.manager_id
+       WHERE p.company_id = ?
        ORDER BY p.updated_at DESC`
     )
-    .all();
+    .all(companyId);
   res.json(hydrateProjects(rows, canSeeCompanyFinancials(req.auth!.user.role)));
 });
 
 coreRouter.get('/projects/:id', requirePermission('projects', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const id = String(req.params.id);
   const row = db
     .prepare(
       `SELECT p.*, c.name AS customer_name, u.full_name AS manager_name
        FROM projects p
-       JOIN partners c ON c.id = p.customer_id
+       JOIN partners c ON c.id = p.customer_id AND c.company_id = p.company_id
        JOIN users u ON u.id = p.manager_id
-       WHERE p.id = ?`
+       WHERE p.id = ? AND p.company_id = ?`
     )
-    .get(id) as Record<string, unknown> | undefined;
+    .get(id, companyId) as Record<string, unknown> | undefined;
   if (!row) {
     res.status(404).json({ error: 'Projet introuvable.' });
     return;
@@ -794,10 +808,11 @@ coreRouter.get('/projects/:id/profitability', requirePermission('projects', 'vie
     return;
   }
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const id = String(req.params.id);
   const project = db
-    .prepare('SELECT id, reference, name, surface_m2, budget_minor, actual_cost_minor, revenue_minor FROM projects WHERE id = ?')
-    .get(id) as
+    .prepare('SELECT id, reference, name, surface_m2, budget_minor, actual_cost_minor, revenue_minor FROM projects WHERE id = ? AND company_id = ?')
+    .get(id, companyId) as
     | {
         id: string;
         reference: string;
@@ -956,12 +971,19 @@ coreRouter.post('/projects', requirePermission('projects', 'create'), (req, res)
     return;
   }
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const customer = db.prepare('SELECT id FROM partners WHERE id = ? AND company_id = ?').get(parsed.data.customerId, companyId);
+  if (!customer) {
+    res.status(404).json({ error: 'Client introuvable dans cette société.' });
+    return;
+  }
   const id = `prj-${crypto.randomUUID().slice(0, 8)}`;
   const year = new Date().getUTCFullYear();
-  let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number }).cnt) + 1;
+  const companySuffix = companyId === 'default' ? '' : `-${companyId.replace(/[^A-Za-z0-9]/g, '').slice(-4).toUpperCase()}`;
+  let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE company_id = ?').get(companyId) as { cnt: number }).cnt) + 1;
   let reference = '';
   do {
-    reference = `CH-${year}-${String(seq).padStart(3, '0')}`;
+    reference = `CH-${year}${companySuffix}-${String(seq).padStart(3, '0')}`;
     seq += 1;
   } while (db.prepare('SELECT 1 FROM projects WHERE reference = ?').get(reference));
   const now = new Date().toISOString();
@@ -969,10 +991,11 @@ coreRouter.post('/projects', requirePermission('projects', 'create'), (req, res)
   db.exec('BEGIN IMMEDIATE;');
   try {
     db.prepare(
-      `INSERT INTO projects (id, reference, name, customer_id, site_address, substrate, surface_m2, manager_id, status, progress_percent, budget_minor, actual_cost_minor, revenue_minor, start_date, due_date, cover_image, notes, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED', 0, ?, 0, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO projects (id, company_id, reference, name, customer_id, site_address, substrate, surface_m2, manager_id, status, progress_percent, budget_minor, actual_cost_minor, revenue_minor, start_date, due_date, cover_image, notes, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PLANNED', 0, ?, 0, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
+      companyId,
       reference,
       parsed.data.name.trim(),
       parsed.data.customerId,
@@ -1038,9 +1061,10 @@ coreRouter.post('/projects', requirePermission('projects', 'create'), (req, res)
 
 coreRouter.patch('/projects/:id/status', requirePermission('projects', 'edit'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const nextStatus = String(req.body?.status || '') as ProjectStatus;
   const db = getDb();
-  const current = db.prepare('SELECT status, reference FROM projects WHERE id = ?').get(id) as { status: ProjectStatus; reference: string } | undefined;
+  const current = db.prepare('SELECT status, reference FROM projects WHERE id = ? AND company_id = ?').get(id, companyId) as { status: ProjectStatus; reference: string } | undefined;
   if (!current) {
     res.status(404).json({ error: 'Projet introuvable.' });
     return;
@@ -1049,21 +1073,27 @@ coreRouter.patch('/projects/:id/status', requirePermission('projects', 'edit'), 
     res.status(409).json({ error: `Transition de statut invalide : ${current.status} → ${nextStatus}.` });
     return;
   }
-  db.prepare('UPDATE projects SET status = ?, updated_at = ? WHERE id = ?').run(nextStatus, new Date().toISOString(), id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PROJECT_STATUS', 'project', id, `Statut ${current.reference} : ${current.status} → ${nextStatus}.`);
+  db.prepare('UPDATE projects SET status = ?, updated_at = ? WHERE id = ? AND company_id = ?').run(nextStatus, new Date().toISOString(), id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PROJECT_STATUS', 'project', id, `Statut ${current.reference} : ${current.status} → ${nextStatus}.`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ ok: true, status: nextStatus });
 });
 
 coreRouter.patch('/projects/:id/phases/:phaseId', requirePermission('projects', 'edit'), (req, res) => {
   const projectId = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const phaseId = String(req.params.phaseId);
   const progressPercent = Math.max(0, Math.min(100, Math.round(Number(req.body?.progressPercent ?? 0))));
   const status = progressPercent === 100 ? 'DONE' : progressPercent > 0 ? 'IN_PROGRESS' : 'TODO';
   const db = getDb();
+  const owned = db.prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?').get(projectId, companyId);
+  if (!owned) {
+    res.status(404).json({ error: 'Projet introuvable.' });
+    return;
+  }
   db.prepare('UPDATE project_phases SET progress_percent = ?, status = ? WHERE id = ? AND project_id = ?').run(progressPercent, status, phaseId, projectId);
   const allPhases = db.prepare('SELECT progress_percent FROM project_phases WHERE project_id = ?').all(projectId);
   const overall = computeOverallProgress(allPhases.map((p) => ({ progressPercent: Number(p.progress_percent) })));
-  db.prepare('UPDATE projects SET progress_percent = ?, updated_at = ? WHERE id = ?').run(overall, new Date().toISOString(), projectId);
+  db.prepare('UPDATE projects SET progress_percent = ?, updated_at = ? WHERE id = ? AND company_id = ?').run(overall, new Date().toISOString(), projectId, companyId);
   res.json({ ok: true, progressPercent, status, overallProgress: overall });
 });
 
@@ -1079,6 +1109,12 @@ coreRouter.post('/projects/:id/work-logs', requirePermission('projects', 'edit')
     return;
   }
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const owned = db.prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?').get(String(req.params.id), companyId);
+  if (!owned) {
+    res.status(404).json({ error: 'Projet introuvable.' });
+    return;
+  }
   const id = `wl-${crypto.randomUUID().slice(0, 8)}`;
   db.prepare(
     `INSERT INTO work_logs (id, project_id, author_name, log_date, summary, hours_worked, created_at)
@@ -1091,6 +1127,12 @@ coreRouter.patch('/projects/:id/inspections/:inspId', requirePermission('project
   const status = req.body?.status === 'PASS' || req.body?.status === 'FAIL' ? req.body.status : 'PENDING';
   const notes = typeof req.body?.notes === 'string' ? req.body.notes.slice(0, 400) : '';
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const owned = db.prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?').get(String(req.params.id), companyId);
+  if (!owned) {
+    res.status(404).json({ error: 'Projet introuvable.' });
+    return;
+  }
   db.prepare(
     'UPDATE inspections SET status = ?, notes = ?, inspector_name = ?, checked_at = ? WHERE id = ? AND project_id = ?'
   ).run(status, notes, req.auth!.user.fullName, status === 'PENDING' ? null : new Date().toISOString().slice(0, 10), String(req.params.inspId), String(req.params.id));
@@ -1099,24 +1141,26 @@ coreRouter.patch('/projects/:id/inspections/:inspId', requirePermission('project
 
 coreRouter.delete('/projects/:id', requirePermission('projects', 'delete'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const existing = db.prepare('SELECT id, reference, name FROM projects WHERE id = ?').get(id) as
+  const existing = db.prepare('SELECT id, reference, name FROM projects WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; reference: string; name: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Chantier introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM projects WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PROJECT_DELETED', 'project', id, `Suppression du chantier ${existing.reference} — ${existing.name}.`);
+  db.prepare('DELETE FROM projects WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PROJECT_DELETED', 'project', id, `Suppression du chantier ${existing.reference} — ${existing.name}.`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ deleted: true, id });
 });
 
 // --- CRM (Customers & Suppliers) ---
 coreRouter.get('/partners', requirePermission('crm', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const showFinance = canSeeCompanyFinancials(req.auth!.user.role);
-  const rows = db.prepare('SELECT * FROM partners ORDER BY kind ASC, name ASC').all();
+  const rows = db.prepare('SELECT * FROM partners WHERE company_id = ? ORDER BY kind ASC, name ASC').all(companyId);
   res.json(
     rows.map((r) => {
       const id = String(r.id);
@@ -1175,14 +1219,21 @@ coreRouter.post('/partners', requirePermission('crm', 'create'), (req, res) => {
     return;
   }
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const id = `${parsed.data.kind === 'CUSTOMER' ? 'cus' : 'sup'}-${crypto.randomUUID().slice(0, 8)}`;
-  const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM partners WHERE kind = ?').get(parsed.data.kind) as { cnt: number }).cnt) + 1;
-  const code = `${parsed.data.kind === 'CUSTOMER' ? 'CL' : 'FR'}-${String(count).padStart(3, '0')}`;
+  const companySuffix = companyId === 'default' ? '' : `-${companyId.replace(/[^A-Za-z0-9]/g, '').slice(-4).toUpperCase()}`;
+  let count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM partners WHERE company_id = ? AND kind = ?').get(companyId, parsed.data.kind) as { cnt: number }).cnt) + 1;
+  let code = '';
+  do {
+    code = `${parsed.data.kind === 'CUSTOMER' ? 'CL' : 'FR'}${companySuffix}-${String(count).padStart(3, '0')}`;
+    count += 1;
+  } while (db.prepare('SELECT 1 FROM partners WHERE code = ?').get(code));
   db.prepare(
-    `INSERT INTO partners (id, kind, code, name, sector, contact_name, email, phone, address, tax_id, notes, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO partners (id, company_id, kind, code, name, sector, contact_name, email, phone, address, tax_id, notes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
+    companyId,
     parsed.data.kind,
     code,
     parsed.data.name.trim(),
@@ -1195,12 +1246,13 @@ coreRouter.post('/partners', requirePermission('crm', 'create'), (req, res) => {
     parsed.data.notes?.trim() || '',
     new Date().toISOString()
   );
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PARTNER_CREATED', 'partner', id, `Création ${parsed.data.kind === 'CUSTOMER' ? 'client' : 'fournisseur'} ${parsed.data.name.trim()}.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PARTNER_CREATED', 'partner', id, `Création ${parsed.data.kind === 'CUSTOMER' ? 'client' : 'fournisseur'} ${parsed.data.name.trim()}.`, { companyId, sessionId: req.auth?.sessionId });
   res.status(201).json({ id, code });
 });
 
 coreRouter.patch('/partners/:id', requirePermission('crm', 'edit'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const schema = z.object({
     name: z.string().min(2).max(120).optional(),
     sector: z.string().max(80).optional(),
@@ -1217,7 +1269,7 @@ coreRouter.patch('/partners/:id', requirePermission('crm', 'edit'), (req, res) =
     return;
   }
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM partners WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const existing = db.prepare('SELECT * FROM partners WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Partenaire introuvable.' });
     return;
@@ -1227,7 +1279,7 @@ coreRouter.patch('/partners/:id', requirePermission('crm', 'edit'), (req, res) =
   db.prepare(
     `UPDATE partners
      SET name = ?, sector = ?, contact_name = ?, email = ?, phone = ?, address = ?, tax_id = ?, notes = ?
-     WHERE id = ?`
+     WHERE id = ? AND company_id = ?`
   ).run(
     nextName,
     d.sector?.trim() ?? String(existing.sector),
@@ -1237,49 +1289,53 @@ coreRouter.patch('/partners/:id', requirePermission('crm', 'edit'), (req, res) =
     d.address?.trim() ?? String(existing.address),
     d.taxId?.trim() ?? String(existing.tax_id),
     d.notes?.trim() ?? String(existing.notes),
-    id
+    id,
+    companyId
   );
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PARTNER_UPDATED', 'partner', id, `Mise à jour de ${nextName} (${String(existing.code)}).`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PARTNER_UPDATED', 'partner', id, `Mise à jour de ${nextName} (${String(existing.code)}).`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ ok: true, id });
 });
 
 coreRouter.delete('/partners/:id', requirePermission('crm', 'delete'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const existing = db.prepare('SELECT id, code, name, kind FROM partners WHERE id = ?').get(id) as
+  const existing = db.prepare('SELECT id, code, name, kind FROM partners WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; code: string; name: string; kind: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Partenaire introuvable.' });
     return;
   }
-  const projCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE customer_id = ?').get(id) as { cnt: number }).cnt);
-  const invCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE customer_id = ?').get(id) as { cnt: number }).cnt);
-  const poCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM purchase_orders WHERE supplier_id = ?').get(id) as { cnt: number }).cnt);
+  const projCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM projects WHERE company_id = ? AND customer_id = ?').get(companyId, id) as { cnt: number }).cnt);
+  const invCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE company_id = ? AND customer_id = ?').get(companyId, id) as { cnt: number }).cnt);
+  const poCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM purchase_orders WHERE company_id = ? AND supplier_id = ?').get(companyId, id) as { cnt: number }).cnt);
   if (projCount > 0 || invCount > 0 || poCount > 0) {
     res.status(409).json({
       error: `Impossible de supprimer « ${existing.name} » : lié à des chantiers, factures ou bons de commande existants.`,
     });
     return;
   }
-  db.prepare('DELETE FROM partners WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PARTNER_DELETED', 'partner', id, `Suppression ${existing.kind === 'CUSTOMER' ? 'client' : 'fournisseur'} ${existing.name} (${existing.code}).`);
+  db.prepare('DELETE FROM partners WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PARTNER_DELETED', 'partner', id, `Suppression ${existing.kind === 'CUSTOMER' ? 'client' : 'fournisseur'} ${existing.name} (${existing.code}).`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ deleted: true, id });
 });
 
 // --- PLANNING & TASKS ---
-coreRouter.get('/tasks', requirePermission('planning', 'view'), (_req, res) => {
+coreRouter.get('/tasks', requirePermission('planning', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const rows = db
     .prepare(
       `SELECT t.*, p.name AS project_name, u.full_name AS assignee_name,
         (SELECT COUNT(*) FROM task_comments tc WHERE tc.task_id = t.id) AS comments_count
        FROM tasks t
-       LEFT JOIN projects p ON p.id = t.project_id
+       LEFT JOIN projects p ON p.id = t.project_id AND p.company_id = t.company_id
        JOIN users u ON u.id = t.assignee_id
+       WHERE t.company_id = ?
        ORDER BY t.due_date ASC`
     )
-    .all();
+    .all(companyId);
   res.json(
     rows.map((t) => ({
       id: String(t.id),
@@ -1315,12 +1371,17 @@ coreRouter.post('/tasks', requirePermission('planning', 'create'), (req, res) =>
       return { status: 400, body: { error: parsed.error.issues[0]?.message || 'Tâche invalide.' } };
     }
     const db = getDb();
+    const companyId = getActiveCompanyId(req);
+    if (parsed.data.projectId) {
+      const pr = db.prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?').get(parsed.data.projectId, companyId);
+      if (!pr) return { status: 404, body: { error: 'Chantier introuvable dans cette société.' } };
+    }
     const id = `tsk-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     db.prepare(
-      `INSERT INTO tasks (id, title, description, project_id, assignee_id, priority, status, due_date, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 'TODO', ?, ?)`
-    ).run(id, parsed.data.title.trim(), parsed.data.description?.trim() || '', parsed.data.projectId || null, parsed.data.assigneeId, parsed.data.priority, parsed.data.dueDate, now);
+      `INSERT INTO tasks (id, company_id, title, description, project_id, assignee_id, priority, status, due_date, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'TODO', ?, ?)`
+    ).run(id, companyId, parsed.data.title.trim(), parsed.data.description?.trim() || '', parsed.data.projectId || null, parsed.data.assigneeId, parsed.data.priority, parsed.data.dueDate, now);
 
     createNotification({
       dedupeKey: `TASK_ASSIGNED:${id}:${parsed.data.assigneeId}`,
@@ -1330,7 +1391,7 @@ coreRouter.post('/tasks', requirePermission('planning', 'create'), (req, res) =>
       linkedModule: 'planning',
       linkedId: id,
     });
-    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_CREATED', 'task', id, `Création de la tâche « ${parsed.data.title.trim()} ».`);
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_CREATED', 'task', id, `Création de la tâche « ${parsed.data.title.trim()} ».`, { companyId, sessionId: req.auth?.sessionId });
     return { status: 201, body: { id, syncState: 'SYNCED' } };
   });
 });
@@ -1338,8 +1399,9 @@ coreRouter.post('/tasks', requirePermission('planning', 'create'), (req, res) =>
 coreRouter.patch('/tasks/:id', requirePermission('planning', 'edit'), (req, res) => {
   runIdempotent(req, res, () => {
     const id = String(req.params.id);
+    const companyId = getActiveCompanyId(req);
     const db = getDb();
-    const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    const existing = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
     if (!existing) return { status: 404, body: { error: 'Tâche introuvable.' } };
 
     const nextStatus = (req.body?.status ? String(req.body.status) : String(existing.status)) as TaskStatus;
@@ -1369,14 +1431,20 @@ coreRouter.patch('/tasks/:id', requirePermission('planning', 'edit'), (req, res)
     }
     const nextVersion = currentVersion + 1;
     const now = new Date().toISOString();
-    db.prepare('UPDATE tasks SET status = ?, blocker_reason = ?, version = ?, updated_at = ? WHERE id = ?').run(nextStatus, blockerReason, nextVersion, now, id);
-    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_UPDATED', 'task', id, `Tâche « ${String(existing.title)} » passée à ${nextStatus}.`);
+    db.prepare('UPDATE tasks SET status = ?, blocker_reason = ?, version = ?, updated_at = ? WHERE id = ? AND company_id = ?').run(nextStatus, blockerReason, nextVersion, now, id, companyId);
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_UPDATED', 'task', id, `Tâche « ${String(existing.title)} » passée à ${nextStatus}.`, { companyId, sessionId: req.auth?.sessionId });
     return { status: 200, body: { ok: true, id, status: nextStatus, blockerReason, version: nextVersion, updatedAt: now, syncState: 'SYNCED' } };
   });
 });
 
 coreRouter.get('/tasks/:id/comments', requirePermission('planning', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const owned = db.prepare('SELECT id FROM tasks WHERE id = ? AND company_id = ?').get(String(req.params.id), companyId);
+  if (!owned) {
+    res.status(404).json({ error: 'Tâche introuvable.' });
+    return;
+  }
   const rows = db.prepare('SELECT * FROM task_comments WHERE task_id = ? ORDER BY created_at ASC').all(String(req.params.id));
   res.json(
     rows.map((r) => ({
@@ -1394,6 +1462,9 @@ coreRouter.post('/tasks/:id/comments', requirePermission('planning', 'edit'), (r
     const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
     if (!body) return { status: 400, body: { error: 'Commentaire vide.' } };
     const db = getDb();
+    const companyId = getActiveCompanyId(req);
+    const owned = db.prepare('SELECT id FROM tasks WHERE id = ? AND company_id = ?').get(String(req.params.id), companyId);
+    if (!owned) return { status: 404, body: { error: 'Tâche introuvable.' } };
     const id = `tc-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     db.prepare('INSERT INTO task_comments (id, task_id, author_name, body, created_at) VALUES (?, ?, ?, ?, ?)').run(
@@ -1409,27 +1480,29 @@ coreRouter.post('/tasks/:id/comments', requirePermission('planning', 'edit'), (r
 
 coreRouter.delete('/tasks/:id', requirePermission('planning', 'delete'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const existing = db.prepare('SELECT id, title FROM tasks WHERE id = ?').get(id) as
+  const existing = db.prepare('SELECT id, title FROM tasks WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; title: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Tâche introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM tasks WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_DELETED', 'task', id, `Suppression de la tâche « ${existing.title} ».`);
+  db.prepare('DELETE FROM tasks WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'TASK_DELETED', 'task', id, `Suppression de la tâche « ${existing.title} ».`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ deleted: true, id });
 });
 
 // --- CALENDAR ---
-coreRouter.get('/calendar', requirePermission('calendar', 'view'), (_req, res) => {
+coreRouter.get('/calendar', requirePermission('calendar', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const rows = db
     .prepare(
-      `SELECT e.*, p.name AS project_name FROM calendar_events e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.start_at ASC`
+      `SELECT e.*, p.name AS project_name FROM calendar_events e LEFT JOIN projects p ON p.id = e.project_id AND p.company_id = e.company_id WHERE e.company_id = ? ORDER BY e.start_at ASC`
     )
-    .all();
+    .all(companyId);
   res.json(
     rows.map((e) => ({
       id: String(e.id),
@@ -1463,12 +1536,14 @@ coreRouter.post('/calendar', requirePermission('calendar', 'create'), (req, res)
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return { status: 400, body: { error: parsed.error.issues[0]?.message || 'Événement invalide.' } };
     const db = getDb();
+    const companyId = getActiveCompanyId(req);
     const id = `ev-${crypto.randomUUID().slice(0, 8)}`;
     db.prepare(
-      `INSERT INTO calendar_events (id, title, description, start_at, end_at, location, project_id, participants, reminder_minutes, created_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO calendar_events (id, company_id, title, description, start_at, end_at, location, project_id, participants, reminder_minutes, created_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
+      companyId,
       parsed.data.title.trim(),
       parsed.data.description?.trim() || '',
       parsed.data.startAt,
@@ -1479,32 +1554,34 @@ coreRouter.post('/calendar', requirePermission('calendar', 'create'), (req, res)
       parsed.data.reminderMinutes,
       req.auth!.user.fullName
     );
-    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EVENT_CREATED', 'calendar', id, `Événement planifié : ${parsed.data.title.trim()}.`);
+    logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EVENT_CREATED', 'calendar', id, `Événement planifié : ${parsed.data.title.trim()}.`, { companyId, sessionId: req.auth?.sessionId });
     return { status: 201, body: { id, title: parsed.data.title.trim(), startAt: parsed.data.startAt, syncState: 'SYNCED' } };
   });
 });
 
 coreRouter.delete('/calendar/:id', requirePermission('calendar', 'delete'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const existing = db.prepare('SELECT id, title FROM calendar_events WHERE id = ?').get(id) as
+  const existing = db.prepare('SELECT id, title FROM calendar_events WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; title: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Événement introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM calendar_events WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EVENT_DELETED', 'calendar', id, `Suppression de l’événement « ${existing.title} ».`);
+  db.prepare('DELETE FROM calendar_events WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EVENT_DELETED', 'calendar', id, `Suppression de l’événement « ${existing.title} ».`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ deleted: true, id });
 });
 
 // --- NOTES ---
 coreRouter.get('/notes', requirePermission('notes', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const rows = db
-    .prepare("SELECT * FROM notes WHERE visibility = 'SHARED' OR author_id = ? ORDER BY updated_at DESC")
-    .all(req.auth!.user.id);
+    .prepare("SELECT * FROM notes WHERE company_id = ? AND (visibility = 'SHARED' OR author_id = ?) ORDER BY updated_at DESC")
+    .all(companyId, req.auth!.user.id);
   res.json(
     rows.map((n) => ({
       id: String(n.id),
@@ -1536,13 +1613,15 @@ coreRouter.post('/notes', requirePermission('notes', 'create'), (req, res) => {
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) return { status: 400, body: { error: parsed.error.issues[0]?.message || 'Note invalide.' } };
     const db = getDb();
+    const companyId = getActiveCompanyId(req);
     const id = `note-${crypto.randomUUID().slice(0, 8)}`;
     const now = new Date().toISOString();
     db.prepare(
-      `INSERT INTO notes (id, title, body, visibility, linked_type, linked_id, linked_label, author_id, author_name, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO notes (id, company_id, title, body, visibility, linked_type, linked_id, linked_label, author_id, author_name, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       id,
+      companyId,
       parsed.data.title.trim(),
       parsed.data.body.trim(),
       parsed.data.visibility,
@@ -1559,8 +1638,9 @@ coreRouter.post('/notes', requirePermission('notes', 'create'), (req, res) => {
 
 coreRouter.delete('/notes/:id', requirePermission('notes', 'delete'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const existing = db.prepare('SELECT id, title, author_id FROM notes WHERE id = ?').get(id) as
+  const existing = db.prepare('SELECT id, title, author_id FROM notes WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; title: string; author_id: string }
     | undefined;
   if (!existing) {
@@ -1572,15 +1652,24 @@ coreRouter.delete('/notes/:id', requirePermission('notes', 'delete'), (req, res)
     res.status(403).json({ error: 'Vous ne pouvez supprimer que vos propres notes.' });
     return;
   }
-  db.prepare('DELETE FROM notes WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, role, 'NOTE_DELETED', 'note', id, `Suppression de la note « ${existing.title} ».`);
+  db.prepare('DELETE FROM notes WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, role, 'NOTE_DELETED', 'note', id, `Suppression de la note « ${existing.title} ».`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ deleted: true, id });
 });
 
-// Directory lookup (safe fields only — used by task assignment dropdowns)
-coreRouter.get('/directory', (_req, res) => {
+// Directory lookup (safe fields only — strictly scoped to active company)
+coreRouter.get('/directory', (req, res) => {
   const db = getDb();
-  const rows = db.prepare('SELECT id, full_name, role, title, avatar_initials FROM users WHERE is_active = 1 ORDER BY full_name ASC').all();
+  const companyId = getActiveCompanyId(req);
+  const rows = db
+    .prepare(
+      `SELECT u.id, u.full_name, u.role, u.title, u.avatar_initials
+       FROM users u
+       JOIN company_memberships m ON m.user_id = u.id
+       WHERE u.is_active = 1 AND m.company_id = ?
+       ORDER BY u.full_name ASC`
+    )
+    .all(companyId);
   res.json(
     rows.map((u) => ({
       id: String(u.id),

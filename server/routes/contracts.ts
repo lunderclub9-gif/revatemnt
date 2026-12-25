@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { getDb, logAudit } from '../db';
-import { requireAuth, requirePermission } from '../auth';
+import { getActiveCompanyId, requireAuth, requirePermission } from '../auth';
 import { runMonitoringChecks } from '../monitor';
 
 export const contractsRouter = Router();
@@ -22,19 +22,21 @@ const CONTRACT_STATUSES = ['DRAFT', 'ACTIVE', 'EXPIRED', 'TERMINATED', 'RENEWED'
 
 contractsRouter.get('/contracts', requirePermission('contracts', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const statusFilter = typeof req.query.status === 'string' ? req.query.status : '';
   const kindFilter = typeof req.query.kind === 'string' ? req.query.kind : '';
 
   const rows = db
     .prepare(
       `SELECT c.*, pa.name AS partner_name, pr.name AS project_name,
-        (SELECT COUNT(*) FROM documents d WHERE d.linked_type = 'CONTRACT' AND d.linked_id = c.id AND d.is_trashed = 0) AS doc_count
+        (SELECT COUNT(*) FROM documents d WHERE d.company_id = ? AND d.linked_type = 'CONTRACT' AND d.linked_id = c.id AND d.is_trashed = 0) AS doc_count
        FROM contracts c
-       LEFT JOIN partners pa ON pa.id = c.partner_id
-       LEFT JOIN projects pr ON pr.id = c.project_id
+       LEFT JOIN partners pa ON pa.id = c.partner_id AND pa.company_id = c.company_id
+       LEFT JOIN projects pr ON pr.id = c.project_id AND pr.company_id = c.company_id
+       WHERE c.company_id = ?
        ORDER BY c.end_date ASC`
     )
-    .all();
+    .all(companyId, companyId);
 
   const mapped = rows
     .filter((r) => (!statusFilter || statusFilter === 'ALL' || String(r.status) === statusFilter))
@@ -89,13 +91,31 @@ contractsRouter.post('/contracts', requirePermission('contracts', 'create'), (re
   }
 
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
+
+  if (d.partnerId) {
+    const p = db.prepare('SELECT id FROM partners WHERE id = ? AND company_id = ?').get(d.partnerId, companyId);
+    if (!p) {
+      res.status(404).json({ error: 'Partenaire introuvable dans cette société.' });
+      return;
+    }
+  }
+  if (d.projectId) {
+    const pr = db.prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?').get(d.projectId, companyId);
+    if (!pr) {
+      res.status(404).json({ error: 'Chantier introuvable dans cette société.' });
+      return;
+    }
+  }
+
   let ref = (d.reference || '').toUpperCase().replace(/\s+/g, '-');
   if (!ref) {
-    const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM contracts').get() as { cnt: number }).cnt);
+    const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM contracts WHERE company_id = ?').get(companyId) as { cnt: number }).cnt);
     const year = new Date().getUTCFullYear();
+    const companySuffix = companyId === 'default' ? '' : `-${companyId.replace(/[^A-Za-z0-9]/g, '').slice(-4).toUpperCase()}`;
     let seq = count + 1;
     do {
-      ref = `CTR-${year}-${String(seq).padStart(3, '0')}`;
+      ref = `CTR-${year}${companySuffix}-${String(seq).padStart(3, '0')}`;
       seq += 1;
     } while (db.prepare('SELECT 1 FROM contracts WHERE reference = ?').get(ref));
   } else if (db.prepare('SELECT 1 FROM contracts WHERE reference = ?').get(ref)) {
@@ -106,10 +126,11 @@ contractsRouter.post('/contracts', requirePermission('contracts', 'create'), (re
   const id = `ctr-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
   db.prepare(
-    `INSERT INTO contracts (id, reference, title, kind, partner_id, project_id, status, start_date, end_date, renewal_notice_days, auto_renew, value_minor, notes, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO contracts (id, company_id, reference, title, kind, partner_id, project_id, status, start_date, end_date, renewal_notice_days, auto_renew, value_minor, notes, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
+    companyId,
     ref,
     d.title,
     d.kind,
@@ -125,13 +146,14 @@ contractsRouter.post('/contracts', requirePermission('contracts', 'create'), (re
     now
   );
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'CONTRACT_CREATED', 'contracts', id, `Création du contrat ${ref} — ${d.title}.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'CONTRACT_CREATED', 'contracts', id, `Création du contrat ${ref} — ${d.title}.`, { companyId, sessionId: req.auth?.sessionId });
   runMonitoringChecks();
   res.status(201).json({ id, reference: ref });
 });
 
 contractsRouter.patch('/contracts/:id', requirePermission('contracts', 'edit'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const schema = z.object({
     title: z.string().trim().min(2).max(160).optional(),
     kind: z.enum(CONTRACT_KINDS).optional(),
@@ -152,13 +174,28 @@ contractsRouter.patch('/contracts/:id', requirePermission('contracts', 'edit'), 
   }
 
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM contracts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const existing = db.prepare('SELECT * FROM contracts WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Contrat introuvable.' });
     return;
   }
 
   const d = parsed.data;
+  if (d.partnerId) {
+    const p = db.prepare('SELECT id FROM partners WHERE id = ? AND company_id = ?').get(d.partnerId, companyId);
+    if (!p) {
+      res.status(404).json({ error: 'Partenaire introuvable dans cette société.' });
+      return;
+    }
+  }
+  if (d.projectId) {
+    const pr = db.prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?').get(d.projectId, companyId);
+    if (!pr) {
+      res.status(404).json({ error: 'Chantier introuvable dans cette société.' });
+      return;
+    }
+  }
+
   const startDate = d.startDate ?? String(existing.start_date);
   const endDate = d.endDate ?? String(existing.end_date);
   if (endDate < startDate) {
@@ -170,7 +207,7 @@ contractsRouter.patch('/contracts/:id', requirePermission('contracts', 'edit'), 
   db.prepare(
     `UPDATE contracts
      SET title = ?, kind = ?, partner_id = ?, project_id = ?, status = ?, start_date = ?, end_date = ?, renewal_notice_days = ?, auto_renew = ?, value_minor = ?, notes = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ? AND company_id = ?`
   ).run(
     d.title ?? String(existing.title),
     d.kind ?? String(existing.kind),
@@ -184,16 +221,18 @@ contractsRouter.patch('/contracts/:id', requirePermission('contracts', 'edit'), 
     d.valueMinor ?? Number(existing.value_minor),
     d.notes !== undefined ? d.notes.trim() : String(existing.notes || ''),
     now,
-    id
+    id,
+    companyId
   );
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'CONTRACT_UPDATED', 'contracts', id, `Mise à jour du contrat ${String(existing.reference)}.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'CONTRACT_UPDATED', 'contracts', id, `Mise à jour du contrat ${String(existing.reference)}.`, { companyId, sessionId: req.auth?.sessionId });
   runMonitoringChecks();
   res.json({ ok: true, id });
 });
 
 contractsRouter.post('/contracts/:id/renew', requirePermission('contracts', 'edit'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const schema = z.object({
     newEndDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     valueMinor: z.number().int().min(0).optional(),
@@ -206,7 +245,7 @@ contractsRouter.post('/contracts/:id/renew', requirePermission('contracts', 'edi
   }
 
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM contracts WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const existing = db.prepare('SELECT * FROM contracts WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Contrat introuvable.' });
     return;
@@ -215,25 +254,26 @@ contractsRouter.post('/contracts/:id/renew', requirePermission('contracts', 'edi
   const prevNote = String(existing.notes || '');
   const appendedNote = `${prevNote ? prevNote + '\n' : ''}Renouvelé le ${now.slice(0, 10)} jusqu’au ${parsed.data.newEndDate}${parsed.data.notes ? ` — ${parsed.data.notes}` : ''}.`;
   db.prepare(
-    `UPDATE contracts SET status = 'ACTIVE', end_date = ?, value_minor = ?, notes = ?, updated_at = ? WHERE id = ?`
-  ).run(parsed.data.newEndDate, parsed.data.valueMinor ?? Number(existing.value_minor), appendedNote, now, id);
+    `UPDATE contracts SET status = 'ACTIVE', end_date = ?, value_minor = ?, notes = ?, updated_at = ? WHERE id = ? AND company_id = ?`
+  ).run(parsed.data.newEndDate, parsed.data.valueMinor ?? Number(existing.value_minor), appendedNote, now, id, companyId);
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'CONTRACT_RENEWED', 'contracts', id, `Renouvellement de ${String(existing.reference)} jusqu’au ${parsed.data.newEndDate}.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'CONTRACT_RENEWED', 'contracts', id, `Renouvellement de ${String(existing.reference)} jusqu’au ${parsed.data.newEndDate}.`, { companyId, sessionId: req.auth?.sessionId });
   runMonitoringChecks();
   res.json({ ok: true, id, endDate: parsed.data.newEndDate });
 });
 
 contractsRouter.delete('/contracts/:id', requirePermission('contracts', 'delete'), (req, res) => {
   const id = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const db = getDb();
-  const existing = db.prepare('SELECT id, reference, title FROM contracts WHERE id = ?').get(id) as
+  const existing = db.prepare('SELECT id, reference, title FROM contracts WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; reference: string; title: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Contrat introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM contracts WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'CONTRACT_DELETED', 'contracts', id, `Suppression du contrat ${existing.reference} — ${existing.title}.`);
+  db.prepare('DELETE FROM contracts WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'CONTRACT_DELETED', 'contracts', id, `Suppression du contrat ${existing.reference} — ${existing.title}.`, { companyId, sessionId: req.auth?.sessionId });
   res.json({ deleted: true, id });
 });
