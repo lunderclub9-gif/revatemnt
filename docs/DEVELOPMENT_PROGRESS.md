@@ -91,7 +91,7 @@
 - **Stock multi-warehouse**:
   - Added additive `stock_warehouse_balances` table and one-time-compatible backfill from existing `stock_products` balances.
   - Partial transfers debit the selected source warehouse and credit the destination in one SQLite transaction; company-wide product quantity remains unchanged.
-  - Stock movements and purchase-order receipts update warehouse balances. Android now parses balances and allows source-warehouse selection.
+  - Stock movements and purchase-order receipts update warehouse balances. Windows/Web and Android can select the affected warehouse; movement history records the warehouse.
   - Legacy balances are not rewritten or deleted. Warehouse changes through product editing are blocked; use a transfer to preserve traceability.
 - **Company isolation**:
   - Purchase-order creation validates supplier, product and optional project against the active company.
@@ -108,6 +108,6 @@
 - **Android PDF**:
   - Invoice PDF export now includes detailed line descriptions, quantities, unit, unit price, TVA rate, HT/TVA/TTC amounts and pagination.
   - It remains an operational document and explicitly warns that legal invoice compliance must be checked separately.
-- **Tests added**: partial warehouse transfer/insufficient source stock, historical bank cutoff, and cross-company purchase-order reference checks.
+- **Tests added**: partial warehouse transfer/insufficient source stock, movement from a secondary warehouse, historical bank cutoff, and cross-company purchase-order reference checks.
 - **Observed CI evidence**: a branch run on commit `026f846` reported 128/128 Web/Server tests, lint, production build and Windows clean-install checks green; Android and Windows build checks passed on earlier branch commit `218c1ad`. The latest neutral-TVA follow-up commits have fresh CI queued and must be rechecked.
 - **Publication gate**: signed Android release APK, Windows NSIS installer and production server bundle must be generated from the final merged `main` commit. No tag or release has been created.
