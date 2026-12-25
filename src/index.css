@@ -347,3 +347,30 @@ main textarea {
     transform: none !important;
   }
 }
+
+
+/* Native controls (especially select option popups) must match the dark UI. */
+:root {
+  color-scheme: dark;
+}
+
+select,
+input,
+textarea {
+  color-scheme: dark;
+}
+
+select option,
+select optgroup {
+  color: #F5EFF1;
+  background-color: #1B131E;
+}
+
+select option:checked {
+  color: #FFFFFF;
+  background-color: #7A1B46;
+}
+
+select option:disabled {
+  color: #938088;
+}
