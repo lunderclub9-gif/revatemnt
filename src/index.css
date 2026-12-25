@@ -392,3 +392,46 @@ select option:checked {
 select option:disabled {
   color: #938088;
 }
+
+
+/* Chromium/WebView2 customizable select picker: render the opened option panel
+   inside the app theme instead of the operating-system white native popup. */
+@supports (appearance: base-select) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+
+  select {
+    color: #F5EFF1;
+    background: var(--bg-input);
+    border-color: var(--border-strong);
+  }
+
+  select::picker(select) {
+    color: #F5EFF1;
+    background: #1B131E;
+    border: 1px solid rgba(196, 59, 125, 0.55);
+    border-radius: 0.75rem;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.72);
+    padding: 0.3rem;
+  }
+
+  select option {
+    color: #F5EFF1;
+    background: #1B131E;
+    border-radius: 0.45rem;
+    padding: 0.65rem 0.8rem;
+  }
+
+  select option:checked,
+  select option:hover,
+  select option:focus {
+    color: #FFFFFF;
+    background: #7A1B46;
+  }
+
+  select::picker-icon {
+    color: #F09ABD;
+  }
+}
