@@ -738,6 +738,7 @@ internal fun StockScreen(
                             Text(m.productName, color = RvtTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             StatusBadge("${moveKindFr(m.kind)} (${m.quantity})", tone)
                         }
+                        Text("Entrepôt : ${m.warehouse ?: "—"}", color = RvtTextSecondary, fontSize = 11.sp)
                         Text(m.reason, color = RvtTextSecondary, fontSize = 12.sp)
                         Text("${m.createdBy} · ${m.createdAt.take(10)}", color = RvtTextSecondary, fontSize = 11.sp)
                     }
@@ -790,7 +791,7 @@ internal fun StockScreen(
             title = "Mouvement de stock",
             subtitle = "${prod.name} — $warehouse ($selectedWarehouseQty ${prod.unit} dispo)",
             confirmLabel = if (busy) "Validation…" else "Valider",
-            confirmEnabled = (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && reason.trim().length >= 2,
+            confirmEnabled = (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && reason.trim().length >= 2 && (kind == "IN" || (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) <= selectedWarehouseQty),
             busy = busy,
             onConfirm = {
                 busy = true
