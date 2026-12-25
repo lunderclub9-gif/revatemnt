@@ -246,6 +246,25 @@ describe('10-scenario real end-to-end ERP integration', () => {
     assert.equal(balances.get('Dépôt Béjaïa') || 0, 0);
   });
 
+  it('3c. Applies stock movements to the selected secondary warehouse', async () => {
+    const movement = await apiJson('POST', '/api/stock/movements', {
+      productId,
+      warehouse: 'Dépôt Tizi Ouzou',
+      kind: 'OUT',
+      quantity: 1,
+      reason: 'Sortie depuis dépôt secondaire',
+    });
+    assert.equal(movement.status, 201);
+
+    const stock = await apiJson('GET', '/api/stock');
+    const product = stock.data.products.find((p: { id: string }) => p.id === productId);
+    assert.equal(product.availableQty, 24);
+    const tizi = product.warehouseBalances.find((b: { warehouse: string }) => b.warehouse === 'Dépôt Tizi Ouzou');
+    assert.equal(tizi.availableQty, 1);
+    const lastMovement = stock.data.movements.find((m: { id: string }) => m.id === movement.data.id);
+    assert.equal(lastMovement.warehouse, 'Dépôt Tizi Ouzou');
+  });
+
   it('4. Pays supplier partially and updates outstanding balance', async () => {
     const pay = await apiJson('POST', '/api/finance/supplier-payments', {
       supplierId,
