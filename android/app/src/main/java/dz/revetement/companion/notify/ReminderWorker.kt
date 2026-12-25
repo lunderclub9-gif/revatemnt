@@ -75,6 +75,10 @@ class ReminderWorker(
                 snapshotStore.saveRawPullResponse(pullJson)
             }
 
+            // Generate due business reminders on the server before fetching the inbox.
+            // This uses the same monitoring operation exposed by the Alerts screen.
+            runCatching { api.runMonitoringChecks() }
+
             val prefs = runCatching { api.fetchNotificationPreferences() }.getOrNull()
             val notifications = api.fetchNotifications()
             dispatchOsNotifications(applicationContext, api, notifications, prefs)
