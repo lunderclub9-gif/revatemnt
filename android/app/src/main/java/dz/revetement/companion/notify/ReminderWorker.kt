@@ -142,12 +142,6 @@ class ReminderWorker(
                 prefs.categories[item.category.uppercase()] != false
             }
 
-            unreadNew.forEach { item ->
-                if (eligible.none { it.id == item.id }) {
-                    notifiedSet.add(item.id)
-                }
-            }
-
             val silent = prefs?.soundEnabled == false
             var shown = 0
             for (item in eligible.take(MAX_INDIVIDUAL_NOTIFS)) {
@@ -226,10 +220,6 @@ class ReminderWorker(
                         }
                     }
                 }
-            }
-
-            if (eligible.size > MAX_INDIVIDUAL_NOTIFS) {
-                eligible.drop(MAX_INDIVIDUAL_NOTIFS).forEach { notifiedSet.add(it.id) }
             }
 
             if (shown >= 2 || eligible.size > MAX_INDIVIDUAL_NOTIFS) {
