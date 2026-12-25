@@ -1233,8 +1233,12 @@ function runMigrations(db: DatabaseSync): void {
   db.prepare(
     `INSERT OR IGNORE INTO stock_warehouse_balances
        (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at)
-     SELECT COALESCE(company_id, 'default'), id, warehouse, available_qty, reserved_qty, ?
-     FROM stock_products`
+     SELECT COALESCE(sp.company_id, 'default'), sp.id, sp.warehouse, sp.available_qty, sp.reserved_qty, ?
+     FROM stock_products sp
+     WHERE NOT EXISTS (
+       SELECT 1 FROM stock_warehouse_balances b
+       WHERE b.company_id = COALESCE(sp.company_id, 'default') AND b.product_id = sp.id
+     )`
   ).run(new Date().toISOString());
 
   // Strictly additive integration columns on existing tables
