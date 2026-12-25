@@ -248,8 +248,8 @@ internal fun ContractsScreen(
                 onSelect = { kind = it }
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = startDate, onValueChange = { startDate = it }, label = { Text("Début") }, singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
-                OutlinedTextField(value = endDate, onValueChange = { endDate = it }, label = { Text("Fin") }, singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
+                RvtDatePickerField(value = startDate, onValueChange = { startDate = it }, label = "Début", modifier = Modifier.weight(1f))
+                RvtDatePickerField(value = endDate, onValueChange = { endDate = it }, label = "Fin", modifier = Modifier.weight(1f))
             }
             OutlinedTextField(
                 value = valueDzd,
@@ -810,7 +810,22 @@ internal fun CalendarEventsScreen(
             onDismiss = { showCreate = false }
         ) {
             OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Titre") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
-            OutlinedTextField(value = dateTime, onValueChange = { dateTime = it }, label = { Text("Date/Heure (YYYY-MM-DDTHH:MM)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            val selectedDate = dateTime.take(10)
+            val selectedTime = dateTime.drop(11).take(5).ifBlank { "09:00" }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RvtDatePickerField(
+                    value = selectedDate,
+                    onValueChange = { dateTime = "${it}T${selectedTime}" },
+                    label = "Date",
+                    modifier = Modifier.weight(1.25f)
+                )
+                RvtTimePickerField(
+                    value = selectedTime,
+                    onValueChange = { dateTime = "${selectedDate}T${it}" },
+                    label = "Heure",
+                    modifier = Modifier.weight(0.85f)
+                )
+            }
             OutlinedTextField(value = location, onValueChange = { location = it }, label = { Text("Lieu") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") }, maxLines = 3, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
         }
