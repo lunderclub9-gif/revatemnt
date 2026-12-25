@@ -135,18 +135,18 @@ internal fun RvtTimePickerField(
                 TimePicker(
                     state = state,
                     colors = TimePickerDefaults.colors(
-                        clockDialColor = RvtSurface,
+                        clockDialColor = Color(0xFF1A1420),
                         clockDialSelectedContentColor = Color.White,
                         clockDialUnselectedContentColor = RvtTextPrimary,
                         selectorColor = RvtAccent,
                         containerColor = RvtPanel,
                         periodSelectorBorderColor = RvtBorder,
                         periodSelectorSelectedContainerColor = RvtAccent,
-                        periodSelectorUnselectedContainerColor = RvtSurface,
+                        periodSelectorUnselectedContainerColor = Color(0xFF1A1420),
                         periodSelectorSelectedContentColor = Color.White,
                         periodSelectorUnselectedContentColor = RvtTextPrimary,
                         timeSelectorSelectedContainerColor = RvtAccent,
-                        timeSelectorUnselectedContainerColor = RvtSurface,
+                        timeSelectorUnselectedContainerColor = Color(0xFF1A1420),
                         timeSelectorSelectedContentColor = Color.White,
                         timeSelectorUnselectedContentColor = RvtTextPrimary
                     )
