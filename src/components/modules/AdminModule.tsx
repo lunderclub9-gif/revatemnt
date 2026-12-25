@@ -385,7 +385,7 @@ export function AdminModule({
           address: ov.company.address,
           phone: ov.company.phone,
           email: ov.company.email,
-          defaultTvaPct: String((ov.company.defaultTvaBps ?? 0) / 100),
+          defaultTvaPct: ov.company.defaultTvaBps > 0 ? String(ov.company.defaultTvaBps / 100) : '',
           autoBackupEnabled: ov.company.autoBackupEnabled !== false,
           autoBackupIntervalHours: String(ov.company.autoBackupIntervalHours || 24),
         };
