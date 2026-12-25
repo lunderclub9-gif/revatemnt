@@ -884,7 +884,7 @@ internal fun AdminScreen(
                         runCatching {
                             api.updateAdminCompany(
                                 cName, cLegal, cTax, cAddr, cPhone, cEmail,
-                                ((cTva.toDoubleOrNull() ?: 19.0) * 100).toInt(),
+                                ((cTva.toDoubleOrNull() ?: 0.0) * 100).toInt(),
                                 cAuto, cHours.toIntOrNull() ?: 24
                             )
                         }.onSuccess { editCompanyOpen = false; onMessage("Configuration mise à jour."); loadAll() }
