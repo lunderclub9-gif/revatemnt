@@ -780,19 +780,22 @@ internal fun StockScreen(
     }
 
     moveTarget?.let { prod ->
-        var kind by remember { mutableStateOf("OUT") }
-        var qty by remember { mutableStateOf("1") }
-        var reason by remember { mutableStateOf("") }
+        val movementWarehouses = prod.warehouseBalances.map { it.warehouse }.ifEmpty { listOf(prod.warehouse) }
+        var warehouse by remember(prod.id) { mutableStateOf(movementWarehouses.firstOrNull() ?: prod.warehouse) }
+        var kind by remember(prod.id) { mutableStateOf("OUT") }
+        var qty by remember(prod.id) { mutableStateOf("1") }
+        var reason by remember(prod.id) { mutableStateOf("") }
+        val selectedWarehouseQty = prod.warehouseBalances.firstOrNull { it.warehouse == warehouse }?.availableQty ?: prod.availableQty
         FormDialogShell(
             title = "Mouvement de stock",
-            subtitle = "${prod.name} (${prod.availableQty} ${prod.unit} dispo)",
+            subtitle = "${prod.name} — $warehouse ($selectedWarehouseQty ${prod.unit} dispo)",
             confirmLabel = if (busy) "Validation…" else "Valider",
             confirmEnabled = (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && reason.trim().length >= 2,
             busy = busy,
             onConfirm = {
                 busy = true
                 scope.launch {
-                    runCatching { api.createStockMovement(prod.id, kind, qty.replace(',', '.').toDouble(), reason) }
+                    runCatching { api.createStockMovement(prod.id, warehouse, kind, qty.replace(',', '.').toDouble(), reason) }
                         .onSuccess { moveTarget = null; onMessage("Mouvement enregistré."); load() }
                         .onFailure { onError(it) }
                     busy = false
@@ -800,6 +803,8 @@ internal fun StockScreen(
             },
             onDismiss = { moveTarget = null }
         ) {
+            Text("Entrepôt concerné", color = RvtTextSecondary, fontSize = 11.sp)
+            ModuleFilterChips(movementWarehouses.map { it to it }, warehouse) { warehouse = it }
             ModuleFilterChips(listOf("IN" to "Entrée", "OUT" to "Sortie", "RESERVE" to "Réserver"), kind) { kind = it }
             OutlinedTextField(
                 value = qty,
