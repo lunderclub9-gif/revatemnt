@@ -8,6 +8,10 @@ export function setMemoryToken(token: string | null): void {
   inMemoryToken = token;
 }
 
+export function getMemoryToken(): string | null {
+  return inMemoryToken;
+}
+
 export function setMemoryCsrfToken(token: string | null): void {
   inMemoryCsrfToken = token;
 }

@@ -493,3 +493,55 @@ fun moveKindFr(kind: String): String = when (kind) {
     "ADJUST" -> "Ajustement"
     else -> kind
 }
+
+// --- v1.3.0 Integrated ERP DTOs (Suppliers, Attendance & Payroll) ---
+data class SupplierBalanceDto(
+    val supplierId: String,
+    val supplierName: String,
+    val contactName: String,
+    val phone: String,
+    val totalInvoicedMinor: Long,
+    val totalPaidMinor: Long,
+    val remainingDueMinor: Long
+)
+
+data class AttendanceDto(
+    val id: String,
+    val employeeId: String,
+    val employeeCode: String,
+    val employeeName: String,
+    val workDate: String,
+    val status: String,
+    val hoursWorked: Double,
+    val overtimeHours: Double,
+    val notes: String
+)
+
+data class PayrollItemDto(
+    val id: String,
+    val runId: String,
+    val employeeId: String,
+    val employeeCode: String,
+    val employeeName: String,
+    val roleTitle: String,
+    val grossMinor: Long,
+    val totalDeductionsMinor: Long,
+    val netPayableMinor: Long,
+    val paidMinor: Long,
+    val remainingMinor: Long,
+    val status: String
+)
+
+data class PayrollRunDto(
+    val id: String,
+    val periodKey: String,
+    val status: String,
+    val totalGrossMinor: Long,
+    val totalDeductionsMinor: Long,
+    val totalNetMinor: Long,
+    val totalPaidMinor: Long,
+    val totalRemainingMinor: Long,
+    val validationStatus: String,
+    val items: List<PayrollItemDto>
+)
+

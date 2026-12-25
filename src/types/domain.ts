@@ -356,6 +356,8 @@ export interface Employee {
   skills: string;
   assignedProject: string | null;
   attendanceRate: number;
+  baseSalaryMinor?: number;
+  hourlyRateMinor?: number;
   version?: number;
   updatedAt?: string;
   clientRecordId?: string | null;

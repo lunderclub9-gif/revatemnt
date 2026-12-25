@@ -508,7 +508,7 @@ export function EntityDocumentsDrawer({
             {previewDoc.mimeType.startsWith('image/') ? (
               <img src={previewDoc.url} alt={previewDoc.doc.title} className="max-h-[65vh] w-full rounded-xl object-contain bg-[var(--bg-input)]" />
             ) : previewDoc.mimeType.includes('pdf') ? (
-              <iframe src={previewDoc.url} title={previewDoc.doc.title} className="h-[65vh] w-full rounded-xl border border-[var(--border-subtle)] bg-white" />
+              <iframe src={previewDoc.url} title={previewDoc.doc.title} className="h-[65vh] w-full rounded-xl border border-[var(--border-subtle)] bg-[#120d15]" />
             ) : (
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-6 text-center space-y-3">
                 <p className="text-sm text-[var(--text-secondary)]">

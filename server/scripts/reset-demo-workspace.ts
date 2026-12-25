@@ -5,6 +5,11 @@ import { stdin, stdout } from 'node:process';
 import { BACKUP_DIR, UPLOAD_DIR, createDatabaseBackup, getDb } from '../db';
 
 async function main(): Promise<void> {
+  if (process.env.NODE_ENV === 'production' && process.env.ALLOW_PRODUCTION_RESET !== 'YES') {
+    throw new Error(
+      'Refusing to run reset-demo-workspace in production without ALLOW_PRODUCTION_RESET=YES.'
+    );
+  }
   const terminal = readline.createInterface({ input: stdin, output: stdout });
   const answer = await terminal.question(
     'This will permanently clear all company/demo records and uploaded files after making a backup. Type RESET REVETEMENT DATA to continue: '

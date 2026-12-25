@@ -15,6 +15,7 @@ import { syncRouter } from './server/routes/sync';
 import { accountingRouter } from './server/routes/accounting';
 import { taxRouter } from './server/routes/tax';
 import { companiesRouter } from './server/routes/companies';
+import { payrollRouter } from './server/routes/payroll';
 import { startMonitoringScheduler } from './server/monitor';
 import {
   createCorsMiddleware,
@@ -89,6 +90,7 @@ app.use('/api', syncRouter);
 app.use('/api', accountingRouter);
 app.use('/api', taxRouter);
 app.use('/api', companiesRouter);
+app.use('/api', payrollRouter);
 
 async function start(): Promise<void> {
   if (!isProduction) {

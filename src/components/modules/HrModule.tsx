@@ -7,8 +7,10 @@ import { appendOutboxOperation, getOrCreateDeviceId, loadOfflineSnapshot } from 
 import type { Employee, LeaveRequest, RoleKey } from '../../types/domain';
 import { Button, ConfirmDeleteModal, Field, LoadingRows, Modal, Panel, SectionHeader, StatusText, inputCls } from '../ui/Primitives';
 import { EntityDocumentsDrawer } from '../EntityDocumentsDrawer';
+import { PayrollTab } from './PayrollTab';
 
 export function HrModule({ role }: { role: RoleKey }) {
+  const [activeTab, setActiveTab] = useState<'STAFF' | 'PAYROLL'>('STAFF');
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [loading, setLoading] = useState(true);
@@ -27,6 +29,8 @@ export function HrModule({ role }: { role: RoleKey }) {
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [skills, setSkills] = useState('');
+  const [baseSalaryDzd, setBaseSalaryDzd] = useState('');
+  const [hourlyRateDzd, setHourlyRateDzd] = useState('');
   const [status, setStatus] = useState<Employee['status']>('ACTIVE');
 
   const [leaveOpen, setLeaveOpen] = useState(false);
@@ -84,6 +88,8 @@ export function HrModule({ role }: { role: RoleKey }) {
     setPhone('');
     setEmail('');
     setSkills('');
+    setBaseSalaryDzd('');
+    setHourlyRateDzd('');
     setStatus('ACTIVE');
     setEmpModalOpen(true);
   }
@@ -99,6 +105,8 @@ export function HrModule({ role }: { role: RoleKey }) {
     setPhone(emp.phone);
     setEmail(emp.email);
     setSkills(emp.skills);
+    setBaseSalaryDzd(emp.baseSalaryMinor ? (emp.baseSalaryMinor / 100).toString() : '');
+    setHourlyRateDzd(emp.hourlyRateMinor ? (emp.hourlyRateMinor / 100).toString() : '');
     setStatus(emp.status);
     setEmpModalOpen(true);
   }
@@ -116,6 +124,8 @@ export function HrModule({ role }: { role: RoleKey }) {
       phone: phone.trim(),
       email: email.trim(),
       skills: skills.trim(),
+      baseSalaryMinor: Math.max(0, Math.round((Number(baseSalaryDzd.replace(',', '.')) || 0) * 100)),
+      hourlyRateMinor: Math.max(0, Math.round((Number(hourlyRateDzd.replace(',', '.')) || 0) * 100)),
       status,
     };
     try {
@@ -315,6 +325,28 @@ export function HrModule({ role }: { role: RoleKey }) {
         </div>
       )}
 
+      <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-elevated)]/60 p-1 gap-1">
+        <button
+          type="button"
+          onClick={() => setActiveTab('STAFF')}
+          className={`rounded-lg px-4 py-2 text-xs font-medium transition-colors ${activeTab === 'STAFF' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+        >
+          Collaborateurs &amp; Congés
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('PAYROLL')}
+          className={`rounded-lg px-4 py-2 text-xs font-medium transition-colors ${activeTab === 'PAYROLL' ? 'bg-[var(--accent)] text-white' : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'}`}
+        >
+          Présences &amp; Paie
+        </button>
+      </div>
+
+      {activeTab === 'PAYROLL' ? (
+        <PayrollTab employees={employees} role={role} />
+      ) : (
+        <>
+
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">Effectif total</span><Users className="h-4 w-4 text-[var(--accent)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{employees.length}</p><p className="text-xs text-[var(--text-muted)]">Collaborateurs enregistrés</p></Panel>
         <Panel className="p-4"><div className="flex items-center justify-between"><span className="text-xs text-[var(--text-secondary)]">En activité</span><UserCheck className="h-4 w-4 text-[var(--success)]" /></div><p className="mt-2 font-display text-2xl font-semibold text-[var(--text-primary)]">{activeCount}</p><p className="text-xs text-[var(--text-muted)]">Statut actif</p></Panel>
@@ -454,6 +486,8 @@ export function HrModule({ role }: { role: RoleKey }) {
           )}
         </div>
       </Panel>
+        </>
+      )}
 
       <Modal open={empModalOpen} title={editingEmp ? `Modifier ${editingEmp.employeeCode}` : 'Nouveau collaborateur'} onClose={() => setEmpModalOpen(false)}>
         <form onSubmit={handleSaveEmployee} className="space-y-4">
@@ -485,6 +519,10 @@ export function HrModule({ role }: { role: RoleKey }) {
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Téléphone"><input value={phone} onChange={(e) => setPhone(e.target.value)} className={inputCls} /></Field>
             <Field label="E-mail"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} className={inputCls} /></Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Salaire de base mensuel (DA)"><input type="number" min="0" step="0.01" value={baseSalaryDzd} onChange={(e) => setBaseSalaryDzd(e.target.value)} placeholder="Ex. 65000" className={inputCls} /></Field>
+            <Field label="Taux horaire H. sup. (DA)"><input type="number" min="0" step="0.01" value={hourlyRateDzd} onChange={(e) => setHourlyRateDzd(e.target.value)} placeholder="Ex. 450" className={inputCls} /></Field>
           </div>
           <Field label="Compétences techniques"><input value={skills} onChange={(e) => setSkills(e.target.value)} className={inputCls} placeholder="Ex. Époxy, Sablage Sa 2.5, DFT" /></Field>
           <div className="flex justify-end gap-3 pt-2">

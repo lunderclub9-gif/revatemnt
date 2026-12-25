@@ -1069,7 +1069,132 @@ function runMigrations(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_tax_declarations_company ON tax_declarations(company_id, period_key DESC);
     CREATE INDEX IF NOT EXISTS idx_projects_company ON projects(company_id);
     CREATE INDEX IF NOT EXISTS idx_audit_events_company ON audit_events(company_id, created_at DESC);
+
+    -- v1.3.0 Integrated ERP: supplier payables, warehouse transfers, attendance & payroll (strictly additive)
+    CREATE TABLE IF NOT EXISTS supplier_payments (
+      id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL DEFAULT 'default',
+      supplier_id TEXT NOT NULL,
+      expense_id TEXT,
+      purchase_order_id TEXT,
+      account_id TEXT NOT NULL,
+      amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+      payment_date TEXT NOT NULL,
+      method TEXT NOT NULL CHECK (method IN ('BANK_TRANSFER','CHECK','CASH','CARD')),
+      reference TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (supplier_id) REFERENCES partners(id),
+      FOREIGN KEY (account_id) REFERENCES bank_accounts(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS stock_transfers (
+      id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL DEFAULT 'default',
+      product_id TEXT NOT NULL,
+      from_warehouse TEXT NOT NULL,
+      to_warehouse TEXT NOT NULL,
+      quantity REAL NOT NULL CHECK (quantity > 0),
+      reason TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (product_id) REFERENCES stock_products(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS employee_attendance (
+      id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL DEFAULT 'default',
+      employee_id TEXT NOT NULL,
+      work_date TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('PRESENT','ABSENT','LATE','LEAVE')),
+      hours_worked REAL NOT NULL DEFAULT 8 CHECK (hours_worked >= 0),
+      overtime_hours REAL NOT NULL DEFAULT 0 CHECK (overtime_hours >= 0),
+      project_id TEXT,
+      notes TEXT NOT NULL DEFAULT '',
+      recorded_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (employee_id) REFERENCES employees(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS payroll_runs (
+      id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL DEFAULT 'default',
+      period_key TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('DRAFT','VALIDATED','PARTIAL','PAID')) DEFAULT 'DRAFT',
+      total_gross_minor INTEGER NOT NULL DEFAULT 0,
+      total_deductions_minor INTEGER NOT NULL DEFAULT 0,
+      total_net_minor INTEGER NOT NULL DEFAULT 0,
+      total_paid_minor INTEGER NOT NULL DEFAULT 0,
+      validation_status TEXT NOT NULL DEFAULT 'REQUIRES_PROFESSIONAL_VALIDATION',
+      notes TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS payroll_items (
+      id TEXT PRIMARY KEY,
+      run_id TEXT NOT NULL,
+      company_id TEXT NOT NULL DEFAULT 'default',
+      employee_id TEXT NOT NULL,
+      base_salary_minor INTEGER NOT NULL DEFAULT 0 CHECK (base_salary_minor >= 0),
+      overtime_hours REAL NOT NULL DEFAULT 0 CHECK (overtime_hours >= 0),
+      overtime_minor INTEGER NOT NULL DEFAULT 0 CHECK (overtime_minor >= 0),
+      bonus_minor INTEGER NOT NULL DEFAULT 0 CHECK (bonus_minor >= 0),
+      advance_minor INTEGER NOT NULL DEFAULT 0 CHECK (advance_minor >= 0),
+      deduction_minor INTEGER NOT NULL DEFAULT 0 CHECK (deduction_minor >= 0),
+      social_estimate_minor INTEGER NOT NULL DEFAULT 0 CHECK (social_estimate_minor >= 0),
+      gross_minor INTEGER NOT NULL DEFAULT 0,
+      total_deductions_minor INTEGER NOT NULL DEFAULT 0,
+      net_payable_minor INTEGER NOT NULL DEFAULT 0,
+      paid_minor INTEGER NOT NULL DEFAULT 0 CHECK (paid_minor >= 0),
+      status TEXT NOT NULL CHECK (status IN ('UNPAID','PARTIAL','PAID')) DEFAULT 'UNPAID',
+      notes TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL,
+      FOREIGN KEY (run_id) REFERENCES payroll_runs(id) ON DELETE CASCADE,
+      FOREIGN KEY (employee_id) REFERENCES employees(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS payroll_payments (
+      id TEXT PRIMARY KEY,
+      item_id TEXT NOT NULL,
+      run_id TEXT NOT NULL,
+      company_id TEXT NOT NULL DEFAULT 'default',
+      employee_id TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+      payment_date TEXT NOT NULL,
+      method TEXT NOT NULL CHECK (method IN ('BANK_TRANSFER','CHECK','CASH','CARD')),
+      reference TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      expense_id TEXT,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (item_id) REFERENCES payroll_items(id) ON DELETE CASCADE,
+      FOREIGN KEY (account_id) REFERENCES bank_accounts(id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_supplier_payments_company ON supplier_payments(company_id, payment_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_supplier_payments_supplier ON supplier_payments(supplier_id);
+    CREATE INDEX IF NOT EXISTS idx_stock_transfers_company ON stock_transfers(company_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_attendance_emp_date ON employee_attendance(employee_id, work_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_payroll_runs_company ON payroll_runs(company_id, period_key DESC);
+    CREATE INDEX IF NOT EXISTS idx_payroll_items_run ON payroll_items(run_id);
+    CREATE INDEX IF NOT EXISTS idx_payroll_payments_item ON payroll_payments(item_id);
   `);
+
+  // Strictly additive integration columns on existing tables
+  ensureColumn(db, 'purchase_orders', 'company_id', "TEXT NOT NULL DEFAULT 'default'");
+  ensureColumn(db, 'purchase_orders', 'paid_minor', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'purchase_orders', 'expense_id', 'TEXT');
+  ensureColumn(db, 'expenses', 'paid_minor', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'stock_movements', 'company_id', "TEXT NOT NULL DEFAULT 'default'");
+  ensureColumn(db, 'stock_movements', 'to_warehouse', 'TEXT');
+  ensureColumn(db, 'stock_movements', 'supplier_id', 'TEXT');
+  ensureColumn(db, 'stock_movements', 'purchase_order_id', 'TEXT');
+  ensureColumn(db, 'employees', 'base_salary_minor', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'employees', 'hourly_rate_minor', 'INTEGER NOT NULL DEFAULT 0');
 }
 
 function seedUpgradeDefaults(db: DatabaseSync): void {
@@ -1215,6 +1340,35 @@ export function logAudit(
     details?.newValue !== undefined ? JSON.stringify(details.newValue) : null,
     new Date().toISOString()
   );
+}
+
+/**
+ * Keeps projects.actual_cost_minor synchronized with real material OUT costs
+ * (using movement cost snapshots) and APPROVED/PAID project expenses (HT).
+ */
+export function recalculateProjectActualCost(db: DatabaseSync, projectId: string): number {
+  const matRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(ROUND(m.quantity * COALESCE(m.unit_cost_minor, p.unit_cost_minor))), 0) AS cost_minor
+       FROM stock_movements m
+       JOIN stock_products p ON p.id = m.product_id
+       WHERE m.project_id = ? AND m.kind = 'OUT'`
+    )
+    .get(projectId) as { cost_minor: number } | undefined;
+  const expRow = db
+    .prepare(
+      `SELECT COALESCE(SUM(amount_ht_minor), 0) AS ht_minor
+       FROM expenses
+       WHERE project_id = ? AND status IN ('APPROVED','PAID')`
+    )
+    .get(projectId) as { ht_minor: number } | undefined;
+  const totalMinor = Math.max(0, Math.trunc(Number(matRow?.cost_minor ?? 0)) + Math.trunc(Number(expRow?.ht_minor ?? 0)));
+  db.prepare('UPDATE projects SET actual_cost_minor = ?, updated_at = ? WHERE id = ?').run(
+    totalMinor,
+    new Date().toISOString(),
+    projectId
+  );
+  return totalMinor;
 }
 
 export function createNotification(params: {

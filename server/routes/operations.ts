@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
-import { createNotification, getDb, logAudit } from '../db';
+import { createNotification, getDb, logAudit, recalculateProjectActualCost } from '../db';
 import { getActiveCompanyId, requireAuth, requirePermission } from '../auth';
 import { runMonitoringChecks } from '../monitor';
 import { computeInvoiceTotals, computeLineAmounts, resolvePaymentStatus } from '../../src/domain/finance';
@@ -11,6 +11,41 @@ import type { NotificationCategory, PriorityLevel } from '../../src/types/domain
 
 export const operationsRouter = Router();
 operationsRouter.use(requireAuth);
+
+function getScopedIdempotencyKey(req: { headers: Record<string, unknown> }, endpoint: string): string | null {
+  const raw = req.headers['idempotency-key'];
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return `${endpoint}:${trimmed}`.slice(0, 200);
+}
+
+function findIdempotentReplay(db: ReturnType<typeof getDb>, scopedKey: string, userId: string): { statusCode: number; body: Record<string, unknown> } | null {
+  const row = db
+    .prepare('SELECT user_id, status_code, response_json FROM sync_operations WHERE idempotency_key = ?')
+    .get(scopedKey) as { user_id: string; status_code: number; response_json: string } | undefined;
+  if (!row || row.user_id !== userId) return null;
+  try {
+    return { statusCode: Number(row.status_code), body: JSON.parse(row.response_json) as Record<string, unknown> };
+  } catch {
+    return null;
+  }
+}
+
+function saveIdempotentResult(
+  db: ReturnType<typeof getDb>,
+  scopedKey: string,
+  userId: string,
+  endpoint: string,
+  method: string,
+  statusCode: number,
+  body: Record<string, unknown>
+): void {
+  db.prepare(
+    `INSERT OR IGNORE INTO sync_operations (idempotency_key, user_id, endpoint, method, status_code, response_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(scopedKey, userId, endpoint, method, statusCode, JSON.stringify(body), new Date().toISOString());
+}
 
 // --- FINANCE (Strict server-side integer HT/TVA/TTC math) ---
 operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (req, res) => {
@@ -97,6 +132,7 @@ operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (
       amountTtcMinor: Number(e.amount_ttc_minor),
       expenseDate: String(e.expense_date),
       status: String(e.status),
+      paidMinor: Number(e.paid_minor ?? 0),
       createdBy: String(e.created_by),
     }));
 
@@ -126,12 +162,16 @@ operationsRouter.post('/finance/accounts', requirePermission('finance', 'create'
     return;
   }
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const id = `acc-${crypto.randomUUID().slice(0, 8)}`;
   db.prepare(
-    `INSERT INTO bank_accounts (id, name, kind, iban, currency, balance_minor)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(id, parsed.data.name, parsed.data.kind, parsed.data.iban, parsed.data.currency.toUpperCase(), parsed.data.balanceMinor);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'ACCOUNT_CREATED', 'finance', id, `Création du compte ${parsed.data.name} (${parsed.data.kind}).`);
+    `INSERT INTO bank_accounts (id, name, kind, iban, currency, balance_minor, company_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, parsed.data.name, parsed.data.kind, parsed.data.iban, parsed.data.currency.toUpperCase(), parsed.data.balanceMinor, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'ACCOUNT_CREATED', 'finance', id, `Création du compte ${parsed.data.name} (${parsed.data.kind}).`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.status(201).json({ id, ...parsed.data });
 });
 
@@ -487,16 +527,45 @@ operationsRouter.post('/finance/payments', requirePermission('finance', 'create'
   }
 
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const scopedKey = getScopedIdempotencyKey(req, '/api/finance/payments');
+  if (scopedKey) {
+    const replay = findIdempotentReplay(db, scopedKey, req.auth!.user.id);
+    if (replay) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+      res.status(replay.statusCode).json({ ...replay.body, duplicate: true });
+      return;
+    }
+  }
   const id = `pay-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
   const todayIso = now.slice(0, 10);
 
   db.exec('BEGIN IMMEDIATE;');
   try {
-    const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(parsed.data.invoiceId) as Record<string, unknown> | undefined;
+    if (scopedKey) {
+      const replay = findIdempotentReplay(db, scopedKey, req.auth!.user.id);
+      if (replay) {
+        db.exec('ROLLBACK;');
+        res.setHeader('X-Idempotent-Replay', 'true');
+        res.status(replay.statusCode).json({ ...replay.body, duplicate: true });
+        return;
+      }
+    }
+    const inv = db
+      .prepare('SELECT * FROM invoices WHERE id = ? AND company_id = ?')
+      .get(parsed.data.invoiceId, companyId) as Record<string, unknown> | undefined;
     if (!inv) {
       db.exec('ROLLBACK;');
       res.status(404).json({ error: 'Facture introuvable.' });
+      return;
+    }
+    const acc = db
+      .prepare('SELECT id FROM bank_accounts WHERE id = ? AND company_id = ?')
+      .get(parsed.data.accountId, companyId) as { id: string } | undefined;
+    if (!acc) {
+      db.exec('ROLLBACK;');
+      res.status(404).json({ error: 'Compte bancaire ou caisse introuvable.' });
       return;
     }
     if (String(inv.type) !== 'INVOICE') {
@@ -519,12 +588,15 @@ operationsRouter.post('/finance/payments', requirePermission('finance', 'create'
     const newStatus = resolvePaymentStatus(Number(inv.total_ttc_minor), newPaid, String(inv.due_date), todayIso);
 
     db.prepare(
-      `INSERT INTO payments (id, invoice_id, amount_minor, payment_date, method, account_id, reference, notes, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, parsed.data.invoiceId, parsed.data.amountMinor, parsed.data.paymentDate, parsed.data.method, parsed.data.accountId, parsed.data.reference?.trim() || '', parsed.data.notes?.trim() || '', req.auth!.user.fullName, now);
+      `INSERT INTO payments (id, invoice_id, amount_minor, payment_date, method, account_id, reference, notes, company_id, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, parsed.data.invoiceId, parsed.data.amountMinor, parsed.data.paymentDate, parsed.data.method, parsed.data.accountId, parsed.data.reference?.trim() || '', parsed.data.notes?.trim() || '', companyId, req.auth!.user.fullName, now);
 
-    db.prepare('UPDATE invoices SET paid_minor = ?, status = ?, updated_at = ? WHERE id = ?').run(newPaid, newStatus, now, parsed.data.invoiceId);
-    db.prepare('UPDATE bank_accounts SET balance_minor = balance_minor + ? WHERE id = ?').run(parsed.data.amountMinor, parsed.data.accountId);
+    db.prepare('UPDATE invoices SET paid_minor = ?, status = ?, updated_at = ? WHERE id = ? AND company_id = ?').run(newPaid, newStatus, now, parsed.data.invoiceId, companyId);
+    db.prepare('UPDATE bank_accounts SET balance_minor = balance_minor + ? WHERE id = ? AND company_id = ?').run(parsed.data.amountMinor, parsed.data.accountId, companyId);
+    if (scopedKey) {
+      saveIdempotentResult(db, scopedKey, req.auth!.user.id, '/api/finance/payments', 'POST', 201, { id, status: newStatus, paidMinor: newPaid });
+    }
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
@@ -533,8 +605,306 @@ operationsRouter.post('/finance/payments', requirePermission('finance', 'create'
     return;
   }
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PAYMENT_RECORDED', 'finance', id, `Encaissement de ${(parsed.data.amountMinor / 100).toFixed(2)} DA enregistré.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PAYMENT_RECORDED', 'finance', id, `Encaissement de ${(parsed.data.amountMinor / 100).toFixed(2)} DA enregistré.`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.status(201).json({ id });
+});
+
+operationsRouter.get('/finance/supplier-balances', requirePermission('finance', 'view'), (req, res) => {
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const suppliers = db
+    .prepare("SELECT id, name, contact_name, phone, email FROM partners WHERE company_id = ? AND kind IN ('SUPPLIER','BOTH') ORDER BY name ASC")
+    .all(companyId) as Array<Record<string, unknown>>;
+
+  const expRows = db
+    .prepare(
+      `SELECT id, reference, supplier_id, project_id, description, amount_ttc_minor, paid_minor, status, expense_date
+       FROM expenses
+       WHERE company_id = ? AND supplier_id IS NOT NULL AND status IN ('APPROVED','PAID')
+       ORDER BY expense_date DESC`
+    )
+    .all(companyId) as Array<Record<string, unknown>>;
+
+  const poRows = db
+    .prepare(
+      `SELECT id, number, supplier_id, project_id, expense_id, total_ttc_minor, paid_minor, status, order_date
+       FROM purchase_orders
+       WHERE company_id = ?
+       ORDER BY order_date DESC`
+    )
+    .all(companyId) as Array<Record<string, unknown>>;
+
+  const payRows = db
+    .prepare(
+      `SELECT sp.*, pa.name AS supplier_name, ba.name AS account_name
+       FROM supplier_payments sp
+       JOIN partners pa ON pa.id = sp.supplier_id
+       JOIN bank_accounts ba ON ba.id = sp.account_id
+       WHERE sp.company_id = ?
+       ORDER BY sp.payment_date DESC, sp.created_at DESC`
+    )
+    .all(companyId) as Array<Record<string, unknown>>;
+
+  const balances = suppliers.map((s) => {
+    const sid = String(s.id);
+    const sExpenses = expRows.filter((e) => String(e.supplier_id) === sid);
+    const sPos = poRows.filter((p) => String(p.supplier_id) === sid);
+    const sPayments = payRows.filter((py) => String(py.supplier_id) === sid);
+    const expDueMinor = sExpenses.reduce((sum, e) => sum + Number(e.amount_ttc_minor || 0), 0);
+    // Avoid double-counting POs that already generated a linked APPROVED/PAID expense.
+    const linkedExpIds = new Set(sExpenses.map((e) => String(e.id)));
+    const unlinkedReceivedPoMinor = sPos
+      .filter((po) => String(po.status) === 'RECEIVED' && (!po.expense_id || !linkedExpIds.has(String(po.expense_id))))
+      .reduce((sum, po) => sum + Number(po.total_ttc_minor || 0), 0);
+    const totalInvoicedMinor = expDueMinor + unlinkedReceivedPoMinor;
+    const totalPaidMinor = sPayments.reduce((sum, py) => sum + Number(py.amount_minor || 0), 0);
+    return {
+      supplierId: sid,
+      supplierName: String(s.name),
+      contactName: String(s.contact_name || ''),
+      phone: String(s.phone || ''),
+      email: String(s.email || ''),
+      totalInvoicedMinor,
+      totalPaidMinor,
+      remainingDueMinor: Math.max(0, totalInvoicedMinor - totalPaidMinor),
+      openExpenses: sExpenses
+        .filter((e) => Number(e.paid_minor || 0) < Number(e.amount_ttc_minor || 0))
+        .map((e) => ({
+          id: String(e.id),
+          reference: String(e.reference),
+          description: String(e.description),
+          totalTtcMinor: Number(e.amount_ttc_minor),
+          paidMinor: Number(e.paid_minor || 0),
+          remainingMinor: Math.max(0, Number(e.amount_ttc_minor) - Number(e.paid_minor || 0)),
+          status: String(e.status),
+        })),
+      purchaseOrders: sPos.map((po) => ({
+        id: String(po.id),
+        number: String(po.number),
+        expenseId: po.expense_id ? String(po.expense_id) : null,
+        totalTtcMinor: Number(po.total_ttc_minor),
+        paidMinor: Number(po.paid_minor || 0),
+        remainingMinor: Math.max(0, Number(po.total_ttc_minor) - Number(po.paid_minor || 0)),
+        status: String(po.status),
+      })),
+    };
+  });
+
+  const payments = payRows.map((py) => ({
+    id: String(py.id),
+    supplierId: String(py.supplier_id),
+    supplierName: String(py.supplier_name),
+    expenseId: py.expense_id ? String(py.expense_id) : null,
+    purchaseOrderId: py.purchase_order_id ? String(py.purchase_order_id) : null,
+    accountId: String(py.account_id),
+    accountName: String(py.account_name),
+    amountMinor: Number(py.amount_minor),
+    paymentDate: String(py.payment_date),
+    method: String(py.method),
+    reference: String(py.reference || ''),
+    notes: String(py.notes || ''),
+    createdBy: String(py.created_by),
+    createdAt: String(py.created_at),
+  }));
+
+  res.json({ balances, payments });
+});
+
+operationsRouter.post('/finance/supplier-payments', requirePermission('finance', 'create'), (req, res) => {
+  const schema = z.object({
+    supplierId: z.string().min(1),
+    expenseId: z.string().nullable().optional(),
+    purchaseOrderId: z.string().nullable().optional(),
+    accountId: z.string().min(1),
+    amountMinor: z.number().int().positive('Le montant du règlement doit être positif.'),
+    paymentDate: z.string().min(8),
+    method: z.enum(['BANK_TRANSFER', 'CHECK', 'CASH', 'CARD']),
+    reference: z.string().max(80).optional(),
+    notes: z.string().max(300).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Règlement fournisseur invalide.' });
+    return;
+  }
+
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const scopedKey = getScopedIdempotencyKey(req, '/api/finance/supplier-payments');
+  if (scopedKey) {
+    const replay = findIdempotentReplay(db, scopedKey, req.auth!.user.id);
+    if (replay) {
+      res.setHeader('X-Idempotent-Replay', 'true');
+      res.status(replay.statusCode).json({ ...replay.body, duplicate: true });
+      return;
+    }
+  }
+
+  const id = `spy-${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  let linkedExpenseId: string | null = parsed.data.expenseId || null;
+  let linkedPoId: string | null = parsed.data.purchaseOrderId || null;
+  let resultStatus = 'RECORDED';
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    if (scopedKey) {
+      const replay = findIdempotentReplay(db, scopedKey, req.auth!.user.id);
+      if (replay) {
+        db.exec('ROLLBACK;');
+        res.setHeader('X-Idempotent-Replay', 'true');
+        res.status(replay.statusCode).json({ ...replay.body, duplicate: true });
+        return;
+      }
+    }
+
+    const supplier = db
+      .prepare('SELECT id, name FROM partners WHERE id = ? AND company_id = ?')
+      .get(parsed.data.supplierId, companyId) as { id: string; name: string } | undefined;
+    if (!supplier) {
+      db.exec('ROLLBACK;');
+      res.status(404).json({ error: 'Fournisseur introuvable.' });
+      return;
+    }
+
+    const account = db
+      .prepare('SELECT id, balance_minor FROM bank_accounts WHERE id = ? AND company_id = ?')
+      .get(parsed.data.accountId, companyId) as { id: string; balance_minor: number } | undefined;
+    if (!account) {
+      db.exec('ROLLBACK;');
+      res.status(404).json({ error: 'Compte bancaire ou caisse introuvable.' });
+      return;
+    }
+    if (Number(account.balance_minor) < parsed.data.amountMinor) {
+      db.exec('ROLLBACK;');
+      res.status(409).json({ error: 'Solde insuffisant sur le compte sélectionné.' });
+      return;
+    }
+
+    let expRow: Record<string, unknown> | undefined;
+    let poRow: Record<string, unknown> | undefined;
+
+    if (linkedPoId) {
+      poRow = db
+        .prepare('SELECT * FROM purchase_orders WHERE id = ? AND company_id = ?')
+        .get(linkedPoId, companyId) as Record<string, unknown> | undefined;
+      if (!poRow) {
+        db.exec('ROLLBACK;');
+        res.status(404).json({ error: 'Bon de commande introuvable.' });
+        return;
+      }
+      if (!linkedExpenseId && poRow.expense_id) {
+        linkedExpenseId = String(poRow.expense_id);
+      }
+      const poRemaining = Number(poRow.total_ttc_minor) - Number(poRow.paid_minor || 0);
+      if (parsed.data.amountMinor > poRemaining) {
+        db.exec('ROLLBACK;');
+        res.status(400).json({ error: 'Le montant dépasse le solde restant sur le bon de commande.' });
+        return;
+      }
+    }
+
+    if (linkedExpenseId) {
+      expRow = db
+        .prepare('SELECT * FROM expenses WHERE id = ? AND company_id = ?')
+        .get(linkedExpenseId, companyId) as Record<string, unknown> | undefined;
+      if (!expRow) {
+        db.exec('ROLLBACK;');
+        res.status(404).json({ error: 'Dépense fournisseur introuvable.' });
+        return;
+      }
+      const expRemaining = Number(expRow.amount_ttc_minor) - Number(expRow.paid_minor || 0);
+      if (parsed.data.amountMinor > expRemaining) {
+        db.exec('ROLLBACK;');
+        res.status(400).json({ error: 'Le montant dépasse le reste à payer sur cette dépense.' });
+        return;
+      }
+      if (!linkedPoId) {
+        const linkedPo = db
+          .prepare('SELECT * FROM purchase_orders WHERE expense_id = ? AND company_id = ?')
+          .get(linkedExpenseId, companyId) as Record<string, unknown> | undefined;
+        if (linkedPo) {
+          poRow = linkedPo;
+          linkedPoId = String(linkedPo.id);
+        }
+      }
+    }
+
+    db.prepare(
+      `INSERT INTO supplier_payments (id, company_id, supplier_id, expense_id, purchase_order_id, account_id, amount_minor, payment_date, method, reference, notes, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      companyId,
+      parsed.data.supplierId,
+      linkedExpenseId,
+      linkedPoId,
+      parsed.data.accountId,
+      parsed.data.amountMinor,
+      parsed.data.paymentDate,
+      parsed.data.method,
+      parsed.data.reference?.trim() || '',
+      parsed.data.notes?.trim() || '',
+      req.auth!.user.fullName,
+      now
+    );
+
+    db.prepare('UPDATE bank_accounts SET balance_minor = balance_minor - ? WHERE id = ? AND company_id = ?').run(
+      parsed.data.amountMinor,
+      parsed.data.accountId,
+      companyId
+    );
+
+    if (expRow && linkedExpenseId) {
+      const newExpPaid = Number(expRow.paid_minor || 0) + parsed.data.amountMinor;
+      const newExpStatus = newExpPaid >= Number(expRow.amount_ttc_minor) ? 'PAID' : String(expRow.status);
+      db.prepare('UPDATE expenses SET paid_minor = ?, status = ? WHERE id = ? AND company_id = ?').run(
+        newExpPaid,
+        newExpStatus,
+        linkedExpenseId,
+        companyId
+      );
+      resultStatus = newExpStatus;
+    }
+
+    if (poRow && linkedPoId) {
+      const newPoPaid = Number(poRow.paid_minor || 0) + parsed.data.amountMinor;
+      db.prepare('UPDATE purchase_orders SET paid_minor = ? WHERE id = ? AND company_id = ?').run(
+        newPoPaid,
+        linkedPoId,
+        companyId
+      );
+    }
+
+    if (scopedKey) {
+      saveIdempotentResult(db, scopedKey, req.auth!.user.id, '/api/finance/supplier-payments', 'POST', 201, {
+        id,
+        expenseId: linkedExpenseId,
+        purchaseOrderId: linkedPoId,
+        status: resultStatus,
+      });
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    console.error('[REVÊTEMENT] Erreur règlement fournisseur:', err instanceof Error ? err.message : err);
+    res.status(400).json({ error: 'Impossible d’enregistrer le règlement fournisseur.' });
+    return;
+  }
+
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'SUPPLIER_PAYMENT_RECORDED',
+    'finance',
+    id,
+    `Règlement fournisseur de ${(parsed.data.amountMinor / 100).toFixed(2)} DA enregistré.`,
+    { companyId, sessionId: req.auth!.sessionId }
+  );
+  res.status(201).json({ id, expenseId: linkedExpenseId, purchaseOrderId: linkedPoId, status: resultStatus });
 });
 
 operationsRouter.post('/finance/expenses', requirePermission('finance', 'create'), (req, res) => {
@@ -705,11 +1075,12 @@ operationsRouter.delete('/finance/expenses/:id', requirePermission('finance', 'd
 });
 
 // --- STOCK & PROCUREMENT ---
-operationsRouter.get('/stock', requirePermission('stock', 'view'), (_req, res) => {
+operationsRouter.get('/stock', requirePermission('stock', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const products = db
-    .prepare('SELECT sp.*, p.name AS supplier_name FROM stock_products sp LEFT JOIN partners p ON p.id = sp.supplier_id ORDER BY sp.name ASC')
-    .all()
+    .prepare('SELECT sp.*, p.name AS supplier_name FROM stock_products sp LEFT JOIN partners p ON p.id = sp.supplier_id WHERE sp.company_id = ? ORDER BY sp.name ASC')
+    .all(companyId)
     .map((r) => ({
       id: String(r.id),
       sku: String(r.sku),
@@ -733,17 +1104,22 @@ operationsRouter.get('/stock', requirePermission('stock', 'view'), (_req, res) =
        FROM stock_movements m
        JOIN stock_products sp ON sp.id = m.product_id
        LEFT JOIN projects p ON p.id = m.project_id
+       WHERE m.company_id = ?
        ORDER BY m.created_at DESC LIMIT 30`
     )
-    .all()
+    .all(companyId)
     .map((m) => ({
       id: String(m.id),
       productId: String(m.product_id),
       productName: String(m.product_name),
       kind: String(m.kind),
       quantity: Number(m.quantity),
+      unitCostMinor: Number(m.unit_cost_minor ?? 0),
       projectId: m.project_id ? String(m.project_id) : null,
       projectName: m.project_name ? String(m.project_name) : null,
+      supplierId: m.supplier_id ? String(m.supplier_id) : null,
+      purchaseOrderId: m.purchase_order_id ? String(m.purchase_order_id) : null,
+      toWarehouse: m.to_warehouse ? String(m.to_warehouse) : null,
       reason: String(m.reason),
       createdBy: String(m.created_by),
       createdAt: String(m.created_at),
@@ -755,9 +1131,10 @@ operationsRouter.get('/stock', requirePermission('stock', 'view'), (_req, res) =
        FROM purchase_orders po
        JOIN partners pa ON pa.id = po.supplier_id
        LEFT JOIN projects pr ON pr.id = po.project_id
+       WHERE po.company_id = ?
        ORDER BY po.order_date DESC`
     )
-    .all()
+    .all(companyId)
     .map((po) => ({
       id: String(po.id),
       number: String(po.number),
@@ -769,12 +1146,144 @@ operationsRouter.get('/stock', requirePermission('stock', 'view'), (_req, res) =
       totalHtMinor: Number(po.total_ht_minor),
       totalTvaMinor: Number(po.total_tva_minor),
       totalTtcMinor: Number(po.total_ttc_minor),
+      paidMinor: Number(po.paid_minor ?? 0),
+      expenseId: po.expense_id ? String(po.expense_id) : null,
       orderDate: String(po.order_date),
       expectedDate: String(po.expected_date),
       itemsSummary: String(po.items_summary),
     }));
 
-  res.json({ products, movements, purchaseOrders });
+  const transfers = db
+    .prepare(
+      `SELECT t.*, sp.name AS product_name
+       FROM stock_transfers t
+       JOIN stock_products sp ON sp.id = t.product_id
+       WHERE t.company_id = ?
+       ORDER BY t.created_at DESC LIMIT 30`
+    )
+    .all(companyId)
+    .map((t) => ({
+      id: String(t.id),
+      productId: String(t.product_id),
+      productName: String(t.product_name),
+      fromWarehouse: String(t.from_warehouse),
+      toWarehouse: String(t.to_warehouse),
+      quantity: Number(t.quantity),
+      reason: String(t.reason),
+      createdBy: String(t.created_by),
+      createdAt: String(t.created_at),
+    }));
+
+  res.json({ products, movements, purchaseOrders, transfers });
+});
+
+operationsRouter.get('/stock/transfers', requirePermission('stock', 'view'), (req, res) => {
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const transfers = db
+    .prepare(
+      `SELECT t.*, sp.name AS product_name
+       FROM stock_transfers t
+       JOIN stock_products sp ON sp.id = t.product_id
+       WHERE t.company_id = ?
+       ORDER BY t.created_at DESC LIMIT 100`
+    )
+    .all(companyId)
+    .map((t) => ({
+      id: String(t.id),
+      productId: String(t.product_id),
+      productName: String(t.product_name),
+      fromWarehouse: String(t.from_warehouse),
+      toWarehouse: String(t.to_warehouse),
+      quantity: Number(t.quantity),
+      reason: String(t.reason),
+      createdBy: String(t.created_by),
+      createdAt: String(t.created_at),
+    }));
+  res.json({ transfers });
+});
+
+operationsRouter.post('/stock/transfers', requirePermission('stock', 'create'), (req, res) => {
+  const schema = z.object({
+    productId: z.string().min(1),
+    toWarehouse: z.string().trim().min(2, 'Entrepôt de destination requis.').max(80),
+    quantity: z.number().finite().positive('La quantité transférée doit être positive.'),
+    reason: z.string().trim().max(200).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Transfert invalide.' });
+    return;
+  }
+
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const id = `trf-${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+  let fromWarehouse = '';
+
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    const prod = db
+      .prepare('SELECT id, name, warehouse, available_qty FROM stock_products WHERE id = ? AND company_id = ?')
+      .get(parsed.data.productId, companyId) as { id: string; name: string; warehouse: string; available_qty: number } | undefined;
+    if (!prod) {
+      db.exec('ROLLBACK;');
+      res.status(404).json({ error: 'Article introuvable.' });
+      return;
+    }
+    fromWarehouse = String(prod.warehouse);
+    if (fromWarehouse.toLowerCase() === parsed.data.toWarehouse.toLowerCase()) {
+      db.exec('ROLLBACK;');
+      res.status(400).json({ error: 'L’entrepôt de destination doit être différent de l’origine.' });
+      return;
+    }
+    if (parsed.data.quantity > Number(prod.available_qty)) {
+      db.exec('ROLLBACK;');
+      res.status(409).json({ error: 'Stock disponible insuffisant pour ce transfert.' });
+      return;
+    }
+
+    db.prepare(
+      `INSERT INTO stock_transfers (id, company_id, product_id, from_warehouse, to_warehouse, quantity, reason, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      companyId,
+      parsed.data.productId,
+      fromWarehouse,
+      parsed.data.toWarehouse,
+      parsed.data.quantity,
+      parsed.data.reason || '',
+      req.auth!.user.fullName,
+      now
+    );
+
+    if (parsed.data.quantity === Number(prod.available_qty)) {
+      db.prepare('UPDATE stock_products SET warehouse = ? WHERE id = ? AND company_id = ?').run(
+        parsed.data.toWarehouse,
+        parsed.data.productId,
+        companyId
+      );
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    console.error('[REVÊTEMENT] Erreur transfert stock:', err instanceof Error ? err.message : err);
+    res.status(400).json({ error: 'Impossible d’enregistrer le transfert.' });
+    return;
+  }
+
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'STOCK_TRANSFER',
+    'stock',
+    id,
+    `Transfert de ${parsed.data.quantity} unité(s) : ${fromWarehouse} → ${parsed.data.toWarehouse}.`,
+    { companyId, sessionId: req.auth!.sessionId }
+  );
+  res.status(201).json({ id, fromWarehouse, toWarehouse: parsed.data.toWarehouse });
 });
 
 operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), (req, res) => {
@@ -792,12 +1301,15 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
   }
 
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const id = `mv-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
 
   db.exec('BEGIN IMMEDIATE;');
   try {
-    const prod = db.prepare('SELECT * FROM stock_products WHERE id = ?').get(parsed.data.productId) as Record<string, unknown> | undefined;
+    const prod = db
+      .prepare('SELECT * FROM stock_products WHERE id = ? AND company_id = ?')
+      .get(parsed.data.productId, companyId) as Record<string, unknown> | undefined;
     if (!prod) {
       db.exec('ROLLBACK;');
       res.status(404).json({ error: 'Article introuvable.' });
@@ -826,11 +1338,14 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
     if (parsed.data.kind === 'ADJUST') avail = parsed.data.quantity;
 
     const unitCostSnapshotMinor = Math.max(0, Math.trunc(Number(prod.unit_cost_minor) || 0));
-    db.prepare('UPDATE stock_products SET available_qty = ?, reserved_qty = ? WHERE id = ?').run(avail, reserved, parsed.data.productId);
+    db.prepare('UPDATE stock_products SET available_qty = ?, reserved_qty = ? WHERE id = ? AND company_id = ?').run(avail, reserved, parsed.data.productId, companyId);
     db.prepare(
-      `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, parsed.data.productId, parsed.data.kind, parsed.data.quantity, parsed.data.projectId || null, parsed.data.reason.trim(), unitCostSnapshotMinor, req.auth!.user.fullName, now);
+      `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, company_id, created_by, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, parsed.data.productId, parsed.data.kind, parsed.data.quantity, parsed.data.projectId || null, parsed.data.reason.trim(), unitCostSnapshotMinor, companyId, req.auth!.user.fullName, now);
+    if (parsed.data.kind === 'OUT' && parsed.data.projectId) {
+      recalculateProjectActualCost(db, parsed.data.projectId);
+    }
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
@@ -839,7 +1354,10 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
     return;
   }
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'STOCK_MOVEMENT', 'stock', id, `Mouvement ${parsed.data.kind} (${parsed.data.quantity}).`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'STOCK_MOVEMENT', 'stock', id, `Mouvement ${parsed.data.kind} (${parsed.data.quantity}).`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   runMonitoringChecks();
   res.status(201).json({ id });
 });
@@ -847,7 +1365,10 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
 operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('stock', 'edit'), (req, res) => {
   const id = String(req.params.id);
   const db = getDb();
-  const po = db.prepare('SELECT * FROM purchase_orders WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const companyId = getActiveCompanyId(req);
+  const po = db
+    .prepare('SELECT * FROM purchase_orders WHERE id = ? AND company_id = ?')
+    .get(id, companyId) as Record<string, unknown> | undefined;
   if (!po) {
     res.status(404).json({ error: 'Bon de commande introuvable.' });
     return;
@@ -882,28 +1403,84 @@ operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('s
   }
 
   const now = new Date().toISOString();
+  const expenseId = `exp-${crypto.randomUUID().slice(0, 8)}`;
+  let expenseRef = '';
   db.exec('BEGIN IMMEDIATE;');
   try {
+    const productCosts = new Map<string, number>();
     for (const [productId] of merged) {
-      const prod = db.prepare('SELECT id FROM stock_products WHERE id = ?').get(productId);
+      const prod = db
+        .prepare('SELECT id, unit_cost_minor FROM stock_products WHERE id = ? AND company_id = ?')
+        .get(productId, companyId) as { id: string; unit_cost_minor: number } | undefined;
       if (!prod) {
         db.exec('ROLLBACK;');
         res.status(400).json({ error: 'Un article référencé par ce bon de commande est introuvable dans le stock.' });
         return;
       }
+      productCosts.set(productId, Math.max(0, Math.trunc(Number(prod.unit_cost_minor) || 0)));
     }
-    const updatePo = db.prepare("UPDATE purchase_orders SET status = 'RECEIVED' WHERE id = ? AND status != 'RECEIVED'").run(id);
+    const updatePo = db.prepare("UPDATE purchase_orders SET status = 'RECEIVED' WHERE id = ? AND company_id = ? AND status != 'RECEIVED'").run(id, companyId);
     if (Number(updatePo.changes) === 0) {
       db.exec('ROLLBACK;');
       res.status(409).json({ error: 'Ce bon de commande est déjà réceptionné.' });
       return;
     }
+
+    // Create linked APPROVED supplier expense automatically on receipt
+    const year = new Date().getUTCFullYear();
+    let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM expenses').get() as { cnt: number }).cnt) + 1;
+    do {
+      expenseRef = `DEP-${year}-${String(seq).padStart(3, '0')}`;
+      seq += 1;
+    } while (db.prepare('SELECT 1 FROM expenses WHERE reference = ?').get(expenseRef));
+
+    const totalHt = Math.max(0, Math.trunc(Number(po.total_ht_minor) || 0));
+    const totalTva = Math.max(0, Math.trunc(Number(po.total_tva_minor) || 0));
+    const totalTtc = Math.max(0, Math.trunc(Number(po.total_ttc_minor) || 0));
+    const tvaRateBps = totalHt > 0 ? Math.round((totalTva * 10000) / totalHt) : 0;
+
+    db.prepare(
+      `INSERT INTO expenses (id, reference, category, description, project_id, supplier_id, amount_ht_minor, tva_rate_bps, amount_tva_minor, amount_ttc_minor, expense_date, status, paid_minor, company_id, created_by)
+       VALUES (?, ?, 'Approvisionnement', ?, ?, ?, ?, ?, ?, ?, ?, 'APPROVED', 0, ?, ?)`
+    ).run(
+      expenseId,
+      expenseRef,
+      `Réception ${String(po.number)} — ${String(po.items_summary || '')}`.slice(0, 200),
+      po.project_id ? String(po.project_id) : null,
+      String(po.supplier_id),
+      totalHt,
+      tvaRateBps,
+      totalTva,
+      totalTtc,
+      now.slice(0, 10),
+      companyId,
+      req.auth!.user.fullName
+    );
+    db.prepare('UPDATE purchase_orders SET expense_id = ? WHERE id = ? AND company_id = ?').run(expenseId, id, companyId);
+
     for (const [productId, quantity] of merged) {
-      db.prepare('UPDATE stock_products SET available_qty = available_qty + ? WHERE id = ?').run(quantity, productId);
+      const unitCostMinor = productCosts.get(productId) || 0;
+      db.prepare('UPDATE stock_products SET available_qty = available_qty + ? WHERE id = ? AND company_id = ?').run(quantity, productId, companyId);
       db.prepare(
-        `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, created_by, created_at)
-         VALUES (?, ?, 'IN', ?, ?, ?, ?, ?)`
-      ).run(`mv-${crypto.randomUUID().slice(0, 8)}`, productId, quantity, po.project_id ? String(po.project_id) : null, `Réception ${String(po.number)}`, req.auth!.user.fullName, now);
+        `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, company_id, supplier_id, purchase_order_id, created_by, created_at)
+         VALUES (?, ?, 'IN', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        `mv-${crypto.randomUUID().slice(0, 8)}`,
+        productId,
+        quantity,
+        po.project_id ? String(po.project_id) : null,
+        `Réception ${String(po.number)}`,
+        unitCostMinor,
+        companyId,
+        String(po.supplier_id),
+        id,
+        req.auth!.user.fullName,
+        now
+      );
+    }
+
+    if (po.project_id) {
+      recalculateProjectActualCost(db, String(po.project_id));
     }
     db.exec('COMMIT;');
   } catch (err) {
@@ -912,8 +1489,11 @@ operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('s
     res.status(500).json({ error: 'Impossible de réceptionner ce bon de commande pour le moment.' });
     return;
   }
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_RECEIVED', 'stock', id, `Réception du bon de commande ${String(po.number)}.`);
-  res.json({ ok: true });
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_RECEIVED', 'stock', id, `Réception du bon de commande ${String(po.number)} (dépense ${expenseRef} générée).`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
+  res.json({ ok: true, expenseId, expenseRef });
 });
 
 operationsRouter.post('/stock/products', requirePermission('stock', 'create'), (req, res) => {
@@ -936,6 +1516,7 @@ operationsRouter.post('/stock/products', requirePermission('stock', 'create'), (
     return;
   }
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const d = parsed.data;
   let sku = (d.sku || '').toUpperCase().replace(/\s+/g, '-');
   if (!sku) {
@@ -951,10 +1532,13 @@ operationsRouter.post('/stock/products', requirePermission('stock', 'create'), (
   }
   const id = `prd-${crypto.randomUUID().slice(0, 8)}`;
   db.prepare(
-    `INSERT INTO stock_products (id, sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor, consumption_per_m2, coats_default, supplier_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
-  ).run(id, sku, d.name, d.category, d.unit, d.warehouse, d.availableQty, d.minQty, d.unitCostMinor, d.consumptionPerM2, d.coatsDefault, d.supplierId || null);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PRODUCT_CREATED', 'stock', id, `Ajout de l’article ${d.name} (${sku}).`);
+    `INSERT INTO stock_products (id, sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor, consumption_per_m2, coats_default, supplier_id, company_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
+  ).run(id, sku, d.name, d.category, d.unit, d.warehouse, d.availableQty, d.minQty, d.unitCostMinor, d.consumptionPerM2, d.coatsDefault, d.supplierId || null, companyId);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PRODUCT_CREATED', 'stock', id, `Ajout de l’article ${d.name} (${sku}).`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.status(201).json({ id, sku });
 });
 
@@ -1046,9 +1630,10 @@ operationsRouter.post('/stock/purchase-orders', requirePermission('stock', 'crea
   const orderDate = new Date().toISOString().slice(0, 10);
   const itemsSummary = `${parsed.data.quantity} ${product.unit} × ${product.name}`;
   const itemsJson = JSON.stringify([{ productId: product.id, quantity: parsed.data.quantity }]);
+  const companyId = getActiveCompanyId(req);
   db.prepare(
-    `INSERT INTO purchase_orders (id, number, supplier_id, project_id, status, total_ht_minor, total_tva_minor, total_ttc_minor, order_date, expected_date, items_summary, items_json)
-     VALUES (?, ?, ?, ?, 'ORDERED', ?, ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO purchase_orders (id, number, supplier_id, project_id, status, total_ht_minor, total_tva_minor, total_ttc_minor, order_date, expected_date, items_summary, items_json, company_id, paid_minor)
+     VALUES (?, ?, ?, ?, 'ORDERED', ?, ?, ?, ?, ?, ?, ?, ?, 0)`
   ).run(
     id,
     number,
@@ -1060,9 +1645,13 @@ operationsRouter.post('/stock/purchase-orders', requirePermission('stock', 'crea
     orderDate,
     parsed.data.expectedDate,
     itemsSummary,
-    itemsJson
+    itemsJson,
+    companyId
   );
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_CREATED', 'stock', id, `Création du bon de commande ${number} (${supplier.name}).`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_CREATED', 'stock', id, `Création du bon de commande ${number} (${supplier.name}).`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   res.status(201).json({ id, number, totalTtcMinor: calc.lineTtcMinor });
 });
 
@@ -1103,9 +1692,10 @@ operationsRouter.delete('/stock/purchase-orders/:id', requirePermission('stock',
 });
 
 // --- HUMAN RESOURCES ---
-operationsRouter.get('/hr', requirePermission('hr', 'view'), (_req, res) => {
+operationsRouter.get('/hr', requirePermission('hr', 'view'), (req, res) => {
   const db = getDb();
-  const employees = db.prepare('SELECT * FROM employees ORDER BY employee_code ASC').all().map((e) => ({
+  const companyId = getActiveCompanyId(req);
+  const employees = db.prepare('SELECT * FROM employees WHERE company_id = ? ORDER BY employee_code ASC').all(companyId).map((e) => ({
     id: String(e.id),
     employeeCode: String(e.employee_code),
     fullName: String(e.full_name),
@@ -1120,13 +1710,15 @@ operationsRouter.get('/hr', requirePermission('hr', 'view'), (_req, res) => {
     skills: String(e.skills),
     assignedProject: e.assigned_project ? String(e.assigned_project) : null,
     attendanceRate: Number(e.attendance_rate),
+    baseSalaryMinor: Number(e.base_salary_minor ?? 0),
+    hourlyRateMinor: Number(e.hourly_rate_minor ?? 0),
     version: Number(e.version ?? 1),
     updatedAt: e.updated_at ? String(e.updated_at) : String(e.hire_date),
     syncState: 'SYNCED' as const,
   }));
   const leaves = db
-    .prepare('SELECT l.*, e.full_name AS employee_name FROM leave_requests l JOIN employees e ON e.id = l.employee_id ORDER BY l.start_date DESC')
-    .all()
+    .prepare('SELECT l.*, e.full_name AS employee_name FROM leave_requests l JOIN employees e ON e.id = l.employee_id WHERE e.company_id = ? ORDER BY l.start_date DESC')
+    .all(companyId)
     .map((l) => ({
       id: String(l.id),
       employeeId: String(l.employee_id),
@@ -1152,6 +1744,8 @@ operationsRouter.post('/hr/employees', requirePermission('hr', 'create'), (req, 
     email: z.string().email().optional().or(z.literal('')),
     skills: z.string().max(240).optional(),
     assignedProject: z.string().max(120).nullable().optional(),
+    baseSalaryMinor: z.number().int().min(0).optional(),
+    hourlyRateMinor: z.number().int().min(0).optional(),
     clientRecordId: z.string().max(100).optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -1184,9 +1778,10 @@ operationsRouter.post('/hr/employees', requirePermission('hr', 'create'), (req, 
   } while (db.prepare('SELECT 1 FROM employees WHERE employee_code = ?').get(code));
   const now = new Date().toISOString();
 
+  const companyId = getActiveCompanyId(req);
   db.prepare(
-    `INSERT INTO employees (id, employee_code, full_name, role_title, department, contract_type, phone, email, hire_date, contract_end_date, status, skills, assigned_project, attendance_rate, version, updated_at, client_record_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 100, 1, ?, ?)`
+    `INSERT INTO employees (id, employee_code, full_name, role_title, department, contract_type, phone, email, hire_date, contract_end_date, status, skills, assigned_project, attendance_rate, base_salary_minor, hourly_rate_minor, company_id, version, updated_at, client_record_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 100, ?, ?, ?, 1, ?, ?)`
   ).run(
     id,
     code,
@@ -1200,10 +1795,16 @@ operationsRouter.post('/hr/employees', requirePermission('hr', 'create'), (req, 
     parsed.data.contractEndDate || null,
     parsed.data.skills || '',
     parsed.data.assignedProject || null,
+    parsed.data.baseSalaryMinor ?? 0,
+    parsed.data.hourlyRateMinor ?? 0,
+    companyId,
     now,
     clientRecordId
   );
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_CREATED', 'hr', id, `Ajout du collaborateur ${parsed.data.fullName.trim()}.`);
+  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EMPLOYEE_CREATED', 'hr', id, `Ajout du collaborateur ${parsed.data.fullName.trim()}.`, {
+    companyId,
+    sessionId: req.auth!.sessionId,
+  });
   runMonitoringChecks();
   res.status(201).json({ id, code, version: 1, updatedAt: now });
 });
@@ -1222,6 +1823,8 @@ operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (re
     skills: z.string().max(240).optional(),
     assignedProject: z.string().max(120).nullable().optional(),
     attendanceRate: z.number().min(0).max(100).optional(),
+    baseSalaryMinor: z.number().int().min(0).optional(),
+    hourlyRateMinor: z.number().int().min(0).optional(),
     expectedVersion: z.number().int().min(1).optional(),
   });
   const parsed = schema.safeParse(req.body);
@@ -1263,7 +1866,7 @@ operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (re
   const now = new Date().toISOString();
   db.prepare(
     `UPDATE employees
-     SET full_name = ?, role_title = ?, department = ?, contract_type = ?, contract_end_date = ?, status = ?, phone = ?, email = ?, skills = ?, assigned_project = ?, attendance_rate = ?, version = ?, updated_at = ?
+     SET full_name = ?, role_title = ?, department = ?, contract_type = ?, contract_end_date = ?, status = ?, phone = ?, email = ?, skills = ?, assigned_project = ?, attendance_rate = ?, base_salary_minor = ?, hourly_rate_minor = ?, version = ?, updated_at = ?
      WHERE id = ?`
   ).run(
     nextName,
@@ -1277,6 +1880,8 @@ operationsRouter.patch('/hr/employees/:id', requirePermission('hr', 'edit'), (re
     d.skills ?? String(existing.skills),
     d.assignedProject === undefined ? (existing.assigned_project ? String(existing.assigned_project) : null) : d.assignedProject,
     d.attendanceRate ?? Number(existing.attendance_rate),
+    d.baseSalaryMinor ?? Number(existing.base_salary_minor ?? 0),
+    d.hourlyRateMinor ?? Number(existing.hourly_rate_minor ?? 0),
     nextVersion,
     now,
     id
@@ -1679,6 +2284,12 @@ operationsRouter.post('/approvals/:id/decide', requirePermission('approvals', 'a
     (parsed.data.decision === 'APPROVED' || parsed.data.decision === 'REJECTED')
   ) {
     db.prepare('UPDATE expenses SET status = ? WHERE id = ?').run(parsed.data.decision, String(row.linked_id));
+    const linkedExpense = db
+      .prepare('SELECT project_id FROM expenses WHERE id = ?')
+      .get(String(row.linked_id)) as { project_id: string | null } | undefined;
+    if (linkedExpense?.project_id) {
+      recalculateProjectActualCost(db, String(linkedExpense.project_id));
+    }
   }
 
   logAudit(

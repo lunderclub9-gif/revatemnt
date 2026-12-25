@@ -37,11 +37,17 @@ internal fun FinanceScreen(
 ) {
     val scope = rememberCoroutineScope()
     var summary by remember { mutableStateOf<FinanceSummaryDto?>(null) }
+    var customers by remember { mutableStateOf<List<PartnerDto>>(emptyList()) }
+    var supplierBalances by remember { mutableStateOf<List<SupplierBalanceDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("INVOICES") }
     var query by remember { mutableStateOf("") }
     var showExpenseModal by remember { mutableStateOf(false) }
+    var showInvoiceModal by remember { mutableStateOf(false) }
+    var payInvoiceTarget by remember { mutableStateOf<InvoiceDto?>(null) }
+    var paySupplierTarget by remember { mutableStateOf<SupplierBalanceDto?>(null) }
+    var cancelInvoiceTarget by remember { mutableStateOf<InvoiceDto?>(null) }
     var deleteInvoiceTarget by remember { mutableStateOf<InvoiceDto?>(null) }
     var deleteExpenseTarget by remember { mutableStateOf<ExpenseDto?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -56,6 +62,10 @@ internal fun FinanceScreen(
                     loadError = it.message ?: "Impossible de charger la finance."
                     onError(it)
                 }
+            runCatching { api.fetchPartners() }
+                .onSuccess { list -> customers = list.filter { it.kind == "CUSTOMER" || it.kind == "BOTH" } }
+            runCatching { api.fetchSupplierBalances() }
+                .onSuccess { supplierBalances = it }
             loading = false
         }
     }
@@ -80,8 +90,8 @@ internal fun FinanceScreen(
                 title = "Finance & Facturation",
                 onBack = onBack,
                 onRefresh = { load() },
-                onAdd = { showExpenseModal = true },
-                addLabel = "Dépense"
+                onAdd = { if (tab == "INVOICES") showInvoiceModal = true else showExpenseModal = true },
+                addLabel = if (tab == "INVOICES") "Devis / Facture" else "Dépense"
             )
         }
         if (data != null) {
@@ -117,7 +127,12 @@ internal fun FinanceScreen(
         }
         item {
             ModuleFilterChips(
-                options = listOf("INVOICES" to "Devis & Factures", "EXPENSES" to "Dépenses", "ACCOUNTS" to "Comptes"),
+                options = listOf(
+                    "INVOICES" to "Factures",
+                    "EXPENSES" to "Dépenses",
+                    "SUPPLIERS" to "Fournisseurs",
+                    "ACCOUNTS" to "Comptes"
+                ),
                 selected = tab,
                 onSelect = { tab = it }
             )
@@ -153,7 +168,15 @@ internal fun FinanceScreen(
                         )
                         Text("Échéance : ${inv.dueDate}", color = if (inv.status == "OVERDUE") RvtDanger else RvtTextSecondary, fontSize = 11.5.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (inv.type == "QUOTE" && inv.status != "CANCELLED") {
+                            if (inv.type == "INVOICE" && inv.status != "CANCELLED" && inv.paidMinor < inv.totalTtcMinor) {
+                                OutlinedButton(
+                                    onClick = { payInvoiceTarget = inv },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, RvtSuccess.copy(alpha = 0.65f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) { Text("Encaisser", color = RvtSuccess, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                            }
+                            if (inv.type == "QUOTE" && inv.status != "CANCELLED" && inv.status != "CONVERTED") {
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
@@ -166,6 +189,11 @@ internal fun FinanceScreen(
                                     border = BorderStroke(1.dp, RvtAccent.copy(alpha = 0.55f)),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                                 ) { Text("Convertir", color = RvtAccentText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                            }
+                            if (inv.status != "CANCELLED" && inv.paidMinor == 0L && inv.status != "CONVERTED") {
+                                TextButton(onClick = { cancelInvoiceTarget = inv }) {
+                                    Text("Annuler", color = RvtWarning, fontSize = 11.5.sp)
+                                }
                             }
                             TextButton(onClick = { deleteInvoiceTarget = inv }) {
                                 Text("Supprimer", color = RvtDanger, fontSize = 11.5.sp)
@@ -195,6 +223,50 @@ internal fun FinanceScreen(
                                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
                             )
                             TextButton(onClick = { deleteExpenseTarget = exp }) { Text("Supprimer", color = RvtDanger, fontSize = 11.5.sp) }
+                        }
+                    }
+                }
+            }
+            data != null && tab == "SUPPLIERS" -> {
+                val filtered = supplierBalances.filter { matchesQuery(query, it.supplierName, it.contactName, it.phone) }
+                if (filtered.isEmpty()) item {
+                    EmptyStateCard("Aucun solde fournisseur", "Les commandes réceptionnées et dépenses liées apparaîtront ici.", R.drawable.ic_mod_finance)
+                } else items(filtered, key = { it.supplierId }) { sup ->
+                    val dueTone = if (sup.remainingDueMinor > 0L) RvtWarning else RvtSuccess
+                    AccentStripeCard(stripeColor = dueTone, accentBorder = sup.remainingDueMinor > 0L) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(sup.supplierName, color = RvtTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            StatusBadge(if (sup.remainingDueMinor > 0L) "Solde dû" else "Soldé", dueTone)
+                        }
+                        if (sup.contactName.isNotBlank() || sup.phone.isNotBlank()) {
+                            Text(
+                                listOf(sup.contactName, sup.phone).filter { it.isNotBlank() }.joinToString(" · "),
+                                color = RvtTextSecondary,
+                                fontSize = 11.5.sp
+                            )
+                        }
+                        Text(
+                            "Facturé : ${formatDzd(sup.totalInvoicedMinor)} · Payé : ${formatDzd(sup.totalPaidMinor)}",
+                            color = RvtTextSecondary,
+                            fontSize = 12.sp,
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Reste : ${formatDzd(sup.remainingDueMinor)}",
+                                color = dueTone,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                            )
+                            if (sup.remainingDueMinor > 0L) {
+                                OutlinedButton(
+                                    onClick = { paySupplierTarget = sup },
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, RvtAccent.copy(alpha = 0.65f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                ) { Text("Régler", color = RvtAccentText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                            }
                         }
                     }
                 }
@@ -255,6 +327,205 @@ internal fun FinanceScreen(
                 modifier = Modifier.fillMaxWidth(),
                 colors = rvtInputColors()
             )
+            if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
+        }
+    }
+
+    if (showInvoiceModal) {
+        var docType by remember { mutableStateOf("INVOICE") }
+        var selectedCustomerId by remember(customers) { mutableStateOf(customers.firstOrNull()?.id ?: "") }
+        var desc by remember { mutableStateOf("") }
+        var qtyText by remember { mutableStateOf("1") }
+        var unitPriceDzd by remember { mutableStateOf("") }
+        var tvaText by remember { mutableStateOf("19") }
+        var formError by remember { mutableStateOf("") }
+        val today = LocalDate.now()
+        FormDialogShell(
+            title = if (docType == "QUOTE") "Nouveau devis" else "Nouvelle facture",
+            subtitle = "Calcul HT / TVA / TTC effectué côté serveur.",
+            confirmLabel = if (busy) "Création…" else "Créer",
+            confirmEnabled = selectedCustomerId.isNotBlank() && desc.trim().length >= 2 && (unitPriceDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            busy = busy,
+            onConfirm = {
+                val qty = (qtyText.replace(',', '.').toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01)
+                val unitMinor = ((unitPriceDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                val tvaBps = ((tvaText.replace(',', '.').toDoubleOrNull() ?: 19.0) * 100.0).toInt().coerceIn(0, 10000)
+                busy = true
+                scope.launch {
+                    runCatching {
+                        api.createInvoiceOrQuote(
+                            type = docType,
+                            customerId = selectedCustomerId,
+                            issueDate = today.toString(),
+                            dueDate = today.plusDays(30).toString(),
+                            description = desc,
+                            quantity = qty,
+                            unit = "m²",
+                            unitPriceMinor = unitMinor,
+                            tvaRateBps = tvaBps
+                        )
+                    }
+                        .onSuccess { showInvoiceModal = false; onMessage("Pièce comptable créée."); load() }
+                        .onFailure { formError = it.message ?: "Impossible de créer la pièce." }
+                    busy = false
+                }
+            },
+            onDismiss = { showInvoiceModal = false }
+        ) {
+            ModuleFilterChips(
+                options = listOf("INVOICE" to "Facture", "QUOTE" to "Devis"),
+                selected = docType,
+                onSelect = { docType = it }
+            )
+            if (customers.isEmpty()) {
+                Text("Aucun client enregistré. Créez d’abord un client dans CRM & Partenaires.", color = RvtWarning, fontSize = 11.5.sp)
+            } else {
+                ModuleFilterChips(
+                    options = customers.take(4).map { it.id to it.name.take(16) },
+                    selected = selectedCustomerId,
+                    onSelect = { selectedCustomerId = it }
+                )
+            }
+            OutlinedTextField(value = desc, onValueChange = { desc = it; formError = "" }, label = { Text("Prestation / Désignation") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(value = qtyText, onValueChange = { qtyText = it }, label = { Text("Qté") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
+                OutlinedTextField(value = tvaText, onValueChange = { tvaText = it }, label = { Text("TVA %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
+            }
+            OutlinedTextField(value = unitPriceDzd, onValueChange = { unitPriceDzd = it }, label = { Text("Prix unitaire HT (DZD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
+        }
+    }
+
+    payInvoiceTarget?.let { inv ->
+        val remaining = (inv.totalTtcMinor - inv.paidMinor).coerceAtLeast(0L)
+        val accounts = data?.accounts.orEmpty()
+        var accountId by remember(inv.id) { mutableStateOf(accounts.firstOrNull()?.id ?: "") }
+        var amountDzd by remember(inv.id) { mutableStateOf(String.format(java.util.Locale.US, "%.2f", remaining / 100.0)) }
+        var method by remember(inv.id) { mutableStateOf("BANK_TRANSFER") }
+        var reference by remember(inv.id) { mutableStateOf("") }
+        var formError by remember(inv.id) { mutableStateOf("") }
+        FormDialogShell(
+            title = "Encaisser ${inv.number}",
+            subtitle = "Solde restant dû : ${formatDzd(remaining)}",
+            confirmLabel = if (busy) "Validation…" else "Encaisser",
+            confirmEnabled = accountId.isNotBlank() && (amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            busy = busy,
+            onConfirm = {
+                val amountMinor = ((amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                busy = true
+                scope.launch {
+                    runCatching {
+                        api.recordPayment(
+                            invoiceId = inv.id,
+                            accountId = accountId,
+                            amountMinor = amountMinor,
+                            paymentDate = LocalDate.now().toString(),
+                            method = method,
+                            reference = reference
+                        )
+                    }
+                        .onSuccess { payInvoiceTarget = null; onMessage("Encaissement enregistré."); load() }
+                        .onFailure { formError = it.message ?: "Impossible d’enregistrer le paiement." }
+                    busy = false
+                }
+            },
+            onDismiss = { payInvoiceTarget = null }
+        ) {
+            if (accounts.isEmpty()) {
+                Text("Aucun compte bancaire ou caisse disponible.", color = RvtWarning, fontSize = 11.5.sp)
+            } else {
+                ModuleFilterChips(
+                    options = accounts.map { it.id to it.name.take(16) },
+                    selected = accountId,
+                    onSelect = { accountId = it }
+                )
+            }
+            ModuleFilterChips(
+                options = listOf("BANK_TRANSFER" to "Virement", "CASH" to "Espèces", "CHECK" to "Chèque"),
+                selected = method,
+                onSelect = { method = it }
+            )
+            OutlinedTextField(value = amountDzd, onValueChange = { amountDzd = it }, label = { Text("Montant encaissé (DZD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            OutlinedTextField(value = reference, onValueChange = { reference = it }, label = { Text("Référence (optionnel)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
+        }
+    }
+
+    paySupplierTarget?.let { sup ->
+        val accounts = data?.accounts.orEmpty()
+        var accountId by remember(sup.supplierId) { mutableStateOf(accounts.firstOrNull()?.id ?: "") }
+        var amountDzd by remember(sup.supplierId) { mutableStateOf(String.format(java.util.Locale.US, "%.2f", sup.remainingDueMinor / 100.0)) }
+        var method by remember(sup.supplierId) { mutableStateOf("BANK_TRANSFER") }
+        var reference by remember(sup.supplierId) { mutableStateOf("") }
+        var formError by remember(sup.supplierId) { mutableStateOf("") }
+        FormDialogShell(
+            title = "Régler ${sup.supplierName}",
+            subtitle = "Solde fournisseur dû : ${formatDzd(sup.remainingDueMinor)}",
+            confirmLabel = if (busy) "Règlement…" else "Régler",
+            confirmEnabled = accountId.isNotBlank() && (amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            busy = busy,
+            onConfirm = {
+                val amountMinor = ((amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                busy = true
+                scope.launch {
+                    runCatching {
+                        api.recordSupplierPayment(
+                            supplierId = sup.supplierId,
+                            accountId = accountId,
+                            amountMinor = amountMinor,
+                            paymentDate = LocalDate.now().toString(),
+                            method = method,
+                            reference = reference
+                        )
+                    }
+                        .onSuccess { paySupplierTarget = null; onMessage("Paiement fournisseur enregistré."); load() }
+                        .onFailure { formError = it.message ?: "Impossible d’enregistrer le règlement." }
+                    busy = false
+                }
+            },
+            onDismiss = { paySupplierTarget = null }
+        ) {
+            if (accounts.isEmpty()) {
+                Text("Aucun compte bancaire ou caisse disponible.", color = RvtWarning, fontSize = 11.5.sp)
+            } else {
+                ModuleFilterChips(
+                    options = accounts.map { it.id to it.name.take(16) },
+                    selected = accountId,
+                    onSelect = { accountId = it }
+                )
+            }
+            ModuleFilterChips(
+                options = listOf("BANK_TRANSFER" to "Virement", "CASH" to "Espèces", "CHECK" to "Chèque"),
+                selected = method,
+                onSelect = { method = it }
+            )
+            OutlinedTextField(value = amountDzd, onValueChange = { amountDzd = it }, label = { Text("Montant réglé (DZD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            OutlinedTextField(value = reference, onValueChange = { reference = it }, label = { Text("Référence (optionnel)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
+        }
+    }
+
+    cancelInvoiceTarget?.let { inv ->
+        var reason by remember(inv.id) { mutableStateOf("") }
+        var formError by remember(inv.id) { mutableStateOf("") }
+        FormDialogShell(
+            title = "Annuler ${inv.number}",
+            subtitle = "Annulation contrôlée conservée dans l’historique d’audit.",
+            confirmLabel = if (busy) "Annulation…" else "Confirmer l’annulation",
+            confirmEnabled = reason.trim().length >= 3,
+            busy = busy,
+            onConfirm = {
+                busy = true
+                scope.launch {
+                    runCatching { api.cancelInvoice(inv.id, reason) }
+                        .onSuccess { cancelInvoiceTarget = null; onMessage("Pièce ${inv.number} annulée."); load() }
+                        .onFailure { formError = it.message ?: "Impossible d’annuler cette pièce." }
+                    busy = false
+                }
+            },
+            onDismiss = { cancelInvoiceTarget = null }
+        ) {
+            OutlinedTextField(value = reason, onValueChange = { reason = it; formError = "" }, label = { Text("Motif d’annulation (obligatoire)") }, singleLine = false, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
         }
     }
@@ -536,11 +807,15 @@ internal fun HrScreen(
 ) {
     val scope = rememberCoroutineScope()
     var summary by remember { mutableStateOf<HrSummaryDto?>(null) }
+    var payrollRuns by remember { mutableStateOf<List<PayrollRunDto>>(emptyList()) }
+    var bankAccounts by remember { mutableStateOf<List<BankAccountDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("EMPLOYEES") }
     var query by remember { mutableStateOf("") }
     var showCreate by remember { mutableStateOf(false) }
+    var attendanceTarget by remember { mutableStateOf<EmployeeDto?>(null) }
+    var payPayrollTarget by remember { mutableStateOf<PayrollItemDto?>(null) }
     var deleteEmp by remember { mutableStateOf<EmployeeDto?>(null) }
     var busy by remember { mutableStateOf(false) }
 
@@ -554,6 +829,10 @@ internal fun HrScreen(
                     loadError = it.message ?: "Impossible de charger les ressources humaines."
                     onError(it)
                 }
+            runCatching { api.fetchPayrollRuns() }
+                .onSuccess { payrollRuns = it }
+            runCatching { api.fetchFinanceSummary() }
+                .onSuccess { bankAccounts = it.accounts }
             loading = false
         }
     }
@@ -571,7 +850,7 @@ internal fun HrScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            ModuleTopBar("GESTION & RESSOURCES", "RH & Congés", onBack, { load() }, { showCreate = true }, "Employé")
+            ModuleTopBar("GESTION & RESSOURCES", "RH, Pointage & Paie", onBack, { load() }, { showCreate = true }, "Employé")
         }
         if (data != null) {
             item {
@@ -583,7 +862,14 @@ internal fun HrScreen(
             }
         }
         item {
-            ModuleFilterChips(listOf("EMPLOYEES" to "Collaborateurs", "LEAVES" to "Congés ($pendingLeavesCount)"), tab) { tab = it }
+            ModuleFilterChips(
+                listOf(
+                    "EMPLOYEES" to "Collaborateurs",
+                    "LEAVES" to "Congés ($pendingLeavesCount)",
+                    "PAYROLL" to "Paie (${payrollRuns.size})"
+                ),
+                tab
+            ) { tab = it }
         }
         item { ModuleSearchField(query, { query = it }, "Nom, matricule, poste, service…") }
         when {
@@ -615,7 +901,13 @@ internal fun HrScreen(
                             Text("${e.attendanceRate}%", color = RvtGold, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
                         GradientProgressBar(percent = e.attendanceRate, height = 6.dp, startColor = RvtSuccess, endColor = RvtGold)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = { attendanceTarget = e },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, RvtAccent.copy(alpha = 0.6f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) { Text("Pointage", color = RvtAccentText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
                             TextButton(onClick = { deleteEmp = e }) { Text("Supprimer", color = RvtDanger, fontSize = 11.5.sp) }
                         }
                     }
@@ -665,6 +957,83 @@ internal fun HrScreen(
                     }
                 }
             }
+            data != null && tab == "PAYROLL" -> {
+                if (payrollRuns.isEmpty()) item {
+                    EmptyStateCard("Aucune période de paie", "Générez une paie depuis le portail web pour verser les salaires ici.", R.drawable.ic_mod_hr)
+                } else {
+                    item {
+                        GlassCard(elevated = false, shapeRadius = 14.dp) {
+                            Text(
+                                "Retenues sociales et fiscales paramétrables — REQUIRES_PROFESSIONAL_VALIDATION avant clôture légale.",
+                                color = RvtWarning,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                    payrollRuns.forEach { run ->
+                        val filteredItems = run.items.filter { matchesQuery(query, run.periodKey, it.employeeCode, it.employeeName, it.roleTitle) }
+                        if (filteredItems.isNotEmpty()) {
+                            item(key = "run_${run.id}") {
+                                GlassCard(elevated = true, shapeRadius = 16.dp) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Période ${run.periodKey}", color = RvtTextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                                            StatusBadge(run.status, if (run.totalRemainingMinor == 0L) RvtSuccess else RvtWarning)
+                                        }
+                                        Text(
+                                            "Net : ${formatDzd(run.totalNetMinor)} · Payé : ${formatDzd(run.totalPaidMinor)} · Reste : ${formatDzd(run.totalRemainingMinor)}",
+                                            color = RvtGold,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                                        )
+                                    }
+                                }
+                            }
+                            items(filteredItems, key = { it.id }) { pItem ->
+                                val tone = when (pItem.status) {
+                                    "PAID" -> RvtSuccess
+                                    "PARTIAL" -> RvtWarning
+                                    else -> RvtAccentText
+                                }
+                                AccentStripeCard(stripeColor = tone, accentBorder = pItem.remainingMinor > 0L) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(pItem.employeeName, color = RvtTextPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold)
+                                            Text("${pItem.employeeCode} · ${pItem.roleTitle}", color = RvtTextSecondary, fontSize = 11.sp)
+                                        }
+                                        StatusBadge(if (pItem.status == "PAID") "Payé" else if (pItem.status == "PARTIAL") "Partiel" else "À payer", tone)
+                                    }
+                                    Text(
+                                        "Brut : ${formatDzd(pItem.grossMinor)} · Net : ${formatDzd(pItem.netPayableMinor)}",
+                                        color = RvtTextSecondary,
+                                        fontSize = 11.5.sp,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                                    )
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            "Reste : ${formatDzd(pItem.remainingMinor)}",
+                                            color = tone,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+                                        )
+                                        if (pItem.remainingMinor > 0L) {
+                                            OutlinedButton(
+                                                onClick = { payPayrollTarget = pItem },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, RvtSuccess.copy(alpha = 0.65f)),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                            ) { Text("Verser", color = RvtSuccess, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -703,6 +1072,107 @@ internal fun HrScreen(
                 modifier = Modifier.fillMaxWidth(),
                 colors = rvtInputColors()
             )
+        }
+    }
+
+    attendanceTarget?.let { e ->
+        var status by remember(e.id) { mutableStateOf("PRESENT") }
+        var hoursText by remember(e.id) { mutableStateOf("8") }
+        var overtimeText by remember(e.id) { mutableStateOf("0") }
+        var notes by remember(e.id) { mutableStateOf("") }
+        var formError by remember(e.id) { mutableStateOf("") }
+        FormDialogShell(
+            title = "Pointage — ${e.fullName}",
+            subtitle = "Date : ${LocalDate.now()}",
+            confirmLabel = if (busy) "Envoi…" else "Enregistrer",
+            confirmEnabled = true,
+            busy = busy,
+            onConfirm = {
+                val hours = (hoursText.replace(',', '.').toDoubleOrNull() ?: 8.0).coerceAtLeast(0.0)
+                val overtime = (overtimeText.replace(',', '.').toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+                busy = true
+                scope.launch {
+                    runCatching {
+                        api.recordAttendance(
+                            employeeId = e.id,
+                            workDate = LocalDate.now().toString(),
+                            status = status,
+                            hoursWorked = hours,
+                            overtimeHours = overtime,
+                            notes = notes
+                        )
+                    }
+                        .onSuccess { attendanceTarget = null; onMessage("Pointage enregistré."); load() }
+                        .onFailure { formError = it.message ?: "Impossible d’enregistrer le pointage." }
+                    busy = false
+                }
+            },
+            onDismiss = { attendanceTarget = null }
+        ) {
+            ModuleFilterChips(
+                options = listOf("PRESENT" to "Présent", "ABSENT" to "Absent", "LATE" to "Retard", "LEAVE" to "Congé"),
+                selected = status,
+                onSelect = { status = it }
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(value = hoursText, onValueChange = { hoursText = it }, label = { Text("Heures") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
+                OutlinedTextField(value = overtimeText, onValueChange = { overtimeText = it }, label = { Text("Heures sup.") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
+            }
+            OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Note (optionnel)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
+        }
+    }
+
+    payPayrollTarget?.let { pItem ->
+        var accountId by remember(pItem.id) { mutableStateOf(bankAccounts.firstOrNull()?.id ?: "") }
+        var amountDzd by remember(pItem.id) { mutableStateOf(String.format(java.util.Locale.US, "%.2f", pItem.remainingMinor / 100.0)) }
+        var method by remember(pItem.id) { mutableStateOf("BANK_TRANSFER") }
+        var reference by remember(pItem.id) { mutableStateOf("") }
+        var formError by remember(pItem.id) { mutableStateOf("") }
+        FormDialogShell(
+            title = "Verser — ${pItem.employeeName}",
+            subtitle = "Net restant dû : ${formatDzd(pItem.remainingMinor)}",
+            confirmLabel = if (busy) "Versement…" else "Verser",
+            confirmEnabled = accountId.isNotBlank() && (amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            busy = busy,
+            onConfirm = {
+                val amountMinor = ((amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                busy = true
+                scope.launch {
+                    runCatching {
+                        api.recordPayrollPayment(
+                            itemId = pItem.id,
+                            accountId = accountId,
+                            amountMinor = amountMinor,
+                            paymentDate = LocalDate.now().toString(),
+                            method = method,
+                            reference = reference
+                        )
+                    }
+                        .onSuccess { payPayrollTarget = null; onMessage("Salaire versé et comptabilisé."); load() }
+                        .onFailure { formError = it.message ?: "Impossible d’enregistrer le versement." }
+                    busy = false
+                }
+            },
+            onDismiss = { payPayrollTarget = null }
+        ) {
+            if (bankAccounts.isEmpty()) {
+                Text("Aucun compte bancaire ou caisse disponible.", color = RvtWarning, fontSize = 11.5.sp)
+            } else {
+                ModuleFilterChips(
+                    options = bankAccounts.map { it.id to it.name.take(16) },
+                    selected = accountId,
+                    onSelect = { accountId = it }
+                )
+            }
+            ModuleFilterChips(
+                options = listOf("BANK_TRANSFER" to "Virement", "CASH" to "Espèces", "CHECK" to "Chèque"),
+                selected = method,
+                onSelect = { method = it }
+            )
+            OutlinedTextField(value = amountDzd, onValueChange = { amountDzd = it }, label = { Text("Montant versé (DZD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            OutlinedTextField(value = reference, onValueChange = { reference = it }, label = { Text("Référence (optionnel)") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
         }
     }
 

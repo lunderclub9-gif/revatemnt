@@ -957,10 +957,10 @@ export default function App() {
         {!embedAndroid && (
           <aside
             className={`${
-              sidebarOpen ? 'fixed inset-y-[76px] left-0 z-40 flex shadow-2xl' : 'hidden lg:flex'
+              sidebarOpen ? 'fixed inset-y-[76px] left-0 z-40 flex shadow-2xl' : 'hidden lg:flex lg:sticky lg:top-[76px] lg:h-[calc(100vh-76px)]'
             } ${
               sidebarCollapsed ? 'lg:w-[72px]' : 'w-64'
-            } shrink-0 flex-col border-r border-[var(--border-subtle)] dark:border-white/[0.065] bg-[var(--bg-nav)] dark:bg-gradient-to-b dark:from-[#120d15]/95 dark:via-[#0e0b11]/95 dark:to-[#09080c]/95 dark:shadow-[18px_0_60px_-42px_rgba(148,27,75,.65)] overflow-y-auto px-3.5 py-5 transition-[width] duration-300 no-print`}
+            } shrink-0 flex-col border-r border-[var(--border-subtle)] dark:border-white/[0.065] bg-[var(--bg-nav)] dark:bg-gradient-to-b dark:from-[#120d15]/95 dark:via-[#0e0b11]/95 dark:to-[#09080c]/95 dark:shadow-[18px_0_60px_-42px_rgba(148,27,75,.65)] overflow-y-auto overscroll-contain px-3.5 py-5 transition-[width] duration-300 no-print`}
           >
             {!sidebarCollapsed && (
               <div className="mb-5 space-y-2.5">

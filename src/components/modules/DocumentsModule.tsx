@@ -726,7 +726,7 @@ export function DocumentsModule({ role }: { role: RoleKey }) {
             {previewDoc.mimeType.startsWith('image/') ? (
               <img src={previewDoc.url} alt={previewDoc.doc.title} referrerPolicy="no-referrer" className="w-full rounded-xl object-contain max-h-[65vh]" />
             ) : previewDoc.mimeType.includes('pdf') ? (
-              <iframe src={previewDoc.url} title={previewDoc.doc.title} className="h-[65vh] w-full rounded-xl border border-[var(--border-subtle)] bg-white" />
+              <iframe src={previewDoc.url} title={previewDoc.doc.title} className="h-[65vh] w-full rounded-xl border border-[var(--border-subtle)] bg-[#120d15]" />
             ) : (
               <p className="text-sm text-[var(--text-secondary)] py-6 text-center">
                 Aperçu direct non disponible pour ce format. Utilisez le bouton Télécharger ci-dessous.

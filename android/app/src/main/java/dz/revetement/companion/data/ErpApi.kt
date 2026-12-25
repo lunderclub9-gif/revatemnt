@@ -942,3 +942,161 @@ suspend fun ApiClient.fetchAdminGuideDetail(id: String): GuideDetailDto {
         }
     )
 }
+
+// --- v1.3.0 Integrated Finance, Supplier Payables & Payroll API ---
+suspend fun ApiClient.createInvoiceOrQuote(
+    type: String,
+    customerId: String,
+    issueDate: String,
+    dueDate: String,
+    description: String,
+    quantity: Double,
+    unit: String,
+    unitPriceMinor: Long,
+    tvaRateBps: Int = 1900,
+    notes: String = ""
+) {
+    val line = JSONObject()
+        .put("description", description.trim())
+        .put("quantity", quantity)
+        .put("unit", unit.trim().ifBlank { "m²" })
+        .put("unitPriceMinor", unitPriceMinor.coerceAtLeast(0L))
+        .put("tvaRateBps", tvaRateBps)
+    val payload = JSONObject()
+        .put("type", if (type == "QUOTE") "QUOTE" else "INVOICE")
+        .put("customerId", customerId)
+        .put("issueDate", issueDate)
+        .put("dueDate", dueDate)
+        .put("notes", notes.trim())
+        .put("lines", JSONArray().put(line))
+    sendJson("POST", "/api/finance/invoices", payload.toString())
+}
+
+suspend fun ApiClient.cancelInvoice(id: String, reason: String) {
+    val payload = JSONObject().put("reason", reason.trim())
+    sendJson("POST", "/api/finance/invoices/$id/cancel", payload.toString())
+}
+
+suspend fun ApiClient.fetchSupplierBalances(): List<SupplierBalanceDto> {
+    val root = JSONObject(getJson("/api/finance/supplier-balances"))
+    val arr = root.optJSONArray("balances") ?: JSONArray()
+    return buildList {
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            add(
+                SupplierBalanceDto(
+                    supplierId = o.optString("supplierId"),
+                    supplierName = o.optString("supplierName"),
+                    contactName = o.optString("contactName"),
+                    phone = o.optString("phone"),
+                    totalInvoicedMinor = o.optLong("totalInvoicedMinor", 0L),
+                    totalPaidMinor = o.optLong("totalPaidMinor", 0L),
+                    remainingDueMinor = o.optLong("remainingDueMinor", 0L)
+                )
+            )
+        }
+    }
+}
+
+suspend fun ApiClient.recordSupplierPayment(
+    supplierId: String,
+    accountId: String,
+    amountMinor: Long,
+    paymentDate: String,
+    method: String,
+    reference: String = "",
+    expenseId: String? = null,
+    purchaseOrderId: String? = null
+) {
+    val payload = JSONObject()
+        .put("supplierId", supplierId)
+        .put("accountId", accountId)
+        .put("amountMinor", amountMinor)
+        .put("paymentDate", paymentDate)
+        .put("method", method)
+        .put("reference", reference.trim())
+    if (!expenseId.isNullOrBlank()) payload.put("expenseId", expenseId)
+    if (!purchaseOrderId.isNullOrBlank()) payload.put("purchaseOrderId", purchaseOrderId)
+    sendJson("POST", "/api/finance/supplier-payments", payload.toString())
+}
+
+suspend fun ApiClient.fetchPayrollRuns(): List<PayrollRunDto> {
+    val root = JSONObject(getJson("/api/hr/payroll/runs"))
+    val rArr = root.optJSONArray("runs") ?: JSONArray()
+    return buildList {
+        for (i in 0 until rArr.length()) {
+            val r = rArr.getJSONObject(i)
+            val iArr = r.optJSONArray("items") ?: JSONArray()
+            add(
+                PayrollRunDto(
+                    id = r.optString("id"),
+                    periodKey = r.optString("periodKey"),
+                    status = r.optString("status", "DRAFT"),
+                    totalGrossMinor = r.optLong("totalGrossMinor", 0L),
+                    totalDeductionsMinor = r.optLong("totalDeductionsMinor", 0L),
+                    totalNetMinor = r.optLong("totalNetMinor", 0L),
+                    totalPaidMinor = r.optLong("totalPaidMinor", 0L),
+                    totalRemainingMinor = r.optLong("totalRemainingMinor", 0L),
+                    validationStatus = r.optString("validationStatus", "REQUIRES_PROFESSIONAL_VALIDATION"),
+                    items = buildList {
+                        for (j in 0 until iArr.length()) {
+                            val it = iArr.getJSONObject(j)
+                            add(
+                                PayrollItemDto(
+                                    id = it.optString("id"),
+                                    runId = it.optString("runId"),
+                                    employeeId = it.optString("employeeId"),
+                                    employeeCode = it.optString("employeeCode"),
+                                    employeeName = it.optString("employeeName"),
+                                    roleTitle = it.optString("roleTitle"),
+                                    grossMinor = it.optLong("grossMinor", 0L),
+                                    totalDeductionsMinor = it.optLong("totalDeductionsMinor", 0L),
+                                    netPayableMinor = it.optLong("netPayableMinor", 0L),
+                                    paidMinor = it.optLong("paidMinor", 0L),
+                                    remainingMinor = it.optLong("remainingMinor", 0L),
+                                    status = it.optString("status", "UNPAID")
+                                )
+                            )
+                        }
+                    }
+                )
+            )
+        }
+    }
+}
+
+suspend fun ApiClient.recordAttendance(
+    employeeId: String,
+    workDate: String,
+    status: String,
+    hoursWorked: Double = 8.0,
+    overtimeHours: Double = 0.0,
+    notes: String = ""
+) {
+    val payload = JSONObject()
+        .put("employeeId", employeeId)
+        .put("workDate", workDate)
+        .put("status", status)
+        .put("hoursWorked", hoursWorked)
+        .put("overtimeHours", overtimeHours)
+        .put("notes", notes.trim())
+    sendJson("POST", "/api/hr/attendance", payload.toString())
+}
+
+suspend fun ApiClient.recordPayrollPayment(
+    itemId: String,
+    accountId: String,
+    amountMinor: Long,
+    paymentDate: String,
+    method: String,
+    reference: String = ""
+) {
+    val payload = JSONObject()
+        .put("accountId", accountId)
+        .put("amountMinor", amountMinor)
+        .put("paymentDate", paymentDate)
+        .put("method", method)
+        .put("reference", reference.trim())
+    sendJson("POST", "/api/hr/payroll/items/$itemId/pay", payload.toString())
+}
+
