@@ -107,6 +107,16 @@ class ReminderWorker(
             val cache = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val notifiedSet = cache.getStringSet(KEY_NOTIFIED_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
             val nowMs = System.currentTimeMillis()
+
+            // Remove persistent OS alerts only after the user has acknowledged or snoozed them.
+            val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            allItems.filter { item ->
+                item.isRead || !item.completedAt.isNullOrBlank() ||
+                    (item.snoozedUntil?.let { parseIsoMillis(it) }?.let { it > nowMs } == true)
+            }.forEach { item ->
+                notificationManager.cancel(abs(item.id.hashCode()))
+                notifiedSet.remove(item.id)
+            }
             val unreadNew = allItems.filter { item ->
                 if (item.isRead || !item.completedAt.isNullOrBlank() || notifiedSet.contains(item.id)) return@filter false
                 val snoozeMs = item.snoozedUntil?.let { parseIsoMillis(it) }
@@ -142,12 +152,6 @@ class ReminderWorker(
                 prefs.categories[item.category.uppercase()] != false
             }
 
-            unreadNew.forEach { item ->
-                if (eligible.none { it.id == item.id }) {
-                    notifiedSet.add(item.id)
-                }
-            }
-
             val silent = prefs?.soundEnabled == false
             var shown = 0
             for (item in eligible.take(MAX_INDIVIDUAL_NOTIFS)) {
@@ -173,6 +177,8 @@ class ReminderWorker(
                     else -> NotificationCompat.PRIORITY_DEFAULT
                 }
 
+                val requiresAcknowledgement = item.priority.equals("URGENT", ignoreCase = true) ||
+                    item.priority.equals("HIGH", ignoreCase = true)
                 val notif = NotificationCompat.Builder(context, channelId)
                     .setSmallIcon(R.drawable.ic_stat_revetement)
                     .setColor(0xFFA21F56.toInt())
@@ -188,7 +194,8 @@ class ReminderWorker(
                             NotificationCompat.CATEGORY_REMINDER
                     )
                     .setGroup(GROUP_KEY)
-                    .setAutoCancel(true)
+                    .setAutoCancel(!requiresAcknowledgement)
+                    .setOngoing(requiresAcknowledgement)
                     .setContentIntent(pendingIntent)
                     .build()
 
@@ -226,10 +233,6 @@ class ReminderWorker(
                         }
                     }
                 }
-            }
-
-            if (eligible.size > MAX_INDIVIDUAL_NOTIFS) {
-                eligible.drop(MAX_INDIVIDUAL_NOTIFS).forEach { notifiedSet.add(it.id) }
             }
 
             if (shown >= 2 || eligible.size > MAX_INDIVIDUAL_NOTIFS) {

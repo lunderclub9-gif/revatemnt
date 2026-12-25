@@ -10,7 +10,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
@@ -18,6 +20,7 @@ import java.util.concurrent.TimeUnit
 object NotificationScheduler {
     const val WORK_NAME = "revetement_reminders_poll"
     const val OFFLINE_WORK_NAME = "revetement_offline_reminders_check"
+    const val CATCH_UP_WORK_NAME = "revetement_reminders_catchup"
 
     const val CHANNEL_URGENT = "rvt_urgent"
     const val CHANNEL_DEADLINES = "rvt_deadlines"
@@ -98,6 +101,20 @@ object NotificationScheduler {
         }
     }
 
+    fun enqueueCatchUp(context: Context) {
+        val onlineConstraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<ReminderWorker>()
+            .setConstraints(onlineConstraints)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            CATCH_UP_WORK_NAME,
+            ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+
     fun ensureScheduled(context: Context) {
         ensureChannels(context)
         val onlineConstraints = Constraints.Builder()
@@ -124,6 +141,9 @@ object NotificationScheduler {
             ExistingPeriodicWorkPolicy.KEEP,
             offlineRequest
         )
+
+        // Run a network catch-up as soon as the app opens or is restored after reboot.
+        enqueueCatchUp(context)
     }
 }
 

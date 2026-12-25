@@ -243,7 +243,11 @@ fun RevetementCompanionApp(
     val context = LocalContext.current
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { }
+    ) { granted ->
+        if (granted) {
+            NotificationScheduler.enqueueCatchUp(context)
+        }
+    }
 
     var loggedIn by remember { mutableStateOf(false) }
     var setupRequired by remember { mutableStateOf(false) }

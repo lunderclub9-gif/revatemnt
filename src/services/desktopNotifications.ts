@@ -255,8 +255,7 @@ export async function dispatchDesktopNotifications(
   if (permission === 'denied') {
     const sample = activeUnread[0];
     if (sample && !opts?.offline) {
-      toasted.add(sample.id);
-      saveToastedIds(toasted);
+      // Keep the alert pending so it can be delivered after desktop permission is granted.
       await reportDelivery(sample.id, 'PERMISSION_DENIED', 'Autorisation bureau refusée par l’utilisateur ou le système.');
     }
     return 0;
@@ -272,7 +271,7 @@ export async function dispatchDesktopNotifications(
   for (const n of activeUnread) {
     const category = (n.category || classifyNotificationCategory(n.linkedModule, n.priority, n.title)) as NotificationCategory;
     if (prefs && !shouldNotifyForPreferences(n.priority, category, prefs)) {
-      toasted.add(n.id);
+      // A preference-filtered alert is not delivered; keep it eligible if preferences change.
       continue;
     }
 
@@ -282,7 +281,7 @@ export async function dispatchDesktopNotifications(
       const notif = new Notification(n.title, {
         body: n.summary,
         tag: `rvt-${n.id}`,
-        requireInteraction: n.priority === 'URGENT',
+        requireInteraction: n.priority === 'URGENT' || n.priority === 'HIGH',
         silent,
       });
       notif.onclick = () => {
