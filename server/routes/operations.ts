@@ -1443,6 +1443,7 @@ operationsRouter.get('/stock', requirePermission('stock', 'view'), (req, res) =>
       coatsDefault: Number(r.coats_default),
       supplierId: r.supplier_id ? String(r.supplier_id) : null,
       supplierName: r.supplier_name ? String(r.supplier_name) : null,
+      warehouseBalances: db.prepare('SELECT warehouse, available_qty AS availableQty, reserved_qty AS reservedQty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? ORDER BY warehouse').all(companyId, String(r.id)).map((balance) => ({ warehouse: String(balance.warehouse), availableQty: Number(balance.availableQty), reservedQty: Number(balance.reservedQty) })),
     }));
 
   const movements = db
@@ -1553,6 +1554,7 @@ operationsRouter.get('/stock/transfers', requirePermission('stock', 'view'), (re
 operationsRouter.post('/stock/transfers', requirePermission('stock', 'create'), (req, res) => {
   const schema = z.object({
     productId: z.string().min(1),
+    fromWarehouse: z.string().trim().min(2).max(80).optional(),
     toWarehouse: z.string().trim().min(2, 'Entrepôt de destination requis.').max(80),
     quantity: z.number().finite().positive('La quantité transférée doit être positive.'),
     reason: z.string().trim().max(200).optional(),
@@ -1579,40 +1581,37 @@ operationsRouter.post('/stock/transfers', requirePermission('stock', 'create'), 
       res.status(404).json({ error: 'Article introuvable.' });
       return;
     }
-    fromWarehouse = String(prod.warehouse);
+    fromWarehouse = parsed.data.fromWarehouse || String(prod.warehouse);
     if (fromWarehouse.toLowerCase() === parsed.data.toWarehouse.toLowerCase()) {
       db.exec('ROLLBACK;');
       res.status(400).json({ error: 'L’entrepôt de destination doit être différent de l’origine.' });
       return;
     }
-    if (parsed.data.quantity > Number(prod.available_qty)) {
+    const sourceBalance = db.prepare(
+      'SELECT available_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse = ?'
+    ).get(companyId, parsed.data.productId, fromWarehouse) as { available_qty: number } | undefined;
+    const sourceAvailable = Number(sourceBalance?.available_qty ?? (fromWarehouse === String(prod.warehouse) ? prod.available_qty : 0));
+    if (parsed.data.quantity > sourceAvailable) {
       db.exec('ROLLBACK;');
-      res.status(409).json({ error: 'Stock disponible insuffisant pour ce transfert.' });
+      res.status(409).json({ error: 'Stock disponible insuffisant dans l’entrepôt d’origine.' });
       return;
     }
-
+    db.prepare(
+      'INSERT OR IGNORE INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at) VALUES (?, ?, ?, ?, 0, ?)'
+    ).run(companyId, parsed.data.productId, fromWarehouse, sourceAvailable, now);
+    const debit = db.prepare(
+      'UPDATE stock_warehouse_balances SET available_qty = available_qty - ?, updated_at = ? WHERE company_id = ? AND product_id = ? AND warehouse = ? AND available_qty >= ?'
+    ).run(parsed.data.quantity, now, companyId, parsed.data.productId, fromWarehouse, parsed.data.quantity);
+    if (Number(debit.changes) !== 1) throw new Error('Insufficient source warehouse balance.');
+    db.prepare(
+      `INSERT INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at)
+       VALUES (?, ?, ?, ?, 0, ?)
+       ON CONFLICT(company_id, product_id, warehouse) DO UPDATE SET available_qty = available_qty + excluded.available_qty, updated_at = excluded.updated_at`
+    ).run(companyId, parsed.data.productId, parsed.data.toWarehouse, parsed.data.quantity, now);
     db.prepare(
       `INSERT INTO stock_transfers (id, company_id, product_id, from_warehouse, to_warehouse, quantity, reason, created_by, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
-      id,
-      companyId,
-      parsed.data.productId,
-      fromWarehouse,
-      parsed.data.toWarehouse,
-      parsed.data.quantity,
-      parsed.data.reason || '',
-      req.auth!.user.fullName,
-      now
-    );
-
-    if (parsed.data.quantity === Number(prod.available_qty)) {
-      db.prepare('UPDATE stock_products SET warehouse = ? WHERE id = ? AND company_id = ?').run(
-        parsed.data.toWarehouse,
-        parsed.data.productId,
-        companyId
-      );
-    }
+    ).run(id, companyId, parsed.data.productId, fromWarehouse, parsed.data.toWarehouse, parsed.data.quantity, parsed.data.reason || '', req.auth!.user.fullName, now);
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
@@ -1882,6 +1881,7 @@ operationsRouter.post('/stock/products', requirePermission('stock', 'create'), (
     `INSERT INTO stock_products (id, sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor, consumption_per_m2, coats_default, supplier_id, company_id)
      VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`
   ).run(id, sku, d.name, d.category, d.unit, d.warehouse, d.availableQty, d.minQty, d.unitCostMinor, d.consumptionPerM2, d.coatsDefault, d.supplierId || null, companyId);
+  db.prepare('INSERT INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at) VALUES (?, ?, ?, ?, 0, ?)').run(companyId, id, d.warehouse, d.availableQty, new Date().toISOString());
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PRODUCT_CREATED', 'stock', id, `Ajout de l’article ${d.name} (${sku}).`, {
     companyId,
     sessionId: req.auth!.sessionId,
