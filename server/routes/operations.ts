@@ -1906,8 +1906,8 @@ operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('s
          ON CONFLICT(company_id, product_id, warehouse) DO UPDATE SET available_qty = excluded.available_qty, reserved_qty = excluded.reserved_qty, updated_at = excluded.updated_at`
       ).run(companyId, productId, destination.warehouse, primaryAvailable, primaryReserved, now);
       db.prepare(
-        `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, company_id, supplier_id, purchase_order_id, created_by, created_at)
-         VALUES (?, ?, 'IN', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, company_id, supplier_id, purchase_order_id, created_by, created_at, warehouse)
+         VALUES (?, ?, 'IN', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         `mv-${crypto.randomUUID().slice(0, 8)}`,
         productId,
@@ -1919,7 +1919,8 @@ operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('s
         String(po.supplier_id),
         id,
         req.auth!.user.fullName,
-        now
+        now,
+        destination.warehouse
       );
     }
 
