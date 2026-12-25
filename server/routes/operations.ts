@@ -186,10 +186,13 @@ operationsRouter.delete('/finance/accounts/:id', requirePermission('finance', 'd
     res.status(404).json({ error: 'Compte introuvable.' });
     return;
   }
-  const payCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM payments WHERE account_id = ?').get(id) as { cnt: number }).cnt);
+  const customerPayments = Number((db.prepare('SELECT COUNT(*) AS cnt FROM payments WHERE account_id = ? AND company_id = ?').get(id, companyId) as { cnt: number }).cnt);
+  const supplierPayments = Number((db.prepare('SELECT COUNT(*) AS cnt FROM supplier_payments WHERE account_id = ? AND company_id = ?').get(id, companyId) as { cnt: number }).cnt);
+  const payrollPayments = Number((db.prepare('SELECT COUNT(*) AS cnt FROM payroll_payments WHERE account_id = ? AND company_id = ?').get(id, companyId) as { cnt: number }).cnt);
+  const payCount = customerPayments + supplierPayments + payrollPayments;
   if (payCount > 0) {
     res.status(409).json({
-      error: `Impossible de supprimer « ${existing.name} » : ${payCount} paiement(s) y sont rattaché(s).`,
+      error: `Impossible de supprimer « ${existing.name} » : ${payCount} paiement(s) client, fournisseur ou paie y sont rattaché(s).`,
     });
     return;
   }
