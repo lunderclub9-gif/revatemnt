@@ -308,18 +308,20 @@ internal fun FinanceScreen(
         var category by remember { mutableStateOf("Matériaux") }
         var desc by remember { mutableStateOf("") }
         var amountDzd by remember { mutableStateOf("") }
+        var tvaText by remember { mutableStateOf("") }
         var formError by remember { mutableStateOf("") }
         FormDialogShell(
             title = "Nouvelle dépense",
             subtitle = "Soumise au flux de validation interne.",
             confirmLabel = if (busy) "Envoi…" else "Enregistrer",
-            confirmEnabled = desc.trim().length >= 2 && (amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            confirmEnabled = desc.trim().length >= 2 && (amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) in 0.0..100.0),
             busy = busy,
             onConfirm = {
                 val minor = ((amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                val tvaBps = (((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) * 100.0).toInt()).coerceIn(0, 10000)
                 busy = true
                 scope.launch {
-                    runCatching { api.createExpense(category, desc, minor, LocalDate.now().toString()) }
+                    runCatching { api.createExpense(category, desc, minor, LocalDate.now().toString(), tvaBps) }
                         .onSuccess { showExpenseModal = false; onMessage("Dépense enregistrée."); load() }
                         .onFailure { formError = it.message ?: "Erreur d’enregistrement." }
                     busy = false
@@ -329,6 +331,7 @@ internal fun FinanceScreen(
         ) {
             OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Catégorie") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = desc, onValueChange = { desc = it; formError = "" }, label = { Text("Description") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            OutlinedTextField(value = tvaText, onValueChange = { tvaText = it }, label = { Text("TVA % (à confirmer)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(
                 value = amountDzd,
                 onValueChange = { amountDzd = it },
@@ -348,19 +351,19 @@ internal fun FinanceScreen(
         var desc by remember { mutableStateOf("") }
         var qtyText by remember { mutableStateOf("1") }
         var unitPriceDzd by remember { mutableStateOf("") }
-        var tvaText by remember { mutableStateOf("19") }
+        var tvaText by remember { mutableStateOf("") }
         var formError by remember { mutableStateOf("") }
         val today = LocalDate.now()
         FormDialogShell(
             title = if (docType == "QUOTE") "Nouveau devis" else "Nouvelle facture",
             subtitle = "Calcul HT / TVA / TTC effectué côté serveur.",
             confirmLabel = if (busy) "Création…" else "Créer",
-            confirmEnabled = selectedCustomerId.isNotBlank() && desc.trim().length >= 2 && (unitPriceDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            confirmEnabled = selectedCustomerId.isNotBlank() && desc.trim().length >= 2 && (unitPriceDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) in 0.0..100.0),
             busy = busy,
             onConfirm = {
                 val qty = (qtyText.replace(',', '.').toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01)
                 val unitMinor = ((unitPriceDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
-                val tvaBps = ((tvaText.replace(',', '.').toDoubleOrNull() ?: 19.0) * 100.0).toInt().coerceIn(0, 10000)
+                val tvaBps = ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) * 100.0).toInt().coerceIn(0, 10000)
                 busy = true
                 scope.launch {
                     runCatching {
@@ -839,16 +842,18 @@ internal fun StockScreen(
         var productId by remember(products) { mutableStateOf(products.firstOrNull()?.id ?: "") }
         var qty by remember { mutableStateOf("10") }
         var unitCostDzd by remember { mutableStateOf("") }
+        var tvaText by remember { mutableStateOf("") }
         var formError by remember { mutableStateOf("") }
         val expected = LocalDate.now().plusDays(7).toString()
         FormDialogShell(
             title = "Nouveau bon de commande",
             subtitle = "La réception alimentera automatiquement le stock et les dépenses.",
             confirmLabel = if (busy) "Création…" else "Créer la commande",
-            confirmEnabled = supplierId.isNotBlank() && productId.isNotBlank() && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            confirmEnabled = supplierId.isNotBlank() && productId.isNotBlank() && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && (unitCostDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) >= 0 && ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) in 0.0..100.0),
             busy = busy,
             onConfirm = {
                 val unitMinor = ((unitCostDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                val tvaBps = ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) * 100.0).toInt().coerceIn(0, 10000)
                 busy = true
                 scope.launch {
                     runCatching {
@@ -857,7 +862,8 @@ internal fun StockScreen(
                             productId = productId,
                             quantity = qty.replace(',', '.').toDouble(),
                             unitCostMinor = unitMinor,
-                            expectedDate = expected
+                            expectedDate = expected,
+                            tvaRateBps = tvaBps
                         )
                     }
                         .onSuccess { showCreatePo = false; onMessage("Bon de commande créé."); load() }
@@ -880,6 +886,8 @@ internal fun StockScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Quantité") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
                 OutlinedTextField(value = unitCostDzd, onValueChange = { unitCostDzd = it }, label = { Text("PU HT (DZD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
+            }
+            OutlinedTextField(value = tvaText, onValueChange = { tvaText = it }, label = { Text("TVA % (à confirmer)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             }
             if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
         }
