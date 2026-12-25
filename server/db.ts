@@ -484,7 +484,7 @@ function initSchema(db: DatabaseSync): void {
       project_id TEXT,
       supplier_id TEXT,
       amount_ht_minor INTEGER NOT NULL,
-      tva_rate_bps INTEGER NOT NULL DEFAULT 1900,
+      tva_rate_bps INTEGER NOT NULL DEFAULT 0,
       amount_tva_minor INTEGER NOT NULL,
       amount_ttc_minor INTEGER NOT NULL,
       expense_date TEXT NOT NULL,
@@ -1022,7 +1022,7 @@ function runMigrations(db: DatabaseSync): void {
       nis TEXT NOT NULL DEFAULT '',
       ai_number TEXT NOT NULL DEFAULT '',
       currency TEXT NOT NULL DEFAULT 'DZD',
-      default_tva_bps INTEGER NOT NULL DEFAULT 1900,
+      default_tva_bps INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
