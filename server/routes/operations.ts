@@ -1614,8 +1614,8 @@ operationsRouter.post('/stock/transfers', requirePermission('stock', 'create'), 
   db.exec('BEGIN IMMEDIATE;');
   try {
     const prod = db
-      .prepare('SELECT id, name, warehouse, available_qty FROM stock_products WHERE id = ? AND company_id = ?')
-      .get(parsed.data.productId, companyId) as { id: string; name: string; warehouse: string; available_qty: number } | undefined;
+      .prepare('SELECT id, name, warehouse, available_qty, reserved_qty FROM stock_products WHERE id = ? AND company_id = ?')
+      .get(parsed.data.productId, companyId) as { id: string; name: string; warehouse: string; available_qty: number; reserved_qty: number } | undefined;
     if (!prod) {
       db.exec('ROLLBACK;');
       res.status(404).json({ error: 'Article introuvable.' });
