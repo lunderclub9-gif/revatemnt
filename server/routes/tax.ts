@@ -69,7 +69,7 @@ function getFiscalProfile(db: ReturnType<typeof getDb>, companyId: string) {
     companyId,
     companyName: String(fallback?.company_name || ''),
     currency: String(fallback?.currency || 'DZD'),
-    defaultTvaBps: Number(fallback?.default_tva_bps ?? 1900),
+    defaultTvaBps: Number(fallback?.default_tva_bps ?? 0),
     taxRegime,
     rcNumber: String(fallback?.rc_number || ''),
     nif: String(fallback?.nif || ''),
