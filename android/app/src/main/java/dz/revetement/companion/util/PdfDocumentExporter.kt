@@ -191,7 +191,7 @@ object PdfDocumentExporter {
             drawFooter(page)
             pdf.finishPage(page)
             page = newPage(false)
-            y = 158f
+            y = 176f
         }
         val totalsTop = y + 8f
         page.canvas.drawRect(LEFT, totalsTop, RIGHT, totalsTop + 112f, tableHeaderPaint)
