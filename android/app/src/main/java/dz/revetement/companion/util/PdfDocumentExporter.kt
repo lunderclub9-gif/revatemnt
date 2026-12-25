@@ -13,10 +13,14 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Lightweight native Android PDF generator using the platform PdfDocument API.
- * Requires zero external PDF libraries and works completely offline.
+ * Offline A4 operational document export. It includes all invoice lines and
+ * pagination, but intentionally does not certify legal invoice compliance.
  */
 object PdfDocumentExporter {
+    private const val PAGE_WIDTH = 595
+    private const val PAGE_HEIGHT = 842
+    private const val LEFT = 36f
+    private const val RIGHT = 559f
 
     private fun sharePdf(context: Context, file: File, subject: String) {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -31,122 +35,167 @@ object PdfDocumentExporter {
 
     fun exportAndShareInvoicePdf(context: Context, invoice: InvoiceDto) {
         val pdf = PdfDocument()
-        val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create() // A4 portrait (72 dpi)
-        val page = pdf.startPage(pageInfo)
-        val canvas = page.canvas
-
-        val bgPaint = Paint().apply { color = Color.WHITE }
-        canvas.drawRect(0f, 0f, 595f, 842f, bgPaint)
-
-        val headerPaint = Paint().apply { color = Color.rgb(74, 19, 36) } // REVÊTEMENT Burgundy
-        canvas.drawRect(0f, 0f, 595f, 96f, headerPaint)
-
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(74, 19, 36) }
         val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
-            textSize = 22f
+            textSize = 21f
             isFakeBoldText = true
         }
         val subtitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(240, 196, 214)
-            textSize = 10f
+            textSize = 9f
         }
-        canvas.drawText("REVÊTEMENT", 36f, 46f, titlePaint)
-        canvas.drawText("PEINTURE · DÉCORATION · PROTECTION", 36f, 68f, subtitlePaint)
-
-        val docKind = if (invoice.type == "QUOTE") "DEVIS" else "FACTURE"
-        val rightTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 18f
-            isFakeBoldText = true
-            textAlign = Paint.Align.RIGHT
-        }
-        canvas.drawText(docKind, 559f, 46f, rightTitle)
-        subtitlePaint.textAlign = Paint.Align.RIGHT
-        canvas.drawText(invoice.number, 559f, 68f, subtitlePaint)
-
         val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(110, 88, 98)
-            textSize = 10f
+            textSize = 9f
         }
         val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(26, 17, 21)
-            textSize = 12f
+            textSize = 10.5f
         }
         val boldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(26, 17, 21)
-            textSize = 12.5f
+            textSize = 11f
             isFakeBoldText = true
         }
-
-        var y = 140f
-        canvas.drawText("CLIENT", 36f, y, labelPaint)
-        canvas.drawText("STATUT", 360f, y, labelPaint)
-        y += 18f
-        canvas.drawText(invoice.customerName, 36f, y, boldPaint)
-        canvas.drawText(invoiceStatusFr(invoice.status), 360f, y, boldPaint)
-
-        y += 28f
-        canvas.drawText("DATE D’ÉMISSION", 36f, y, labelPaint)
-        canvas.drawText("ÉCHÉANCE", 210f, y, labelPaint)
-        if (!invoice.projectName.isNullOrBlank()) {
-            canvas.drawText("CHANTIER", 360f, y, labelPaint)
-        }
-        y += 18f
-        canvas.drawText(invoice.issueDate, 36f, y, bodyPaint)
-        canvas.drawText(invoice.dueDate, 210f, y, bodyPaint)
-        if (!invoice.projectName.isNullOrBlank()) {
-            canvas.drawText(invoice.projectName.take(30), 360f, y, bodyPaint)
-        }
-
-        y += 38f
-        val boxPaint = Paint().apply { color = Color.rgb(248, 243, 246) }
-        canvas.drawRect(36f, y, 559f, y + 116f, boxPaint)
-
-        val valRight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val rightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(26, 17, 21)
-            textSize = 12.5f
+            textSize = 9.5f
             textAlign = Paint.Align.RIGHT
         }
-        val totalRight = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        val totalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(122, 22, 43)
-            textSize = 15f
+            textSize = 14f
             isFakeBoldText = true
             textAlign = Paint.Align.RIGHT
         }
+        val tableHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(248, 243, 246) }
 
-        val remaining = (invoice.totalTtcMinor - invoice.paidMinor).coerceAtLeast(0L)
-        y += 28f
-        canvas.drawText("Total HT", 54f, y, bodyPaint)
-        canvas.drawText(formatDzd(invoice.totalHtMinor), 541f, y, valRight)
-        y += 24f
-        canvas.drawText("TVA", 54f, y, bodyPaint)
-        canvas.drawText(formatDzd(invoice.totalTvaMinor), 541f, y, valRight)
-        y += 28f
-        canvas.drawText("TOTAL TTC", 54f, y, boldPaint)
-        canvas.drawText(formatDzd(invoice.totalTtcMinor), 541f, y, totalRight)
-        y += 24f
-        canvas.drawText("Montant payé : ${formatDzd(invoice.paidMinor)} · Reste dû : ${formatDzd(remaining)}", 54f, y, labelPaint)
+        val docKind = if (invoice.type == "QUOTE") "DEVIS" else "FACTURE"
+        var pageNumber = 0
 
-        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(120, 102, 112)
-            textSize = 9.5f
-            textAlign = Paint.Align.CENTER
+        fun newPage(firstPage: Boolean): PdfDocument.Page {
+            pageNumber += 1
+            val info = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
+            val page = pdf.startPage(info)
+            val canvas = page.canvas
+            canvas.drawColor(Color.WHITE)
+            canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), 96f, headerPaint)
+            canvas.drawText("REVÊTEMENT", LEFT, 44f, titlePaint)
+            canvas.drawText("PEINTURE · DÉCORATION · PROTECTION", LEFT, 66f, subtitlePaint)
+            val rightTitle = Paint(titlePaint).apply { textAlign = Paint.Align.RIGHT; textSize = 17f }
+            val rightSub = Paint(subtitlePaint).apply { textAlign = Paint.Align.RIGHT }
+            canvas.drawText(docKind, RIGHT, 44f, rightTitle)
+            canvas.drawText(invoice.number, RIGHT, 66f, rightSub)
+
+            if (firstPage) {
+                var y = 128f
+                canvas.drawText("CLIENT", LEFT, y, labelPaint)
+                canvas.drawText("STATUT", 360f, y, labelPaint)
+                y += 17f
+                canvas.drawText(invoice.customerName.take(48), LEFT, y, boldPaint)
+                canvas.drawText(invoiceStatusFr(invoice.status), 360f, y, boldPaint)
+                y += 25f
+                canvas.drawText("DATE D’ÉMISSION", LEFT, y, labelPaint)
+                canvas.drawText("ÉCHÉANCE", 210f, y, labelPaint)
+                if (!invoice.projectName.isNullOrBlank()) canvas.drawText("CHANTIER", 360f, y, labelPaint)
+                y += 16f
+                canvas.drawText(invoice.issueDate, LEFT, y, bodyPaint)
+                canvas.drawText(invoice.dueDate, 210f, y, bodyPaint)
+                if (!invoice.projectName.isNullOrBlank()) canvas.drawText(invoice.projectName.take(30), 360f, y, bodyPaint)
+                y += 24f
+                canvas.drawText("DÉTAIL DES PRESTATIONS", LEFT, y, boldPaint)
+                y += 14f
+                canvas.drawRect(LEFT, y, RIGHT, y + 24f, tableHeaderPaint)
+                canvas.drawText("Désignation", 44f, y + 16f, labelPaint)
+                canvas.drawText("Qté / unité", 290f, y + 16f, labelPaint)
+                canvas.drawText("PU HT", 390f, y + 16f, labelPaint)
+                canvas.drawText("TVA", 455f, y + 16f, labelPaint)
+                canvas.drawText("Total TTC", 550f, y + 16f, Paint(rightPaint).apply { color = Color.rgb(110, 88, 98) })
+            } else {
+                canvas.drawText("DÉTAIL DES PRESTATIONS — SUITE", LEFT, 128f, boldPaint)
+            }
+            return page
         }
-        canvas.drawText(
-            "Document récapitulatif généré par REVÊTEMENT ERP Companion — vérifiez les mentions légales avant émission officielle.",
-            297.5f,
-            806f,
-            footerPaint
-        )
 
+        fun drawFooter(page: PdfDocument.Page) {
+            val footer = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(120, 102, 112)
+                textSize = 8f
+                textAlign = Paint.Align.CENTER
+            }
+            page.canvas.drawText(
+                "Document de gestion — vérifiez les mentions légales et règles fiscales avant émission officielle.",
+                PAGE_WIDTH / 2f,
+                810f,
+                footer
+            )
+            page.canvas.drawText("Page $pageNumber", PAGE_WIDTH / 2f, 826f, footer)
+        }
+
+        var page = newPage(true)
+        var y = 330f
+        val lines = invoice.lines
+        if (lines.isEmpty()) {
+            page.canvas.drawText("Aucune ligne détaillée n’est disponible pour cette pièce.", LEFT, y, bodyPaint)
+            y += 24f
+        } else {
+            for (line in lines) {
+                if (y > 720f) {
+                    drawFooter(page)
+                    pdf.finishPage(page)
+                    page = newPage(false)
+                    y = 158f
+                }
+                val canvas = page.canvas
+                val description = line.description.trim().ifBlank { "Prestation" }
+                canvas.drawText(description.take(43), 44f, y, bodyPaint)
+                canvas.drawText(
+                    "${line.quantity} ${line.unit}".take(18),
+                    290f,
+                    y,
+                    Paint(bodyPaint).apply { textSize = 9f }
+                )
+                canvas.drawText(formatDzd(line.unitPriceMinor), 390f, y, Paint(rightPaint).apply { textSize = 8.5f })
+                canvas.drawText("${(line.tvaRateBps / 100.0)}%", 455f, y, Paint(rightPaint).apply { textSize = 8.5f })
+                canvas.drawText(formatDzd(line.lineTtcMinor), 550f, y, Paint(rightPaint).apply { textSize = 8.5f })
+                y += 18f
+                canvas.drawText("HT : ${formatDzd(line.lineHtMinor)}  ·  TVA : ${formatDzd(line.lineTvaMinor)}", 44f, y, labelPaint)
+                y += 22f
+            }
+        }
+
+        if (y > 680f) {
+            drawFooter(page)
+            pdf.finishPage(page)
+            page = newPage(false)
+            y = 158f
+        }
+        val totalsTop = y + 8f
+        page.canvas.drawRect(LEFT, totalsTop, RIGHT, totalsTop + 112f, tableHeaderPaint)
+        var totalY = totalsTop + 25f
+        page.canvas.drawText("Total HT", 54f, totalY, bodyPaint)
+        page.canvas.drawText(formatDzd(invoice.totalHtMinor), 541f, totalY, rightPaint)
+        totalY += 22f
+        page.canvas.drawText("Total TVA", 54f, totalY, bodyPaint)
+        page.canvas.drawText(formatDzd(invoice.totalTvaMinor), 541f, totalY, rightPaint)
+        totalY += 25f
+        page.canvas.drawText("TOTAL TTC", 54f, totalY, boldPaint)
+        page.canvas.drawText(formatDzd(invoice.totalTtcMinor), 541f, totalY, totalPaint)
+        totalY += 22f
+        val remaining = (invoice.totalTtcMinor - invoice.paidMinor).coerceAtLeast(0L)
+        page.canvas.drawText("Payé : ${formatDzd(invoice.paidMinor)}  ·  Reste dû : ${formatDzd(remaining)}", 54f, totalY, labelPaint)
+        drawFooter(page)
         pdf.finishPage(page)
 
         val outDir = File(context.cacheDir, "pdfs").apply { mkdirs() }
         val safeName = invoice.number.replace(Regex("[^A-Za-z0-9_-]"), "_")
         val file = File(outDir, "revetement-$safeName.pdf")
-        FileOutputStream(file).use { pdf.writeTo(it) }
-        pdf.close()
-
+        try {
+            FileOutputStream(file).use { pdf.writeTo(it) }
+        } finally {
+            pdf.close()
+        }
         sharePdf(context, file, "$docKind ${invoice.number}")
     }
 }
