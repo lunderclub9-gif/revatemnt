@@ -161,6 +161,7 @@ data class StockMovementDto(
     val productName: String,
     val kind: String,
     val quantity: Double,
+    val warehouse: String? = null,
     val reason: String,
     val createdBy: String,
     val createdAt: String
