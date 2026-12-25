@@ -1,10 +1,12 @@
 package dz.revetement.companion.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
@@ -44,17 +46,22 @@ internal fun RvtDatePickerField(
     val selected = remember(value) {
         runCatching { LocalDate.parse(value.take(10)) }.getOrDefault(LocalDate.now())
     }
-    OutlinedTextField(
-        value = runCatching { LocalDate.parse(value.take(10)).format(rvtDateDisplay) }
-            .getOrDefault(value),
-        onValueChange = {},
-        readOnly = true,
-        label = { Text(label) },
-        singleLine = true,
-        modifier = modifier.clickable { open = true },
-        trailingIcon = { Text("▦", color = RvtAccentText) },
-        colors = rvtInputColors()
-    )
+    Box(modifier = modifier) {
+        OutlinedTextField(
+            value = runCatching { LocalDate.parse(value.take(10)).format(rvtDateDisplay) }
+                .getOrDefault(value),
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            trailingIcon = { Text("▦", color = RvtAccentText) },
+            colors = rvtInputColors()
+        )
+        // TextField consumes pointer events internally; this transparent overlay
+        // makes the entire read-only field (including its icon) open the picker.
+        Box(Modifier.matchParentSize().clickable { open = true })
+    }
     if (open) {
         val state = rememberDatePickerState(
             initialSelectedDateMillis = selected.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -115,16 +122,20 @@ internal fun RvtTimePickerField(
     var open by remember { mutableStateOf(false) }
     val hour = value.take(2).toIntOrNull()?.coerceIn(0, 23) ?: 9
     val minute = value.drop(3).take(2).toIntOrNull()?.coerceIn(0, 59) ?: 0
-    OutlinedTextField(
-        value = value,
-        onValueChange = {},
-        readOnly = true,
-        label = { Text(label) },
-        singleLine = true,
-        modifier = modifier.clickable { open = true },
-        trailingIcon = { Text("◷", color = RvtAccentText) },
-        colors = rvtInputColors()
-    )
+    Box(modifier = modifier) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = {},
+            readOnly = true,
+            label = { Text(label) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            trailingIcon = { Text("◷", color = RvtAccentText) },
+            colors = rvtInputColors()
+        )
+        // Keep the read-only field visually unchanged while reliably receiving taps.
+        Box(Modifier.matchParentSize().clickable { open = true })
+    }
     if (open) {
         val state = rememberTimePickerState(initialHour = hour, initialMinute = minute, is24Hour = true)
         AlertDialog(
