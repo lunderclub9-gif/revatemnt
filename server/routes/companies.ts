@@ -57,7 +57,7 @@ const createCompanySchema = z.object({
   nis: z.string().trim().max(64).optional().default(''),
   aiNumber: z.string().trim().max(64).optional().default(''),
   currency: z.string().trim().min(3).max(8).default('DZD'),
-  defaultTvaBps: z.number().int().min(0).max(10000).default(1900),
+  defaultTvaBps: z.number().int().min(0).max(10000).default(0),
 });
 
 companiesRouter.post('/companies', (req, res) => {
