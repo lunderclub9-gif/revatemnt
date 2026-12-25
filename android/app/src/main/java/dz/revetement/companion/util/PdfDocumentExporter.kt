@@ -114,6 +114,12 @@ object PdfDocumentExporter {
                 canvas.drawText("Total TTC", 550f, y + 16f, Paint(rightPaint).apply { color = Color.rgb(110, 88, 98) })
             } else {
                 canvas.drawText("DÉTAIL DES PRESTATIONS — SUITE", LEFT, 128f, boldPaint)
+                canvas.drawRect(LEFT, 140f, RIGHT, 164f, tableHeaderPaint)
+                canvas.drawText("Désignation", 44f, 156f, labelPaint)
+                canvas.drawText("Qté / unité", 290f, 156f, labelPaint)
+                canvas.drawText("PU HT", 390f, 156f, labelPaint)
+                canvas.drawText("TVA", 455f, 156f, labelPaint)
+                canvas.drawText("Total TTC", 550f, 156f, Paint(rightPaint).apply { color = Color.rgb(110, 88, 98) })
             }
             return page
         }
@@ -134,7 +140,7 @@ object PdfDocumentExporter {
         }
 
         var page = newPage(true)
-        var y = 330f
+        var y = 278f
         val lines = invoice.lines
         if (lines.isEmpty()) {
             page.canvas.drawText("Aucune ligne détaillée n’est disponible pour cette pièce.", LEFT, y, bodyPaint)
@@ -145,11 +151,27 @@ object PdfDocumentExporter {
                     drawFooter(page)
                     pdf.finishPage(page)
                     page = newPage(false)
-                    y = 158f
+                    y = 176f
                 }
                 val canvas = page.canvas
                 val description = line.description.trim().ifBlank { "Prestation" }
-                canvas.drawText(description.take(43), 44f, y, bodyPaint)
+                val descriptionPaint = Paint(bodyPaint).apply { textSize = 9.5f }
+                val descriptionLines = mutableListOf<String>()
+                var currentLine = ""
+                for (word in description.split(Regex("\\s+"))) {
+                    val candidate = if (currentLine.isEmpty()) word else "$currentLine $word"
+                    if (descriptionPaint.measureText(candidate) > 232f && currentLine.isNotEmpty()) {
+                        descriptionLines.add(currentLine)
+                        currentLine = word
+                    } else {
+                        currentLine = candidate
+                    }
+                }
+                if (currentLine.isNotEmpty()) descriptionLines.add(currentLine)
+                val visibleDescriptionLines = descriptionLines.take(3)
+                visibleDescriptionLines.forEachIndexed { index, text ->
+                    canvas.drawText(text, 44f, y + index * 12f, descriptionPaint)
+                }
                 canvas.drawText(
                     "${line.quantity} ${line.unit}".take(18),
                     290f,
@@ -159,9 +181,9 @@ object PdfDocumentExporter {
                 canvas.drawText(formatDzd(line.unitPriceMinor), 390f, y, Paint(rightPaint).apply { textSize = 8.5f })
                 canvas.drawText("${(line.tvaRateBps / 100.0)}%", 455f, y, Paint(rightPaint).apply { textSize = 8.5f })
                 canvas.drawText(formatDzd(line.lineTtcMinor), 550f, y, Paint(rightPaint).apply { textSize = 8.5f })
-                y += 18f
+                y += visibleDescriptionLines.size.coerceAtLeast(1) * 12f
                 canvas.drawText("HT : ${formatDzd(line.lineHtMinor)}  ·  TVA : ${formatDzd(line.lineTvaMinor)}", 44f, y, labelPaint)
-                y += 22f
+                y += 20f
             }
         }
 
