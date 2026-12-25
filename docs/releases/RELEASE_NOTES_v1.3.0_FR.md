@@ -5,6 +5,7 @@
 - Transferts partiels et complets enregistrés atomiquement.
 - Contrôle du stock disponible dans l'entrepôt source et refus des transferts excédentaires.
 - Les mouvements et réceptions de bons de commande alimentent le suivi par entrepôt.
+- Les mouvements d'entrée, sortie et réservation peuvent cibler un entrepôt précis; l'historique conserve le dépôt concerné.
 - L'interface Windows/Web permet de créer un transfert, de choisir le dépôt source et de consulter l'historique des transferts.
 - Les anciens soldes sont repris par une migration additive, sans suppression des données existantes.
 
