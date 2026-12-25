@@ -53,6 +53,7 @@ export function StockModule({ role }: { role: RoleKey }) {
   const [moveKind, setMoveKind] = useState<'IN' | 'OUT' | 'RESERVE'>('OUT');
   const [moveQty, setMoveQty] = useState('5');
   const [moveReason, setMoveReason] = useState('');
+  const [moveWarehouse, setMoveWarehouse] = useState('');
 
   const [transferOpen, setTransferOpen] = useState(false);
   const [transferProductId, setTransferProductId] = useState('');
@@ -275,6 +276,7 @@ export function StockModule({ role }: { role: RoleKey }) {
         method: 'POST',
         body: JSON.stringify({
           productId: moveProductId,
+          warehouse: moveWarehouse,
           kind: moveKind,
           quantity: Number(moveQty),
           reason: moveReason,
@@ -343,6 +345,8 @@ export function StockModule({ role }: { role: RoleKey }) {
   if (loading || !data) return <LoadingRows count={5} />;
 
   const calcProd = data.products.find((p) => p.id === calcProductId);
+  const moveProduct = data.products.find((p) => p.id === moveProductId);
+  const moveWarehouses = moveProduct?.warehouseBalances?.map((b) => b.warehouse) ?? (moveProduct ? [moveProduct.warehouse] : []);
   const estimatedQty = calcProd
     ? estimateMaterialQuantity(Number(calcSurface || 0), calcProd.consumptionPerM2, Number(calcCoats || 1))
     : 0;
@@ -361,7 +365,12 @@ export function StockModule({ role }: { role: RoleKey }) {
         action={
           hasPermission(role, 'stock', 'create') && (
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={() => setMoveOpen(true)} disabled={data.products.length === 0}>
+              <Button variant="secondary" size="sm" onClick={() => {
+                const first = data.products[0];
+                setMoveProductId(first?.id || '');
+                setMoveWarehouse(first?.warehouseBalances?.find((b) => b.availableQty > 0)?.warehouse || first?.warehouse || '');
+                setMoveOpen(true);
+              }} disabled={data.products.length === 0}>
                 <ArrowLeftRight className="h-3.5 w-3.5" />
                 <span>Mouvement</span>
               </Button>
@@ -898,8 +907,20 @@ export function StockModule({ role }: { role: RoleKey }) {
       <Modal open={moveOpen} title="Enregistrer un mouvement de stock" onClose={() => setMoveOpen(false)}>
         <form onSubmit={handleMovement} className="space-y-4">
           <Field label="Article">
-            <select value={moveProductId} onChange={(e) => setMoveProductId(e.target.value)} className={inputCls}>
+            <select value={moveProductId} onChange={(e) => {
+              const next = data.products.find((p) => p.id === e.target.value);
+              setMoveProductId(e.target.value);
+              setMoveWarehouse(next?.warehouseBalances?.find((b) => b.availableQty > 0)?.warehouse || next?.warehouse || '');
+            }} className={inputCls}>
               {data.products.map((p) => <option key={p.id} value={p.id}>{p.name} (dispo: {p.availableQty})</option>)}
+            </select>
+          </Field>
+          <Field label="Entrepôt concerné">
+            <select required value={moveWarehouse} onChange={(e) => setMoveWarehouse(e.target.value)} className={inputCls}>
+              {moveWarehouses.map((warehouse) => {
+                const balance = moveProduct?.warehouseBalances?.find((b) => b.warehouse === warehouse);
+                return <option key={warehouse} value={warehouse}>{warehouse} — {balance?.availableQty ?? moveProduct?.availableQty ?? 0} {moveProduct?.unit}</option>;
+              })}
             </select>
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">
