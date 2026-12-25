@@ -295,7 +295,7 @@ suspend fun ApiClient.createExpense(
     description: String,
     amountHtMinor: Long,
     expenseDate: String,
-    tvaRateBps: Int = 1900
+    tvaRateBps: Int
 ) {
     val payload = JSONObject()
         .put("category", category.trim().ifBlank { "Chantier" })
@@ -953,7 +953,7 @@ suspend fun ApiClient.createInvoiceOrQuote(
     quantity: Double,
     unit: String,
     unitPriceMinor: Long,
-    tvaRateBps: Int = 1900,
+    tvaRateBps: Int,
     notes: String = ""
 ) {
     val line = JSONObject()
@@ -1106,7 +1106,7 @@ suspend fun ApiClient.createPurchaseOrder(
     quantity: Double,
     unitCostMinor: Long,
     expectedDate: String,
-    tvaRateBps: Int = 1900,
+    tvaRateBps: Int,
     projectId: String? = null
 ) {
     val payload = JSONObject()
