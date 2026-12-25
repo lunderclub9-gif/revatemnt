@@ -1149,6 +1149,13 @@ operationsRouter.post('/finance/reconciliations/toggle-entry', requirePermission
     res.status(404).json({ error: 'Mouvement financier introuvable.' });
     return;
   }
+  const account = db
+    .prepare('SELECT id FROM bank_accounts WHERE id = ? AND company_id = ?')
+    .get(parsed.data.accountId, companyId) as { id: string } | undefined;
+  if (!account || String(entry.account_id) !== account.id) {
+    res.status(400).json({ error: 'Le mouvement ne correspond pas au compte bancaire sélectionné.' });
+    return;
+  }
   const now = new Date().toISOString();
   if (parsed.data.reconciled) {
     db.prepare(
@@ -1710,7 +1717,17 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
       warehouseAvailable -= parsed.data.quantity;
       if (parsed.data.kind === 'RESERVE') warehouseReserved += parsed.data.quantity;
     }
-    if (parsed.data.kind === 'ADJUST') warehouseAvailable = parsed.data.quantity;
+    if (parsed.data.kind === 'ADJUST') {
+      const otherWarehouseTotal = Number((db.prepare(
+        'SELECT COALESCE(SUM(available_qty), 0) AS total FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse <> ?'
+      ).get(companyId, parsed.data.productId, warehouse) as { total: number }).total || 0);
+      if (parsed.data.quantity < otherWarehouseTotal) {
+        db.exec('ROLLBACK;');
+        res.status(409).json({ error: 'La quantité cible est inférieure au stock déjà présent dans les autres entrepôts.' });
+        return;
+      }
+      warehouseAvailable = parsed.data.quantity - otherWarehouseTotal;
+    }
     db.prepare(
       'UPDATE stock_warehouse_balances SET available_qty = ?, reserved_qty = ?, updated_at = ? WHERE company_id = ? AND product_id = ? AND warehouse = ?'
     ).run(warehouseAvailable, warehouseReserved, now, companyId, parsed.data.productId, warehouse);
