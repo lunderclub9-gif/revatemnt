@@ -808,20 +808,23 @@ internal fun StockScreen(
     }
 
     transferTarget?.let { prod ->
+        val sourceWarehouses = prod.warehouseBalances.filter { it.availableQty > 0.0 }.map { it.warehouse }.ifEmpty { listOf(prod.warehouse) }
+        var fromWarehouse by remember(prod.id) { mutableStateOf(sourceWarehouses.firstOrNull() ?: prod.warehouse) }
         var toWarehouse by remember(prod.id) { mutableStateOf("") }
         var qty by remember(prod.id) { mutableStateOf("1") }
         var reason by remember(prod.id) { mutableStateOf("Transfert entre dépôts") }
         var formError by remember(prod.id) { mutableStateOf("") }
+        val sourceAvailable = prod.warehouseBalances.firstOrNull { it.warehouse == fromWarehouse }?.availableQty ?: prod.availableQty
         FormDialogShell(
             title = "Transférer — ${prod.name}",
-            subtitle = "Origine : ${prod.warehouse} (${prod.availableQty} ${prod.unit})",
+            subtitle = "Origine : $fromWarehouse ($sourceAvailable ${prod.unit})",
             confirmLabel = if (busy) "Transfert…" else "Transférer",
-            confirmEnabled = toWarehouse.trim().length >= 2 && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            confirmEnabled = toWarehouse.trim().length >= 2 && toWarehouse.trim().lowercase() != fromWarehouse.lowercase() && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) <= sourceAvailable,
             busy = busy,
             onConfirm = {
                 busy = true
                 scope.launch {
-                    runCatching { api.createStockTransfer(prod.id, toWarehouse, qty.replace(',', '.').toDouble(), reason) }
+                    runCatching { api.createStockTransfer(prod.id, fromWarehouse, toWarehouse, qty.replace(',', '.').toDouble(), reason) }
                         .onSuccess { transferTarget = null; onMessage("Transfert enregistré."); load() }
                         .onFailure { formError = it.message ?: "Impossible d’effectuer le transfert." }
                     busy = false
@@ -829,6 +832,8 @@ internal fun StockScreen(
             },
             onDismiss = { transferTarget = null }
         ) {
+            Text("Entrepôt d’origine", color = RvtTextSecondary, fontSize = 11.sp)
+            ModuleFilterChips(sourceWarehouses.map { it to it }, fromWarehouse) { fromWarehouse = it; formError = "" }
             OutlinedTextField(value = toWarehouse, onValueChange = { toWarehouse = it; formError = "" }, label = { Text("Dépôt / entrepôt de destination") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Quantité (${prod.unit})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Motif") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
