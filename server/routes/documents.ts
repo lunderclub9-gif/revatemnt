@@ -103,7 +103,7 @@ documentsRouter.get('/documents', requirePermission('documents', 'view'), (req, 
   res.json(visible.map(mapDocRow));
 });
 
-documentsRouter.post('/documents', requirePermission('documents', 'create'), (req, res) => {
+documentsRouter.post('/documents', requirePermission('documents', 'create'), async (req, res) => {
   const schema = z.object({
     title: z.string().min(2).max(160),
     clientDocumentId: z.string().regex(/^doc-mobile-[0-9a-fA-F-]{36}$/).optional(),
@@ -179,38 +179,56 @@ documentsRouter.post('/documents', requirePermission('documents', 'create'), (re
     return;
   }
 
-  fs.writeFileSync(targetPath, buffer);
-
+  const tempPath = `${targetPath}.part-${crypto.randomUUID()}`;
   const resolvedMime = contentCheck.detectedMimeType || parsed.data.mimeType || 'application/octet-stream';
   const isImage = resolvedMime.startsWith('image/');
   const now = new Date().toISOString();
 
-  db.prepare(
-    `INSERT INTO documents (id, title, category, file_name, stored_path, mime_type, size_bytes, linked_type, linked_id, linked_label, version, uploaded_by, access_level, is_archived, is_trashed, preview_url, expires_at, description, tags, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    parsed.data.title.trim(),
-    parsed.data.category,
-    sanitizeFileName(parsed.data.fileName),
-    safeStoredName,
-    resolvedMime,
-    buffer.length,
-    parsed.data.linkedType,
-    parsed.data.linkedId || null,
-    parsed.data.linkedLabel || null,
-    req.auth!.user.fullName,
-    accessLevel,
-    isImage ? `/api/documents/${id}/download` : null,
-    parsed.data.expiresAt || null,
-    parsed.data.description?.trim() || '',
-    parsed.data.tags?.trim() || '',
-    now,
-    now
-  );
+  try {
+    // Keep file I/O off the event loop and publish only a complete file.
+    await fs.promises.writeFile(tempPath, buffer, { flag: 'wx' });
+    await fs.promises.rename(tempPath, targetPath);
+
+    db.prepare(
+      `INSERT INTO documents (id, title, category, file_name, stored_path, mime_type, size_bytes, linked_type, linked_id, linked_label, version, uploaded_by, access_level, is_archived, is_trashed, preview_url, expires_at, description, tags, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 0, 0, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      parsed.data.title.trim(),
+      parsed.data.category,
+      sanitizeFileName(parsed.data.fileName),
+      safeStoredName,
+      resolvedMime,
+      buffer.length,
+      parsed.data.linkedType,
+      parsed.data.linkedId || null,
+      parsed.data.linkedLabel || null,
+      req.auth!.user.fullName,
+      accessLevel,
+      isImage ? `/api/documents/${id}/download` : null,
+      parsed.data.expiresAt || null,
+      parsed.data.description?.trim() || '',
+      parsed.data.tags?.trim() || '',
+      now,
+      now
+    );
+  } catch (error) {
+    await Promise.all([
+      fs.promises.unlink(tempPath).catch(() => undefined),
+      fs.promises.unlink(targetPath).catch(() => undefined),
+    ]);
+    console.error('[REVÊTEMENT] Échec du téléversement du document:', error instanceof Error ? error.message : String(error));
+    res.status(500).json({ error: 'Le fichier n’a pas pu être enregistré. Le serveur reste disponible.' });
+    return;
+  }
 
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_UPLOADED', 'document', id, `Téléversement « ${parsed.data.title.trim()} » (${buffer.length} o).`);
-  runMonitoringChecks();
+  // Reminder evaluation must never turn a successfully saved upload into a failed request.
+  try {
+    runMonitoringChecks();
+  } catch (error) {
+    console.error('[REVÊTEMENT] Vérification des rappels après téléversement échouée:', error instanceof Error ? error.message : String(error));
+  }
   res.status(201).json({ id, sizeBytes: buffer.length, mimeType: resolvedMime });
 });
 
