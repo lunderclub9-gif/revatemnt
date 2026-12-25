@@ -269,6 +269,7 @@ export interface StockProduct {
   coatsDefault: number;
   supplierId: string | null;
   supplierName: string | null;
+  warehouseBalances?: Array<{ warehouse: string; availableQty: number; reservedQty: number }>;
 }
 
 export interface StockMovement {
