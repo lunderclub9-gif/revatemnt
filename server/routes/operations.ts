@@ -1528,6 +1528,7 @@ operationsRouter.get('/stock', requirePermission('stock', 'view'), (req, res) =>
       projectName: m.project_name ? String(m.project_name) : null,
       supplierId: m.supplier_id ? String(m.supplier_id) : null,
       purchaseOrderId: m.purchase_order_id ? String(m.purchase_order_id) : null,
+      warehouse: m.warehouse ? String(m.warehouse) : null,
       toWarehouse: m.to_warehouse ? String(m.to_warehouse) : null,
       reason: String(m.reason),
       createdBy: String(m.created_by),
@@ -1701,6 +1702,7 @@ operationsRouter.post('/stock/transfers', requirePermission('stock', 'create'), 
 operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), (req, res) => {
   const schema = z.object({
     productId: z.string().min(1),
+    warehouse: z.string().trim().min(2).max(80).optional(),
     kind: z.enum(['IN', 'OUT', 'RESERVE', 'ADJUST']),
     quantity: z.number().positive(),
     projectId: z.string().nullable().optional(),
@@ -1727,12 +1729,12 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
       res.status(404).json({ error: 'Article introuvable.' });
       return;
     }
-    const warehouse = String(prod.warehouse);
+    const warehouse = parsed.data.warehouse || String(prod.warehouse);
     const otherWarehouseTotals = db.prepare(
       'SELECT COALESCE(SUM(available_qty), 0) AS available_qty, COALESCE(SUM(reserved_qty), 0) AS reserved_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse <> ?'
     ).get(companyId, parsed.data.productId, warehouse) as { available_qty: number; reserved_qty: number };
-    const primaryAvailable = Math.max(0, Number(prod.available_qty) - Number(otherWarehouseTotals.available_qty));
-    const primaryReserved = Math.max(0, Number(prod.reserved_qty) - Number(otherWarehouseTotals.reserved_qty));
+    const primaryAvailable = warehouse === String(prod.warehouse) ? Math.max(0, Number(prod.available_qty) - Number(otherWarehouseTotals.available_qty)) : 0;
+    const primaryReserved = warehouse === String(prod.warehouse) ? Math.max(0, Number(prod.reserved_qty) - Number(otherWarehouseTotals.reserved_qty)) : 0;
     db.prepare(
       'INSERT OR IGNORE INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
     ).run(companyId, parsed.data.productId, warehouse, primaryAvailable, primaryReserved, now);
@@ -1745,23 +1747,13 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
     if (parsed.data.kind === 'OUT' || parsed.data.kind === 'RESERVE') {
       if (warehouseAvailable < parsed.data.quantity) {
         db.exec('ROLLBACK;');
-        res.status(409).json({ error: 'Stock disponible insuffisant dans l’entrepôt principal de l’article.' });
+        res.status(409).json({ error: 'Stock disponible insuffisant dans l’entrepôt sélectionné.' });
         return;
       }
       warehouseAvailable -= parsed.data.quantity;
       if (parsed.data.kind === 'RESERVE') warehouseReserved += parsed.data.quantity;
     }
-    if (parsed.data.kind === 'ADJUST') {
-      const otherWarehouseTotal = Number((db.prepare(
-        'SELECT COALESCE(SUM(available_qty), 0) AS total FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse <> ?'
-      ).get(companyId, parsed.data.productId, warehouse) as { total: number }).total || 0);
-      if (parsed.data.quantity < otherWarehouseTotal) {
-        db.exec('ROLLBACK;');
-        res.status(409).json({ error: 'La quantité cible est inférieure au stock déjà présent dans les autres entrepôts.' });
-        return;
-      }
-      warehouseAvailable = parsed.data.quantity - otherWarehouseTotal;
-    }
+    if (parsed.data.kind === 'ADJUST') warehouseAvailable = parsed.data.quantity;
     db.prepare(
       'UPDATE stock_warehouse_balances SET available_qty = ?, reserved_qty = ?, updated_at = ? WHERE company_id = ? AND product_id = ? AND warehouse = ?'
     ).run(warehouseAvailable, warehouseReserved, now, companyId, parsed.data.productId, warehouse);
@@ -1781,9 +1773,9 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
     const unitCostSnapshotMinor = Math.max(0, Math.trunc(Number(prod.unit_cost_minor) || 0));
     db.prepare('UPDATE stock_products SET available_qty = ?, reserved_qty = ? WHERE id = ? AND company_id = ?').run(avail, reserved, parsed.data.productId, companyId);
     db.prepare(
-      `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, company_id, created_by, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(id, parsed.data.productId, parsed.data.kind, parsed.data.quantity, parsed.data.projectId || null, parsed.data.reason.trim(), unitCostSnapshotMinor, companyId, req.auth!.user.fullName, now);
+      `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, company_id, created_by, created_at, warehouse)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(id, parsed.data.productId, parsed.data.kind, parsed.data.quantity, parsed.data.projectId || null, parsed.data.reason.trim(), unitCostSnapshotMinor, companyId, req.auth!.user.fullName, now, warehouse);
     if (parsed.data.kind === 'OUT' && parsed.data.projectId) {
       recalculateProjectActualCost(db, parsed.data.projectId);
     }
