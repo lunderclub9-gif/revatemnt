@@ -1625,17 +1625,22 @@ operationsRouter.post('/stock/transfers', requirePermission('stock', 'create'), 
       return;
     }
     const sourceBalance = db.prepare(
-      'SELECT available_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse = ?'
-    ).get(companyId, parsed.data.productId, fromWarehouse) as { available_qty: number } | undefined;
-    const sourceAvailable = Number(sourceBalance?.available_qty ?? (fromWarehouse === String(prod.warehouse) ? prod.available_qty : 0));
+      'SELECT available_qty, reserved_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse = ?'
+    ).get(companyId, parsed.data.productId, fromWarehouse) as { available_qty: number; reserved_qty: number } | undefined;
+    const otherBalances = db.prepare(
+      'SELECT COALESCE(SUM(available_qty), 0) AS available_qty, COALESCE(SUM(reserved_qty), 0) AS reserved_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse <> ?'
+    ).get(companyId, parsed.data.productId, fromWarehouse) as { available_qty: number; reserved_qty: number };
+    const isPrimaryWarehouse = fromWarehouse === String(prod.warehouse);
+    const sourceAvailable = Number(sourceBalance?.available_qty ?? (isPrimaryWarehouse ? Math.max(0, Number(prod.available_qty) - Number(otherBalances.available_qty)) : 0));
+    const sourceReserved = Number(sourceBalance?.reserved_qty ?? (isPrimaryWarehouse ? Math.max(0, Number(prod.reserved_qty) - Number(otherBalances.reserved_qty)) : 0));
     if (parsed.data.quantity > sourceAvailable) {
       db.exec('ROLLBACK;');
       res.status(409).json({ error: 'Stock disponible insuffisant dans l’entrepôt d’origine.' });
       return;
     }
     db.prepare(
-      'INSERT OR IGNORE INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at) VALUES (?, ?, ?, ?, 0, ?)'
-    ).run(companyId, parsed.data.productId, fromWarehouse, sourceAvailable, now);
+      'INSERT OR IGNORE INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(companyId, parsed.data.productId, fromWarehouse, sourceAvailable, sourceReserved, now);
     const debit = db.prepare(
       'UPDATE stock_warehouse_balances SET available_qty = available_qty - ?, updated_at = ? WHERE company_id = ? AND product_id = ? AND warehouse = ? AND available_qty >= ?'
     ).run(parsed.data.quantity, now, companyId, parsed.data.productId, fromWarehouse, parsed.data.quantity);
@@ -1699,9 +1704,14 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
       return;
     }
     const warehouse = String(prod.warehouse);
+    const otherWarehouseTotals = db.prepare(
+      'SELECT COALESCE(SUM(available_qty), 0) AS available_qty, COALESCE(SUM(reserved_qty), 0) AS reserved_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse <> ?'
+    ).get(companyId, parsed.data.productId, warehouse) as { available_qty: number; reserved_qty: number };
+    const primaryAvailable = Math.max(0, Number(prod.available_qty) - Number(otherWarehouseTotals.available_qty));
+    const primaryReserved = Math.max(0, Number(prod.reserved_qty) - Number(otherWarehouseTotals.reserved_qty));
     db.prepare(
       'INSERT OR IGNORE INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(companyId, parsed.data.productId, warehouse, Number(prod.available_qty), Number(prod.reserved_qty), now);
+    ).run(companyId, parsed.data.productId, warehouse, primaryAvailable, primaryReserved, now);
     const balance = db.prepare(
       'SELECT available_qty, reserved_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse = ?'
     ).get(companyId, parsed.data.productId, warehouse) as { available_qty: number; reserved_qty: number };
@@ -1868,12 +1878,17 @@ operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('s
     for (const [productId, quantity] of merged) {
       const unitCostMinor = productCosts.get(productId) || 0;
       db.prepare('UPDATE stock_products SET available_qty = available_qty + ? WHERE id = ? AND company_id = ?').run(quantity, productId, companyId);
-      const destination = db.prepare('SELECT warehouse FROM stock_products WHERE id = ? AND company_id = ?').get(productId, companyId) as { warehouse: string };
+      const destination = db.prepare('SELECT warehouse, available_qty, reserved_qty FROM stock_products WHERE id = ? AND company_id = ?').get(productId, companyId) as { warehouse: string; available_qty: number; reserved_qty: number };
+      const otherBalances = db.prepare(
+        'SELECT COALESCE(SUM(available_qty), 0) AS available_qty, COALESCE(SUM(reserved_qty), 0) AS reserved_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse <> ?'
+      ).get(companyId, productId, destination.warehouse) as { available_qty: number; reserved_qty: number };
+      const primaryAvailable = Math.max(0, Number(destination.available_qty) - Number(otherBalances.available_qty));
+      const primaryReserved = Math.max(0, Number(destination.reserved_qty) - Number(otherBalances.reserved_qty));
       db.prepare(
         `INSERT INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at)
-         VALUES (?, ?, ?, ?, 0, ?)
-         ON CONFLICT(company_id, product_id, warehouse) DO UPDATE SET available_qty = available_qty + excluded.available_qty, updated_at = excluded.updated_at`
-      ).run(companyId, productId, destination.warehouse, quantity, now);
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(company_id, product_id, warehouse) DO UPDATE SET available_qty = excluded.available_qty, reserved_qty = excluded.reserved_qty, updated_at = excluded.updated_at`
+      ).run(companyId, productId, destination.warehouse, primaryAvailable, primaryReserved, now);
       db.prepare(
         `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, company_id, supplier_id, purchase_order_id, created_by, created_at)
          VALUES (?, ?, 'IN', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
