@@ -433,9 +433,10 @@ suspend fun ApiClient.fetchStockSummary(): StockSummaryDto {
     )
 }
 
-suspend fun ApiClient.createStockMovement(productId: String, kind: String, quantity: Double, reason: String) {
+suspend fun ApiClient.createStockMovement(productId: String, warehouse: String, kind: String, quantity: Double, reason: String) {
     val payload = JSONObject()
         .put("productId", productId)
+        .put("warehouse", warehouse.trim())
         .put("kind", kind)
         .put("quantity", quantity)
         .put("reason", reason.trim())
