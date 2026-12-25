@@ -290,7 +290,7 @@ export function StockModule({ role }: { role: RoleKey }) {
   const poPreview = computeLineAmounts(
     Math.max(0, Number(poQty) || 0),
     Math.round(Math.max(0, Number(poUnitCostDzd) || 0) * 100),
-    Math.round(Number(poTvaBps) * 100)
+    poTvaBps.trim() === '' ? 0 : Math.round(Number(poTvaBps) * 100)
   );
 
   return (
