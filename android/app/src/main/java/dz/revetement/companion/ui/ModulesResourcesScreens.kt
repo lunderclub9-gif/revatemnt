@@ -691,6 +691,13 @@ internal fun StockScreen(
                             StatusBadge(label, tone)
                         }
                         Text(p.name, color = RvtTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        if (p.warehouseBalances.isNotEmpty()) {
+                            Text(
+                                p.warehouseBalances.joinToString(" · ") { "${it.warehouse}: ${it.availableQty} ${p.unit}" },
+                                color = RvtTextSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
                         Text(
                             "Dispo : ${p.availableQty} ${p.unit} (seuil ${p.minQty}) · ${formatDzd(p.unitCostMinor)}",
                             color = RvtTextSecondary,
