@@ -392,6 +392,19 @@ describe('10-scenario real end-to-end ERP integration', () => {
     });
     assert.equal(t3.status, 200);
 
+    // A statement dated before all three movements must use the opening balance
+    // and must not consume later-dated reconciled entries.
+    const historical = await apiJson('POST', '/api/finance/reconciliations', {
+      accountId,
+      statementDate: `${periodKey}-12`,
+      statementBalanceMinor: OPENING_BALANCE_MINOR,
+      notes: 'Contrôle de coupure historique',
+    });
+    assert.equal(historical.status, 201);
+    assert.equal(historical.data.bookBalanceMinor, OPENING_BALANCE_MINOR);
+    assert.equal(historical.data.differenceMinor, 0);
+    assert.equal(historical.data.reconciledCount, 0);
+
     // Save balanced reconciliation snapshot
     const rec = await apiJson('POST', '/api/finance/reconciliations', {
       accountId,
