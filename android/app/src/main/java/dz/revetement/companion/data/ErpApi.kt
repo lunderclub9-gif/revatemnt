@@ -698,7 +698,7 @@ suspend fun ApiClient.fetchAdminOverview(): AdminOverviewDto {
             phone = c.optString("phone"),
             email = c.optString("email"),
             currency = c.optString("currency", "DZD"),
-            defaultTvaBps = c.optInt("defaultTvaBps", 1900),
+            defaultTvaBps = c.optInt("defaultTvaBps", 0),
             autoBackupEnabled = c.optBoolean("autoBackupEnabled", true),
             autoBackupIntervalHours = c.optInt("autoBackupIntervalHours", 24)
         ),
