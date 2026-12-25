@@ -67,6 +67,17 @@ data class CalendarEventDto(
     val reminderMinutes: Int
 )
 
+data class InvoiceLineDto(
+    val description: String,
+    val quantity: Double,
+    val unit: String,
+    val unitPriceMinor: Long,
+    val tvaRateBps: Int,
+    val lineHtMinor: Long,
+    val lineTvaMinor: Long,
+    val lineTtcMinor: Long
+)
+
 data class InvoiceDto(
     val id: String,
     val type: String,
@@ -81,7 +92,8 @@ data class InvoiceDto(
     val totalTvaMinor: Long,
     val totalTtcMinor: Long,
     val paidMinor: Long,
-    val notes: String
+    val notes: String,
+    val lines: List<InvoiceLineDto> = emptyList()
 )
 
 data class ExpenseDto(
