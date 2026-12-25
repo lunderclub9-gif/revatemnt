@@ -1452,7 +1452,7 @@ internal fun AssetsScreen(
             OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Catégorie") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = reg, onValueChange = { reg = it }, label = { Text("Immatriculation / Série") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = assigned, onValueChange = { assigned = it }, label = { Text("Affecté à") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
-            OutlinedTextField(value = nextMaint, onValueChange = { nextMaint = it }, label = { Text("Prochaine maintenance") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            RvtDatePickerField(value = nextMaint, onValueChange = { nextMaint = it }, label = "Prochaine maintenance", modifier = Modifier.fillMaxWidth())
         }
     }
 

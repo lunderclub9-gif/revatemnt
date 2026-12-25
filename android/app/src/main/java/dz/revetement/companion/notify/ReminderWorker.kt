@@ -75,6 +75,10 @@ class ReminderWorker(
                 snapshotStore.saveRawPullResponse(pullJson)
             }
 
+            // Generate due business reminders on the server before fetching the inbox.
+            // This uses the same monitoring operation exposed by the Alerts screen.
+            runCatching { api.runMonitoringChecks() }
+
             val prefs = runCatching { api.fetchNotificationPreferences() }.getOrNull()
             val notifications = api.fetchNotifications()
             dispatchOsNotifications(applicationContext, api, notifications, prefs)
@@ -112,16 +116,18 @@ class ReminderWorker(
             if (unreadNew.isEmpty()) return
 
             if (!NotificationScheduler.hasSystemPermission(context)) {
-                val first = unreadNew.first()
-                notifiedSet.add(first.id)
-                saveNotifiedIds(cache, notifiedSet)
+                // Do not mark alerts as delivered when Android permission is denied.
+                // Keeping them pending allows the next WorkManager pass to publish them
+                // as soon as the user grants notification permission.
                 if (api != null) {
-                    runCatching {
-                        api.reportNotificationDelivery(
-                            notificationId = first.id,
-                            status = "PERMISSION_DENIED",
-                            detail = "Autorisation de notification Android désactivée."
-                        )
+                    unreadNew.take(MAX_INDIVIDUAL_NOTIFS).forEach { item ->
+                        runCatching {
+                            api.reportNotificationDelivery(
+                                notificationId = item.id,
+                                status = "PERMISSION_DENIED",
+                                detail = "Autorisation de notification Android désactivée. L'alerte reste en attente."
+                            )
+                        }
                     }
                 }
                 return
