@@ -346,7 +346,7 @@ export function StockModule({ role }: { role: RoleKey }) {
 
   const calcProd = data.products.find((p) => p.id === calcProductId);
   const moveProduct = data.products.find((p) => p.id === moveProductId);
-  const moveWarehouses = moveProduct?.warehouseBalances?.map((b) => b.warehouse) ?? (moveProduct ? [moveProduct.warehouse] : []);
+  const moveWarehouses = moveProduct?.warehouseBalances?.length ? moveProduct.warehouseBalances.map((b) => b.warehouse) : (moveProduct ? [moveProduct.warehouse] : []);
   const estimatedQty = calcProd
     ? estimateMaterialQuantity(Number(calcSurface || 0), calcProd.consumptionPerM2, Number(calcCoats || 1))
     : 0;
