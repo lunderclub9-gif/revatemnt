@@ -279,7 +279,7 @@ function initSchema(db: DatabaseSync): void {
       phone TEXT NOT NULL,
       email TEXT NOT NULL,
       currency TEXT NOT NULL DEFAULT 'DZD',
-      default_tva_bps INTEGER NOT NULL DEFAULT 1900,
+      default_tva_bps INTEGER NOT NULL DEFAULT 0,
       default_language TEXT NOT NULL DEFAULT 'fr',
       offline_note_drafts INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL
