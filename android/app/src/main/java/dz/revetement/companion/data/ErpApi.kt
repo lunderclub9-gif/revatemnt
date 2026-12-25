@@ -405,6 +405,7 @@ suspend fun ApiClient.fetchStockSummary(): StockSummaryDto {
                         productName = o.optString("productName"),
                         kind = o.optString("kind"),
                         quantity = o.optDouble("quantity", 0.0),
+                        warehouse = o.optString("warehouse").ifBlank { null },
                         reason = o.optString("reason"),
                         createdBy = o.optString("createdBy"),
                         createdAt = o.optString("createdAt")
