@@ -1337,7 +1337,7 @@ function seedUpgradeDefaults(db: DatabaseSync): void {
     String(settings?.nis || ''),
     String(settings?.ai_number || ''),
     String(settings?.currency || 'DZD'),
-    Number(settings?.default_tva_bps ?? 1900),
+    Number(settings?.default_tva_bps ?? 0),
     now,
     now
   );
