@@ -18,6 +18,7 @@
 
 ## TVA et fiscalité
 - Suppression du taux TVA serveur appliqué silencieusement par défaut.
+- Les nouveaux profils de société démarrent sans taux TVA présélectionné; les paramètres fiscaux déjà enregistrés dans les sociétés existantes sont conservés.
 - Les formulaires Windows/Web et Android demandent une saisie explicite du taux en pourcentage.
 - Le taux saisi doit être confirmé selon le régime fiscal et la date de l'opération par le comptable de l'entreprise.
 - Les aperçus fiscaux restent des outils de gestion et ne constituent pas une validation DGI ni un avis fiscal.
