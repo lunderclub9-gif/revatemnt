@@ -1206,69 +1206,90 @@ operationsRouter.post('/finance/reconciliations', requirePermission('finance', '
     res.status(404).json({ error: 'Compte bancaire ou caisse introuvable.' });
     return;
   }
-  const sumFor = (table: 'payments' | 'supplier_payments' | 'payroll_payments', cutoff?: string): number => {
-    const dateClause = cutoff ? ' AND payment_date <= ?' : '';
-    const params = cutoff ? [companyId, account.id, cutoff] : [companyId, account.id];
-    const row = db.prepare(
-      `SELECT COALESCE(SUM(amount_minor), 0) AS total FROM ${table} WHERE company_id = ? AND account_id = ?${dateClause}`
-    ).get(...params) as { total: number };
-    return Number(row.total || 0);
-  };
-  const netAllMovements = sumFor('payments') - sumFor('supplier_payments') - sumFor('payroll_payments');
-  const netThroughStatementDate =
-    sumFor('payments', parsed.data.statementDate) -
-    sumFor('supplier_payments', parsed.data.statementDate) -
-    sumFor('payroll_payments', parsed.data.statementDate);
-  // Account balance is the current ledger balance. Reconstruct its opening baseline,
-  // then replay only entries dated on/before the statement cutoff.
-  const openingBalanceMinor = Number(account.balance_minor || 0) - netAllMovements;
-  const bookBalanceMinor = openingBalanceMinor + netThroughStatementDate;
-  const differenceMinor = parsed.data.statementBalanceMinor - bookBalanceMinor;
-  const status = differenceMinor === 0 ? 'BALANCED' : 'DIFFERENCE';
   const id = `rec-${crypto.randomUUID().slice(0, 8)}`;
   const now = new Date().toISOString();
+  let bookBalanceMinor = 0;
+  let differenceMinor = 0;
+  let status: 'BALANCED' | 'DIFFERENCE' = 'DIFFERENCE';
+  let reconciledCount = 0;
+  let transactionOpen = false;
 
-  const eligibleEntries = db.prepare(
-    `SELECT COUNT(*) AS cnt
-     FROM bank_reconciled_entries bre
-     WHERE bre.company_id = ? AND bre.account_id = ? AND bre.reconciliation_id IS NULL
-       AND (
-         (bre.source_type = 'PAYMENT' AND EXISTS (SELECT 1 FROM payments p WHERE p.id = bre.source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
-         OR (bre.source_type = 'SUPPLIER_PAYMENT' AND EXISTS (SELECT 1 FROM supplier_payments p WHERE p.id = bre.source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
-         OR (bre.source_type = 'PAYROLL_PAYMENT' AND EXISTS (SELECT 1 FROM payroll_payments p WHERE p.id = bre.source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
-       )`
-  ).get(companyId, account.id, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate) as { cnt: number };
-  const reconciledCount = Number(eligibleEntries?.cnt || 0);
-
-  db.prepare(
-    `INSERT INTO bank_reconciliations (
-       id, company_id, account_id, statement_date, statement_balance_minor, book_balance_minor,
-       difference_minor, status, notes, reconciled_count, created_by, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    id,
-    companyId,
-    account.id,
-    parsed.data.statementDate,
-    parsed.data.statementBalanceMinor,
-    bookBalanceMinor,
-    differenceMinor,
-    status,
-    parsed.data.notes?.trim() || '',
-    reconciledCount,
-    req.auth!.user.fullName,
-    now
-  );
-
-  db.prepare(
-    `UPDATE bank_reconciled_entries SET reconciliation_id = ?
-     WHERE company_id = ? AND account_id = ? AND reconciliation_id IS NULL
-       AND (
-         (source_type = 'PAYMENT' AND EXISTS (SELECT 1 FROM payments p WHERE p.id = source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
-         OR (source_type = 'SUPPLIER_PAYMENT' AND EXISTS (SELECT 1 FROM supplier_payments p WHERE p.id = source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
-         OR (source_type = 'PAYROLL_PAYMENT' AND EXISTS (SELECT 1 FROM payroll_payments p WHERE p.id = source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
-       )`
-  ).run(id, companyId, account.id, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate);
+  try {
+    db.exec('BEGIN IMMEDIATE;');
+    transactionOpen = true;
+    const sumFor = (table: 'payments' | 'supplier_payments' | 'payroll_payments', cutoff?: string): number => {
+      const dateClause = cutoff ? ' AND payment_date <= ?' : '';
+      const params = cutoff ? [companyId, account.id, cutoff] : [companyId, account.id];
+      const row = db.prepare(
+        `SELECT COALESCE(SUM(amount_minor), 0) AS total FROM ${table} WHERE company_id = ? AND account_id = ?${dateClause}`
+      ).get(...params) as { total: number };
+      return Number(row.total || 0);
+    };
+    const netAllMovements = sumFor('payments') - sumFor('supplier_payments') - sumFor('payroll_payments');
+    const netThroughStatementDate =
+      sumFor('payments', parsed.data.statementDate) -
+      sumFor('supplier_payments', parsed.data.statementDate) -
+      sumFor('payroll_payments', parsed.data.statementDate);
+    // Account balance is the current ledger balance. Reconstruct its opening baseline,
+    // then replay only entries dated on/before the statement cutoff.
+    const lockedAccount = db.prepare('SELECT id, balance_minor FROM bank_accounts WHERE id = ? AND company_id = ?').get(account.id, companyId) as { id: string; balance_minor: number } | undefined;
+    if (!lockedAccount) throw new Error('Bank account disappeared during reconciliation.');
+    const openingBalanceMinor = Number(lockedAccount.balance_minor || 0) - netAllMovements;
+    const bookBalanceMinor = openingBalanceMinor + netThroughStatementDate;
+    const differenceMinor = parsed.data.statementBalanceMinor - bookBalanceMinor;
+    const status = differenceMinor === 0 ? 'BALANCED' : 'DIFFERENCE';
+    const eligibleEntries = db.prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM bank_reconciled_entries bre
+       WHERE bre.company_id = ? AND bre.account_id = ? AND bre.reconciliation_id IS NULL
+         AND (
+           (bre.source_type = 'PAYMENT' AND EXISTS (SELECT 1 FROM payments p WHERE p.id = bre.source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
+           OR (bre.source_type = 'SUPPLIER_PAYMENT' AND EXISTS (SELECT 1 FROM supplier_payments p WHERE p.id = bre.source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
+           OR (bre.source_type = 'PAYROLL_PAYMENT' AND EXISTS (SELECT 1 FROM payroll_payments p WHERE p.id = bre.source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
+         )`
+    ).get(companyId, account.id, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate) as { cnt: number };
+    const reconciledCount = Number(eligibleEntries?.cnt || 0);
+  
+    db.prepare(
+      `INSERT INTO bank_reconciliations (
+         id, company_id, account_id, statement_date, statement_balance_minor, book_balance_minor,
+         difference_minor, status, notes, reconciled_count, created_by, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      id,
+      companyId,
+      account.id,
+      parsed.data.statementDate,
+      parsed.data.statementBalanceMinor,
+      bookBalanceMinor,
+      differenceMinor,
+      status,
+      parsed.data.notes?.trim() || '',
+      reconciledCount,
+      req.auth!.user.fullName,
+      now
+    );
+  
+  
+    db.prepare(
+      `UPDATE bank_reconciled_entries SET reconciliation_id = ?
+       WHERE company_id = ? AND account_id = ? AND reconciliation_id IS NULL
+         AND (
+           (source_type = 'PAYMENT' AND EXISTS (SELECT 1 FROM payments p WHERE p.id = source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
+           OR (source_type = 'SUPPLIER_PAYMENT' AND EXISTS (SELECT 1 FROM supplier_payments p WHERE p.id = source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
+           OR (source_type = 'PAYROLL_PAYMENT' AND EXISTS (SELECT 1 FROM payroll_payments p WHERE p.id = source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
+         )`
+    ).run(id, companyId, account.id, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate);
+  
+  
+    db.exec('COMMIT;');
+    transactionOpen = false;
+  } catch (err) {
+    if (transactionOpen) db.exec('ROLLBACK;');
+    console.error('[REVÊTEMENT] Erreur rapprochement bancaire:', err instanceof Error ? err.message : err);
+    res.status(500).json({ error: 'Impossible de finaliser le rapprochement bancaire.' });
+    return;
+  }
 
   logAudit(
     req.auth!.user.fullName,
