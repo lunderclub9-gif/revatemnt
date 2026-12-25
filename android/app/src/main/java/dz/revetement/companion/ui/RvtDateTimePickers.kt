@@ -132,25 +132,7 @@ internal fun RvtTimePickerField(
             containerColor = RvtPanel,
             title = { Text(label, color = RvtTextPrimary) },
             text = {
-                TimePicker(
-                    state = state,
-                    colors = TimePickerDefaults.colors(
-                        clockDialColor = Color(0xFF1A1420),
-                        clockDialSelectedContentColor = Color.White,
-                        clockDialUnselectedContentColor = RvtTextPrimary,
-                        selectorColor = RvtAccent,
-                        containerColor = RvtPanel,
-                        periodSelectorBorderColor = RvtBorder,
-                        periodSelectorSelectedContainerColor = RvtAccent,
-                        periodSelectorUnselectedContainerColor = Color(0xFF1A1420),
-                        periodSelectorSelectedContentColor = Color.White,
-                        periodSelectorUnselectedContentColor = RvtTextPrimary,
-                        timeSelectorSelectedContainerColor = RvtAccent,
-                        timeSelectorUnselectedContainerColor = Color(0xFF1A1420),
-                        timeSelectorSelectedContentColor = Color.White,
-                        timeSelectorUnselectedContentColor = RvtTextPrimary
-                    )
-                )
+                TimePicker(state = state)
             },
             confirmButton = {
                 TextButton(onClick = {
