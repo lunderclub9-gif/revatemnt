@@ -294,7 +294,7 @@ documentsRouter.patch('/documents/:id', requirePermission('documents', 'edit'), 
   res.json({ ok: true, id });
 });
 
-documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'edit'), (req, res) => {
+documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'edit'), async (req, res) => {
   const id = String(req.params.id);
   const schema = z.object({
     fileName: z.string().min(3).max(160),
@@ -349,11 +349,24 @@ documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'e
     return;
   }
 
-  fs.writeFileSync(targetPath, buffer);
-
+  const tempPath = `${targetPath}.part-${crypto.randomUUID()}`;
   const now = new Date().toISOString();
   const resolvedMime = contentCheck.detectedMimeType || parsed.data.mimeType || 'application/octet-stream';
   const isImage = resolvedMime.startsWith('image/');
+
+  try {
+    // Write a complete replacement asynchronously before changing the active DB record.
+    await fs.promises.writeFile(tempPath, buffer, { flag: 'wx' });
+    await fs.promises.rename(tempPath, targetPath);
+  } catch (error) {
+    await Promise.all([
+      fs.promises.unlink(tempPath).catch(() => undefined),
+      fs.promises.unlink(targetPath).catch(() => undefined),
+    ]);
+    console.error('[REVÊTEMENT] Échec de préparation du remplacement:', error instanceof Error ? error.message : String(error));
+    res.status(500).json({ error: 'Le nouveau fichier n’a pas pu être enregistré. La version actuelle est conservée.' });
+    return;
+  }
 
   db.exec('BEGIN IMMEDIATE;');
   try {
@@ -393,14 +406,18 @@ documentsRouter.post('/documents/:id/replace', requirePermission('documents', 'e
     db.exec('COMMIT;');
   } catch (err) {
     db.exec('ROLLBACK;');
-    try { fs.unlinkSync(targetPath); } catch { /* ignore */ }
+    await fs.promises.unlink(targetPath).catch(() => undefined);
     console.error('[REVÊTEMENT] Erreur remplacement document:', err instanceof Error ? err.message : err);
     res.status(500).json({ error: 'Impossible de remplacer le document pour le moment.' });
     return;
   }
 
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'DOCUMENT_VERSIONED', 'document', id, `Nouvelle version v${nextVersion} pour « ${String(existing.title)} ».`);
-  runMonitoringChecks();
+  try {
+    runMonitoringChecks();
+  } catch (error) {
+    console.error('[REVÊTEMENT] Vérification des rappels après remplacement échouée:', error instanceof Error ? error.message : String(error));
+  }
   res.json({ ok: true, id, version: nextVersion, mimeType: resolvedMime });
 });
 
