@@ -1235,9 +1235,9 @@ operationsRouter.post('/finance/reconciliations', requirePermission('finance', '
     const lockedAccount = db.prepare('SELECT id, balance_minor FROM bank_accounts WHERE id = ? AND company_id = ?').get(account.id, companyId) as { id: string; balance_minor: number } | undefined;
     if (!lockedAccount) throw new Error('Bank account disappeared during reconciliation.');
     const openingBalanceMinor = Number(lockedAccount.balance_minor || 0) - netAllMovements;
-    const bookBalanceMinor = openingBalanceMinor + netThroughStatementDate;
-    const differenceMinor = parsed.data.statementBalanceMinor - bookBalanceMinor;
-    const status = differenceMinor === 0 ? 'BALANCED' : 'DIFFERENCE';
+    bookBalanceMinor = openingBalanceMinor + netThroughStatementDate;
+    differenceMinor = parsed.data.statementBalanceMinor - bookBalanceMinor;
+    status = differenceMinor === 0 ? 'BALANCED' : 'DIFFERENCE';
     const eligibleEntries = db.prepare(
       `SELECT COUNT(*) AS cnt
        FROM bank_reconciled_entries bre
@@ -1248,7 +1248,7 @@ operationsRouter.post('/finance/reconciliations', requirePermission('finance', '
            OR (bre.source_type = 'PAYROLL_PAYMENT' AND EXISTS (SELECT 1 FROM payroll_payments p WHERE p.id = bre.source_id AND p.company_id = ? AND p.account_id = ? AND p.payment_date <= ?))
          )`
     ).get(companyId, account.id, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate, companyId, account.id, parsed.data.statementDate) as { cnt: number };
-    const reconciledCount = Number(eligibleEntries?.cnt || 0);
+    reconciledCount = Number(eligibleEntries?.cnt || 0);
   
     db.prepare(
       `INSERT INTO bank_reconciliations (
