@@ -18,16 +18,29 @@ import {
   inputCls,
 } from '../ui/Primitives';
 
+interface StockTransfer {
+  id: string;
+  productId: string;
+  productName: string;
+  fromWarehouse: string;
+  toWarehouse: string;
+  quantity: number;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+}
+
 interface StockData {
   products: StockProduct[];
   movements: StockMovement[];
   purchaseOrders: PurchaseOrder[];
+  transfers: StockTransfer[];
 }
 
 export function StockModule({ role }: { role: RoleKey }) {
   const [data, setData] = useState<StockData | null>(null);
   const [suppliers, setSuppliers] = useState<Partner[]>([]);
-  const [tab, setTab] = useState<'products' | 'movements' | 'orders'>('products');
+  const [tab, setTab] = useState<'products' | 'movements' | 'orders' | 'transfers'>('products');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -429,6 +442,7 @@ export function StockModule({ role }: { role: RoleKey }) {
         {[
           { k: 'products', l: `Articles (${data.products.length})` },
           { k: 'movements', l: 'Mouvements' },
+          { k: 'transfers', l: `Transferts (${data.transfers.length})` },
           { k: 'orders', l: `Bons de commande (${data.purchaseOrders.length})` },
         ].map((t) => (
           <button
@@ -622,6 +636,38 @@ export function StockModule({ role }: { role: RoleKey }) {
                     Aucun mouvement enregistré.
                   </td>
                 </tr>
+              )}
+            </tbody>
+          </table>
+        </Panel>
+      )}
+
+      {tab === 'transfers' && (
+        <Panel className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]">
+                <th className="px-5 py-3 font-medium">Article</th>
+                <th className="px-4 py-3 font-medium">Origine</th>
+                <th className="px-4 py-3 font-medium">Destination</th>
+                <th className="px-4 py-3 font-medium text-right">Quantité</th>
+                <th className="px-4 py-3 font-medium">Motif</th>
+                <th className="px-5 py-3 font-medium">Date / Auteur</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)]">
+              {data.transfers.map((transfer) => (
+                <tr key={transfer.id} className="hover:bg-[var(--bg-panel-elevated)]/35 transition-colors">
+                  <td className="px-5 py-3 font-medium">{transfer.productName}</td>
+                  <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{transfer.fromWarehouse}</td>
+                  <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{transfer.toWarehouse}</td>
+                  <td className="px-4 py-3 text-right font-mono-tabular">{transfer.quantity}</td>
+                  <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{transfer.reason || '—'}</td>
+                  <td className="px-5 py-3 text-xs text-[var(--text-secondary)]">{new Date(transfer.createdAt).toLocaleString('fr-FR')} · {transfer.createdBy}</td>
+                </tr>
+              ))}
+              {data.transfers.length === 0 && (
+                <tr><td colSpan={6} className="px-5 py-10 text-center text-sm text-[var(--text-secondary)]">Aucun transfert enregistré.</td></tr>
               )}
             </tbody>
           </table>
