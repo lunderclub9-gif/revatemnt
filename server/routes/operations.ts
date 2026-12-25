@@ -1943,6 +1943,13 @@ operationsRouter.post('/stock/products', requirePermission('stock', 'create'), (
     res.status(409).json({ error: `Le code article « ${sku} » existe déjà.` });
     return;
   }
+  if (d.supplierId) {
+    const supplier = db.prepare('SELECT id FROM partners WHERE id = ? AND company_id = ?').get(d.supplierId, companyId);
+    if (!supplier) {
+      res.status(404).json({ error: 'Fournisseur introuvable dans l’entreprise active.' });
+      return;
+    }
+  }
   const id = `prd-${crypto.randomUUID().slice(0, 8)}`;
   db.prepare(
     `INSERT INTO stock_products (id, sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor, consumption_per_m2, coats_default, supplier_id, company_id)
@@ -1982,6 +1989,17 @@ operationsRouter.patch('/stock/products/:id', requirePermission('stock', 'edit')
     return;
   }
   const d = parsed.data;
+  if (d.supplierId) {
+    const supplier = db.prepare('SELECT id FROM partners WHERE id = ? AND company_id = ?').get(d.supplierId, companyId);
+    if (!supplier) {
+      res.status(404).json({ error: 'Fournisseur introuvable dans l’entreprise active.' });
+      return;
+    }
+  }
+  if (d.warehouse && d.warehouse.trim().toLowerCase() !== String(existing.warehouse).toLowerCase()) {
+    res.status(409).json({ error: 'Pour déplacer le stock, utilisez un transfert entre entrepôts afin de conserver les quantités et leur traçabilité.' });
+    return;
+  }
   const nextName = d.name ?? String(existing.name);
   db.prepare(
     `UPDATE stock_products
