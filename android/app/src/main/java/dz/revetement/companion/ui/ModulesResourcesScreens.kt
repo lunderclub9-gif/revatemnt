@@ -893,7 +893,6 @@ internal fun StockScreen(
                 OutlinedTextField(value = unitCostDzd, onValueChange = { unitCostDzd = it }, label = { Text("PU HT (DZD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
             }
             OutlinedTextField(value = tvaText, onValueChange = { tvaText = it }, label = { Text("TVA % (à confirmer)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
-            }
             if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
         }
     }
