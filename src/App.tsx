@@ -14,8 +14,6 @@ import {
   Search,
   Plus,
   Bell,
-  Sun,
-  Moon,
   LogOut,
   Wifi,
   WifiOff,
@@ -96,12 +94,10 @@ const NotificationsModule = lazy(() => import('./components/modules/Notification
 
 type NavModule = AppNavModule;
 
-function readStoredTheme(): 'dark' | 'light' {
-  try {
-    return localStorage.getItem('revetement_theme') === 'light' ? 'light' : 'dark';
-  } catch {
-    return 'dark';
-  }
+function readStoredTheme(): 'dark' {
+  // REVÊTEMENT uses one consistent dark visual system across all modules.
+  // Ignore any legacy light-theme preference saved by older versions.
+  return 'dark';
 }
 
 export default function App() {
@@ -111,7 +107,7 @@ export default function App() {
   const [setupRequired, setSetupRequired] = useState(false);
   const [user, setUser] = useState<UserProfile | null>(null);
   const [lang] = useState<LanguageCode>('fr');
-  const [theme, setTheme] = useState<'dark' | 'light'>(readStoredTheme);
+  const [theme] = useState<'dark'>(readStoredTheme);
 
   const [deepLink] = useState(() =>
     typeof window !== 'undefined' ? parseModuleDeepLink(window.location.search) : { module: null, recordId: null, embedAndroid: false }
@@ -899,17 +895,6 @@ export default function App() {
                 >
                   <Settings className="h-3.5 w-3.5 text-[var(--accent-text)]" />
                   <span>Mon compte &amp; mot de passe</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-                  className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-panel)] cursor-pointer"
-                >
-                  <span className="flex items-center gap-2">
-                    {theme === 'dark' ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
-                    <span>Apparence</span>
-                  </span>
-                  <span className="text-[var(--text-muted)]">{theme === 'dark' ? 'Sombre' : 'Clair'}</span>
                 </button>
                 {hasPermission(user.role, 'admin', 'view') && (
                   <button
