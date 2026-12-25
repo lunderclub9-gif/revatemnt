@@ -233,7 +233,25 @@ suspend fun ApiClient.fetchFinanceSummary(): FinanceSummaryDto {
                         totalTvaMinor = o.optLong("totalTvaMinor", 0L),
                         totalTtcMinor = o.optLong("totalTtcMinor", 0L),
                         paidMinor = o.optLong("paidMinor", 0L),
-                        notes = o.optString("notes")
+                        notes = o.optString("notes"),
+                        lines = buildList {
+                            val lineArray = o.optJSONArray("lines") ?: JSONArray()
+                            for (j in 0 until lineArray.length()) {
+                                val line = lineArray.getJSONObject(j)
+                                add(
+                                    InvoiceLineDto(
+                                        description = line.optString("description"),
+                                        quantity = line.optDouble("quantity", 0.0),
+                                        unit = line.optString("unit"),
+                                        unitPriceMinor = line.optLong("unitPriceMinor", 0L),
+                                        tvaRateBps = line.optInt("tvaRateBps", 0),
+                                        lineHtMinor = line.optLong("lineHtMinor", 0L),
+                                        lineTvaMinor = line.optLong("lineTvaMinor", 0L),
+                                        lineTtcMinor = line.optLong("lineTtcMinor", 0L)
+                                    )
+                                )
+                            }
+                        }
                     )
                 )
             }
