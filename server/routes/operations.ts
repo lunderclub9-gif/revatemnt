@@ -1952,17 +1952,31 @@ operationsRouter.post('/stock/purchase-orders', requirePermission('stock', 'crea
     return;
   }
   const db = getDb();
-  const supplier = db.prepare('SELECT id, name FROM partners WHERE id = ?').get(parsed.data.supplierId) as { id: string; name: string } | undefined;
+  const companyId = getActiveCompanyId(req);
+  // Every referenced record must belong to the active company. ID-only lookups
+  // would allow a purchase order to link records owned by another company.
+  const supplier = db
+    .prepare('SELECT id, name FROM partners WHERE id = ? AND company_id = ?')
+    .get(parsed.data.supplierId, companyId) as { id: string; name: string } | undefined;
   if (!supplier) {
-    res.status(404).json({ error: 'Fournisseur introuvable.' });
+    res.status(404).json({ error: 'Fournisseur introuvable dans l’entreprise active.' });
     return;
   }
-  const product = db.prepare('SELECT id, name, unit FROM stock_products WHERE id = ?').get(parsed.data.productId) as
-    | { id: string; name: string; unit: string }
-    | undefined;
+  const product = db
+    .prepare('SELECT id, name, unit FROM stock_products WHERE id = ? AND company_id = ?')
+    .get(parsed.data.productId, companyId) as { id: string; name: string; unit: string } | undefined;
   if (!product) {
-    res.status(404).json({ error: 'Article introuvable.' });
+    res.status(404).json({ error: 'Article introuvable dans l’entreprise active.' });
     return;
+  }
+  if (parsed.data.projectId) {
+    const project = db
+      .prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?')
+      .get(parsed.data.projectId, companyId);
+    if (!project) {
+      res.status(404).json({ error: 'Chantier introuvable dans l’entreprise active.' });
+      return;
+    }
   }
   const calc = computeLineAmounts(parsed.data.quantity, parsed.data.unitCostMinor, parsed.data.tvaRateBps);
   const count = Number((db.prepare('SELECT COUNT(*) AS cnt FROM purchase_orders').get() as { cnt: number }).cnt);
@@ -1977,7 +1991,6 @@ operationsRouter.post('/stock/purchase-orders', requirePermission('stock', 'crea
   const orderDate = new Date().toISOString().slice(0, 10);
   const itemsSummary = `${parsed.data.quantity} ${product.unit} × ${product.name}`;
   const itemsJson = JSON.stringify([{ productId: product.id, quantity: parsed.data.quantity }]);
-  const companyId = getActiveCompanyId(req);
   db.prepare(
     `INSERT INTO purchase_orders (id, number, supplier_id, project_id, status, total_ht_minor, total_tva_minor, total_ttc_minor, order_date, expected_date, items_summary, items_json, company_id, paid_minor)
      VALUES (?, ?, ?, ?, 'ORDERED', ?, ?, ?, ?, ?, ?, ?, ?, 0)`
