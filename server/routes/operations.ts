@@ -178,7 +178,8 @@ operationsRouter.post('/finance/accounts', requirePermission('finance', 'create'
 operationsRouter.delete('/finance/accounts/:id', requirePermission('finance', 'delete'), (req, res) => {
   const id = String(req.params.id);
   const db = getDb();
-  const existing = db.prepare('SELECT id, name FROM bank_accounts WHERE id = ?').get(id) as
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT id, name FROM bank_accounts WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; name: string }
     | undefined;
   if (!existing) {
@@ -192,7 +193,7 @@ operationsRouter.delete('/finance/accounts/:id', requirePermission('finance', 'd
     });
     return;
   }
-  db.prepare('DELETE FROM bank_accounts WHERE id = ?').run(id);
+  db.prepare('DELETE FROM bank_accounts WHERE id = ? AND company_id = ?').run(id, companyId);
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'ACCOUNT_DELETED', 'finance', id, `Suppression du compte ${existing.name}.`);
   res.json({ deleted: true, id });
 });
@@ -1957,7 +1958,8 @@ operationsRouter.patch('/stock/products/:id', requirePermission('stock', 'edit')
     return;
   }
   const db = getDb();
-  const existing = db.prepare('SELECT * FROM stock_products WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT * FROM stock_products WHERE id = ? AND company_id = ?').get(id, companyId) as Record<string, unknown> | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Article introuvable.' });
     return;
@@ -1967,7 +1969,7 @@ operationsRouter.patch('/stock/products/:id', requirePermission('stock', 'edit')
   db.prepare(
     `UPDATE stock_products
      SET name = ?, category = ?, unit = ?, warehouse = ?, min_qty = ?, unit_cost_minor = ?, consumption_per_m2 = ?, coats_default = ?, supplier_id = ?
-     WHERE id = ?`
+     WHERE id = ? AND company_id = ?`
   ).run(
     nextName,
     d.category ?? String(existing.category),
@@ -1978,7 +1980,8 @@ operationsRouter.patch('/stock/products/:id', requirePermission('stock', 'edit')
     d.consumptionPerM2 ?? Number(existing.consumption_per_m2),
     d.coatsDefault ?? Number(existing.coats_default),
     d.supplierId === undefined ? (existing.supplier_id ? String(existing.supplier_id) : null) : d.supplierId,
-    id
+    id,
+    companyId
   );
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PRODUCT_UPDATED', 'stock', id, `Mise à jour de l’article ${nextName} (${String(existing.sku)}).`);
   runMonitoringChecks();
@@ -2067,14 +2070,15 @@ operationsRouter.post('/stock/purchase-orders', requirePermission('stock', 'crea
 operationsRouter.delete('/stock/products/:id', requirePermission('stock', 'delete'), (req, res) => {
   const id = String(req.params.id);
   const db = getDb();
-  const existing = db.prepare('SELECT id, sku, name FROM stock_products WHERE id = ?').get(id) as
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT id, sku, name FROM stock_products WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; sku: string; name: string }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Article introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM stock_products WHERE id = ?').run(id);
+  db.prepare('DELETE FROM stock_products WHERE id = ? AND company_id = ?').run(id, companyId);
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PRODUCT_DELETED', 'stock', id, `Suppression de l’article ${existing.name} (${existing.sku}).`);
   res.json({ deleted: true, id });
 });
@@ -2082,7 +2086,8 @@ operationsRouter.delete('/stock/products/:id', requirePermission('stock', 'delet
 operationsRouter.delete('/stock/purchase-orders/:id', requirePermission('stock', 'delete'), (req, res) => {
   const id = String(req.params.id);
   const db = getDb();
-  const existing = db.prepare('SELECT id, number, status FROM purchase_orders WHERE id = ?').get(id) as
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT id, number, status FROM purchase_orders WHERE id = ? AND company_id = ?').get(id, companyId) as
     | { id: string; number: string; status: string }
     | undefined;
   if (!existing) {
@@ -2095,7 +2100,7 @@ operationsRouter.delete('/stock/purchase-orders/:id', requirePermission('stock',
     });
     return;
   }
-  db.prepare('DELETE FROM purchase_orders WHERE id = ?').run(id);
+  db.prepare('DELETE FROM purchase_orders WHERE id = ? AND company_id = ?').run(id, companyId);
   logAudit(req.auth!.user.fullName, req.auth!.user.role, 'PO_DELETED', 'stock', id, `Suppression du bon de commande ${existing.number}.`);
   res.json({ deleted: true, id });
 });
