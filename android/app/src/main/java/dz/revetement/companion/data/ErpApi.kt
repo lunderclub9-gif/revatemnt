@@ -1100,3 +1100,38 @@ suspend fun ApiClient.recordPayrollPayment(
     sendJson("POST", "/api/hr/payroll/items/$itemId/pay", payload.toString())
 }
 
+suspend fun ApiClient.createPurchaseOrder(
+    supplierId: String,
+    productId: String,
+    quantity: Double,
+    unitCostMinor: Long,
+    expectedDate: String,
+    tvaRateBps: Int = 1900,
+    projectId: String? = null
+) {
+    val payload = JSONObject()
+        .put("supplierId", supplierId)
+        .put("productId", productId)
+        .put("quantity", quantity)
+        .put("unitCostMinor", unitCostMinor.coerceAtLeast(0L))
+        .put("tvaRateBps", tvaRateBps)
+        .put("expectedDate", expectedDate)
+    if (!projectId.isNullOrBlank()) payload.put("projectId", projectId)
+    sendJson("POST", "/api/stock/purchase-orders", payload.toString())
+}
+
+suspend fun ApiClient.createStockTransfer(
+    productId: String,
+    toWarehouse: String,
+    quantity: Double,
+    reason: String
+) {
+    val payload = JSONObject()
+        .put("productId", productId)
+        .put("toWarehouse", toWarehouse.trim())
+        .put("quantity", quantity)
+        .put("reason", reason.trim())
+    sendJson("POST", "/api/stock/transfers", payload.toString())
+}
+
+

@@ -1182,6 +1182,37 @@ function runMigrations(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_payroll_runs_company ON payroll_runs(company_id, period_key DESC);
     CREATE INDEX IF NOT EXISTS idx_payroll_items_run ON payroll_items(run_id);
     CREATE INDEX IF NOT EXISTS idx_payroll_payments_item ON payroll_payments(item_id);
+
+    -- Bank / cash reconciliation snapshots & matched movement flags (strictly additive)
+    CREATE TABLE IF NOT EXISTS bank_reconciliations (
+      id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL DEFAULT 'default',
+      account_id TEXT NOT NULL,
+      statement_date TEXT NOT NULL,
+      statement_balance_minor INTEGER NOT NULL,
+      book_balance_minor INTEGER NOT NULL,
+      difference_minor INTEGER NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('BALANCED','DIFFERENCE')) DEFAULT 'BALANCED',
+      notes TEXT NOT NULL DEFAULT '',
+      reconciled_count INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (account_id) REFERENCES bank_accounts(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS bank_reconciled_entries (
+      company_id TEXT NOT NULL DEFAULT 'default',
+      source_type TEXT NOT NULL CHECK (source_type IN ('PAYMENT','SUPPLIER_PAYMENT','PAYROLL_PAYMENT')),
+      source_id TEXT NOT NULL,
+      account_id TEXT NOT NULL,
+      reconciliation_id TEXT,
+      reconciled_by TEXT NOT NULL,
+      reconciled_at TEXT NOT NULL,
+      PRIMARY KEY (company_id, source_type, source_id),
+      FOREIGN KEY (account_id) REFERENCES bank_accounts(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_bank_reconciliations_company_acc ON bank_reconciliations(company_id, account_id, statement_date DESC);
   `);
 
   // Strictly additive integration columns on existing tables

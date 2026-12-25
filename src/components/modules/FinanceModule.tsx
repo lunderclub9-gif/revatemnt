@@ -8,6 +8,8 @@ import { hasPermission } from '../../domain/rbac';
 import type { BankAccount, Expense, Invoice, LanguageCode, Partner, Payment, Project, RoleKey } from '../../types/domain';
 import { EntityDocumentsDrawer } from '../EntityDocumentsDrawer';
 import { AccountingTab } from './AccountingTab';
+import { ReconciliationTab } from './ReconciliationTab';
+import { SupplierPayablesTab } from './SupplierPayablesTab';
 import { TaxG50Tab } from './TaxG50Tab';
 import {
   Button,
@@ -30,7 +32,7 @@ interface FinanceSummary {
   accounts: BankAccount[];
 }
 
-export type FinanceTabKey = 'invoices' | 'payments' | 'expenses' | 'accounts' | 'accounting' | 'tax';
+export type FinanceTabKey = 'invoices' | 'payments' | 'expenses' | 'suppliers' | 'accounts' | 'reconciliation' | 'accounting' | 'tax';
 
 export function FinanceModule({
   role,
@@ -416,7 +418,9 @@ export function FinanceModule({
           { k: 'invoices', l: 'Devis & Factures' },
           { k: 'payments', l: 'Paiements' },
           { k: 'expenses', l: 'Dépenses' },
+          { k: 'suppliers', l: 'Fournisseurs' },
           { k: 'accounts', l: 'Banques & Caisses' },
+          { k: 'reconciliation', l: 'Rapprochement & Flux' },
           { k: 'accounting', l: 'Comptabilité SCF' },
           { k: 'tax', l: 'Fiscalité DZ / G50' },
         ].map((t) => (
@@ -762,6 +766,8 @@ export function FinanceModule({
         </div>
       )}
 
+      {tab === 'suppliers' && <SupplierPayablesTab role={role} accounts={data.accounts} onMutated={load} />}
+      {tab === 'reconciliation' && <ReconciliationTab role={role} />}
       {tab === 'accounting' && <AccountingTab role={role} />}
       {tab === 'tax' && <TaxG50Tab role={role} />}
 

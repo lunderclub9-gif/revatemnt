@@ -423,7 +423,10 @@ describe('v1.3.0 integrated ERP workflows & payroll XLSX', () => {
 
     assert.ok(wb.getWorksheet('Personnel')!.rowCount >= 2);
     assert.ok(wb.getWorksheet('Détail des salaires')!.rowCount >= 2);
-    assert.equal(wb.getWorksheet('Paiements')!.rowCount, 3); // header + 2 payments
+    const paySheet = wb.getWorksheet('Paiements')!;
+    assert.equal(paySheet.rowCount, 4); // header + 2 payments + TOTAL formula row
+    assert.equal(paySheet.getRow(4).getCell(1).value, 'TOTAL');
+    assert.deepEqual(paySheet.getRow(4).getCell(6).value, { formula: 'SUM(F2:F3)' });
     assert.equal(wb.getWorksheet('Historique')!.rowCount, 2); // header + 1 run
   });
 });

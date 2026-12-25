@@ -14,10 +14,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dz.revetement.companion.R
 import dz.revetement.companion.data.*
+import dz.revetement.companion.util.PdfDocumentExporter
 import kotlinx.coroutines.launch
 import java.time.LocalDate
 
@@ -36,6 +38,7 @@ internal fun FinanceScreen(
     onMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var summary by remember { mutableStateOf<FinanceSummaryDto?>(null) }
     var customers by remember { mutableStateOf<List<PartnerDto>>(emptyList()) }
     var supplierBalances by remember { mutableStateOf<List<SupplierBalanceDto>>(emptyList()) }
@@ -194,6 +197,14 @@ internal fun FinanceScreen(
                                 TextButton(onClick = { cancelInvoiceTarget = inv }) {
                                     Text("Annuler", color = RvtWarning, fontSize = 11.5.sp)
                                 }
+                            }
+                            TextButton(
+                                onClick = {
+                                    runCatching { PdfDocumentExporter.exportAndShareInvoicePdf(context, inv) }
+                                        .onFailure { onError(it) }
+                                }
+                            ) {
+                                Text("PDF", color = RvtGold, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             }
                             TextButton(onClick = { deleteInvoiceTarget = inv }) {
                                 Text("Supprimer", color = RvtDanger, fontSize = 11.5.sp)
@@ -564,12 +575,15 @@ internal fun StockScreen(
 ) {
     val scope = rememberCoroutineScope()
     var summary by remember { mutableStateOf<StockSummaryDto?>(null) }
+    var suppliers by remember { mutableStateOf<List<PartnerDto>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadError by remember { mutableStateOf("") }
     var tab by remember { mutableStateOf("PRODUCTS") }
     var query by remember { mutableStateOf("") }
     var stockFilter by remember { mutableStateOf("ALL") }
     var moveTarget by remember { mutableStateOf<StockProductDto?>(null) }
+    var transferTarget by remember { mutableStateOf<StockProductDto?>(null) }
+    var showCreatePo by remember { mutableStateOf(false) }
     var deleteProductTarget by remember { mutableStateOf<StockProductDto?>(null) }
     var deletePoTarget by remember { mutableStateOf<PurchaseOrderDto?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -584,6 +598,8 @@ internal fun StockScreen(
                     loadError = it.message ?: "Impossible de charger le stock."
                     onError(it)
                 }
+            runCatching { api.fetchPartners() }
+                .onSuccess { list -> suppliers = list.filter { it.kind == "SUPPLIER" || it.kind == "BOTH" } }
             loading = false
         }
     }
@@ -600,7 +616,16 @@ internal fun StockScreen(
         contentPadding = PaddingValues(top = 16.dp, bottom = 26.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { ModuleTopBar("GESTION & RESSOURCES", "Stock & Achats", onBack, { load() }) }
+        item {
+            ModuleTopBar(
+                groupLabel = "GESTION & RESSOURCES",
+                title = "Stock & Achats",
+                onBack = onBack,
+                onRefresh = { load() },
+                onAdd = { showCreatePo = true },
+                addLabel = "Commande"
+            )
+        }
         if (data != null && data.products.isNotEmpty()) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -681,6 +706,12 @@ internal fun StockScreen(
                                 border = BorderStroke(1.dp, RvtAccent.copy(alpha = 0.55f)),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) { Text("Mouvement", color = RvtAccentText, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
+                            OutlinedButton(
+                                onClick = { transferTarget = p },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, RvtGold.copy(alpha = 0.55f)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) { Text("Transfert", color = RvtGold, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
                             TextButton(onClick = { deleteProductTarget = p }) { Text("Supprimer", color = RvtDanger, fontSize = 11.5.sp) }
                         }
                     }
@@ -770,6 +801,87 @@ internal fun StockScreen(
                 colors = rvtInputColors()
             )
             OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Motif") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+        }
+    }
+
+    transferTarget?.let { prod ->
+        var toWarehouse by remember(prod.id) { mutableStateOf("") }
+        var qty by remember(prod.id) { mutableStateOf("1") }
+        var reason by remember(prod.id) { mutableStateOf("Transfert entre dépôts") }
+        var formError by remember(prod.id) { mutableStateOf("") }
+        FormDialogShell(
+            title = "Transférer — ${prod.name}",
+            subtitle = "Origine : ${prod.warehouse} (${prod.availableQty} ${prod.unit})",
+            confirmLabel = if (busy) "Transfert…" else "Transférer",
+            confirmEnabled = toWarehouse.trim().length >= 2 && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            busy = busy,
+            onConfirm = {
+                busy = true
+                scope.launch {
+                    runCatching { api.createStockTransfer(prod.id, toWarehouse, qty.replace(',', '.').toDouble(), reason) }
+                        .onSuccess { transferTarget = null; onMessage("Transfert enregistré."); load() }
+                        .onFailure { formError = it.message ?: "Impossible d’effectuer le transfert." }
+                    busy = false
+                }
+            },
+            onDismiss = { transferTarget = null }
+        ) {
+            OutlinedTextField(value = toWarehouse, onValueChange = { toWarehouse = it; formError = "" }, label = { Text("Dépôt / entrepôt de destination") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Quantité (${prod.unit})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Motif") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
+        }
+    }
+
+    if (showCreatePo) {
+        val products = data?.products.orEmpty()
+        var supplierId by remember(suppliers) { mutableStateOf(suppliers.firstOrNull()?.id ?: "") }
+        var productId by remember(products) { mutableStateOf(products.firstOrNull()?.id ?: "") }
+        var qty by remember { mutableStateOf("10") }
+        var unitCostDzd by remember { mutableStateOf("") }
+        var formError by remember { mutableStateOf("") }
+        val expected = LocalDate.now().plusDays(7).toString()
+        FormDialogShell(
+            title = "Nouveau bon de commande",
+            subtitle = "La réception alimentera automatiquement le stock et les dépenses.",
+            confirmLabel = if (busy) "Création…" else "Créer la commande",
+            confirmEnabled = supplierId.isNotBlank() && productId.isNotBlank() && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            busy = busy,
+            onConfirm = {
+                val unitMinor = ((unitCostDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                busy = true
+                scope.launch {
+                    runCatching {
+                        api.createPurchaseOrder(
+                            supplierId = supplierId,
+                            productId = productId,
+                            quantity = qty.replace(',', '.').toDouble(),
+                            unitCostMinor = unitMinor,
+                            expectedDate = expected
+                        )
+                    }
+                        .onSuccess { showCreatePo = false; onMessage("Bon de commande créé."); load() }
+                        .onFailure { formError = it.message ?: "Impossible de créer la commande." }
+                    busy = false
+                }
+            },
+            onDismiss = { showCreatePo = false }
+        ) {
+            if (suppliers.isEmpty()) {
+                Text("Créez d’abord un fournisseur dans CRM & Partenaires.", color = RvtWarning, fontSize = 11.5.sp)
+            } else {
+                ModuleFilterChips(suppliers.take(4).map { it.id to it.name.take(15) }, supplierId) { supplierId = it }
+            }
+            if (products.isEmpty()) {
+                Text("Aucun article en catalogue.", color = RvtWarning, fontSize = 11.5.sp)
+            } else {
+                ModuleFilterChips(products.take(4).map { it.id to it.name.take(15) }, productId) { productId = it }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Quantité") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
+                OutlinedTextField(value = unitCostDzd, onValueChange = { unitCostDzd = it }, label = { Text("PU HT (DZD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
+            }
+            if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
         }
     }
 

@@ -907,6 +907,353 @@ operationsRouter.post('/finance/supplier-payments', requirePermission('finance',
   res.status(201).json({ id, expenseId: linkedExpenseId, purchaseOrderId: linkedPoId, status: resultStatus });
 });
 
+// --- Unified Cash & Bank Ledger + Reconciliation ---
+operationsRouter.get('/finance/cash-ledger', requirePermission('finance', 'view'), (req, res) => {
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const accountIdFilter = typeof req.query.accountId === 'string' && req.query.accountId.trim() ? req.query.accountId.trim() : null;
+
+  const accounts = db
+    .prepare('SELECT id, name, kind, iban, currency, balance_minor FROM bank_accounts WHERE company_id = ? ORDER BY name ASC')
+    .all(companyId) as Array<Record<string, unknown>>;
+
+  const reconciledRows = db
+    .prepare(
+      'SELECT source_type, source_id, reconciliation_id, reconciled_by, reconciled_at FROM bank_reconciled_entries WHERE company_id = ?'
+    )
+    .all(companyId) as Array<Record<string, unknown>>;
+  const reconciledMap = new Map<string, { reconciliationId: string | null; reconciledBy: string; reconciledAt: string }>();
+  for (const r of reconciledRows) {
+    reconciledMap.set(`${String(r.source_type)}:${String(r.source_id)}`, {
+      reconciliationId: r.reconciliation_id ? String(r.reconciliation_id) : null,
+      reconciledBy: String(r.reconciled_by),
+      reconciledAt: String(r.reconciled_at),
+    });
+  }
+
+  const accFilterClause = accountIdFilter ? 'AND p.account_id = ?' : '';
+  const queryParams = accountIdFilter ? [companyId, accountIdFilter] : [companyId];
+
+  const customerPayments = db
+    .prepare(
+      `SELECT p.id, p.payment_date, p.created_at, p.account_id, ba.name AS account_name,
+              p.amount_minor, p.method, p.reference, p.notes, p.created_by,
+              i.number AS doc_number, pa.name AS counterparty_name
+       FROM payments p
+       JOIN bank_accounts ba ON ba.id = p.account_id
+       JOIN invoices i ON i.id = p.invoice_id
+       LEFT JOIN partners pa ON pa.id = i.customer_id
+       WHERE p.company_id = ? ${accFilterClause}`
+    )
+    .all(...queryParams) as Array<Record<string, unknown>>;
+
+  const supplierPayments = db
+    .prepare(
+      `SELECT p.id, p.payment_date, p.created_at, p.account_id, ba.name AS account_name,
+              p.amount_minor, p.method, p.reference, p.notes, p.created_by,
+              pa.name AS counterparty_name, po.number AS po_number
+       FROM supplier_payments p
+       JOIN bank_accounts ba ON ba.id = p.account_id
+       JOIN partners pa ON pa.id = p.supplier_id
+       LEFT JOIN purchase_orders po ON po.id = p.purchase_order_id
+       WHERE p.company_id = ? ${accFilterClause}`
+    )
+    .all(...queryParams) as Array<Record<string, unknown>>;
+
+  const payrollPayments = db
+    .prepare(
+      `SELECT p.id, p.payment_date, p.created_at, p.account_id, ba.name AS account_name,
+              p.amount_minor, p.method, p.reference, p.notes, p.created_by,
+              e.full_name AS counterparty_name, pr.period_key
+       FROM payroll_payments p
+       JOIN bank_accounts ba ON ba.id = p.account_id
+       JOIN employees e ON e.id = p.employee_id
+       JOIN payroll_runs pr ON pr.id = p.run_id
+       WHERE p.company_id = ? ${accFilterClause}`
+    )
+    .all(...queryParams) as Array<Record<string, unknown>>;
+
+  type CashEntry = {
+    sourceType: 'PAYMENT' | 'SUPPLIER_PAYMENT' | 'PAYROLL_PAYMENT';
+    sourceId: string;
+    date: string;
+    createdAt: string;
+    accountId: string;
+    accountName: string;
+    direction: 'IN' | 'OUT';
+    category: string;
+    counterparty: string;
+    label: string;
+    amountMinor: number;
+    method: string;
+    reference: string;
+    createdBy: string;
+    reconciled: boolean;
+    reconciledBy: string | null;
+    reconciledAt: string | null;
+  };
+
+  const entries: CashEntry[] = [];
+  for (const r of customerPayments) {
+    const rec = reconciledMap.get(`PAYMENT:${String(r.id)}`);
+    entries.push({
+      sourceType: 'PAYMENT',
+      sourceId: String(r.id),
+      date: String(r.payment_date),
+      createdAt: String(r.created_at),
+      accountId: String(r.account_id),
+      accountName: String(r.account_name),
+      direction: 'IN',
+      category: 'Encaissement client',
+      counterparty: String(r.counterparty_name || 'Client'),
+      label: `Facture ${String(r.doc_number || '')}`.trim(),
+      amountMinor: Number(r.amount_minor),
+      method: String(r.method),
+      reference: String(r.reference || ''),
+      createdBy: String(r.created_by),
+      reconciled: Boolean(rec),
+      reconciledBy: rec?.reconciledBy ?? null,
+      reconciledAt: rec?.reconciledAt ?? null,
+    });
+  }
+  for (const r of supplierPayments) {
+    const rec = reconciledMap.get(`SUPPLIER_PAYMENT:${String(r.id)}`);
+    entries.push({
+      sourceType: 'SUPPLIER_PAYMENT',
+      sourceId: String(r.id),
+      date: String(r.payment_date),
+      createdAt: String(r.created_at),
+      accountId: String(r.account_id),
+      accountName: String(r.account_name),
+      direction: 'OUT',
+      category: 'Règlement fournisseur',
+      counterparty: String(r.counterparty_name || 'Fournisseur'),
+      label: r.po_number ? `BC ${String(r.po_number)}` : 'Règlement compte fournisseur',
+      amountMinor: Number(r.amount_minor),
+      method: String(r.method),
+      reference: String(r.reference || ''),
+      createdBy: String(r.created_by),
+      reconciled: Boolean(rec),
+      reconciledBy: rec?.reconciledBy ?? null,
+      reconciledAt: rec?.reconciledAt ?? null,
+    });
+  }
+  for (const r of payrollPayments) {
+    const rec = reconciledMap.get(`PAYROLL_PAYMENT:${String(r.id)}`);
+    entries.push({
+      sourceType: 'PAYROLL_PAYMENT',
+      sourceId: String(r.id),
+      date: String(r.payment_date),
+      createdAt: String(r.created_at),
+      accountId: String(r.account_id),
+      accountName: String(r.account_name),
+      direction: 'OUT',
+      category: 'Versement salaire',
+      counterparty: String(r.counterparty_name || 'Collaborateur'),
+      label: `Paie ${String(r.period_key || '')}`.trim(),
+      amountMinor: Number(r.amount_minor),
+      method: String(r.method),
+      reference: String(r.reference || ''),
+      createdBy: String(r.created_by),
+      reconciled: Boolean(rec),
+      reconciledBy: rec?.reconciledBy ?? null,
+      reconciledAt: rec?.reconciledAt ?? null,
+    });
+  }
+
+  entries.sort((a, b) => (a.date === b.date ? b.createdAt.localeCompare(a.createdAt) : b.date.localeCompare(a.date)));
+
+  const totalInMinor = entries.filter((e) => e.direction === 'IN').reduce((s, e) => s + e.amountMinor, 0);
+  const totalOutMinor = entries.filter((e) => e.direction === 'OUT').reduce((s, e) => s + e.amountMinor, 0);
+  const reconciledCount = entries.filter((e) => e.reconciled).length;
+  const scopedAccounts = accountIdFilter ? accounts.filter((a) => String(a.id) === accountIdFilter) : accounts;
+  const currentBookBalanceMinor = scopedAccounts.reduce((s, a) => s + Number(a.balance_minor || 0), 0);
+
+  res.json({
+    entries,
+    summary: {
+      totalInMinor,
+      totalOutMinor,
+      netFlowMinor: totalInMinor - totalOutMinor,
+      currentBookBalanceMinor,
+      totalCount: entries.length,
+      reconciledCount,
+      unreconciledCount: entries.length - reconciledCount,
+    },
+    accounts: accounts.map((a) => ({
+      id: String(a.id),
+      name: String(a.name),
+      kind: String(a.kind),
+      iban: String(a.iban || ''),
+      currency: String(a.currency || 'DZD'),
+      balanceMinor: Number(a.balance_minor || 0),
+    })),
+  });
+});
+
+operationsRouter.get('/finance/reconciliations', requirePermission('finance', 'view'), (req, res) => {
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const rows = db
+    .prepare(
+      `SELECT br.*, ba.name AS account_name
+       FROM bank_reconciliations br
+       JOIN bank_accounts ba ON ba.id = br.account_id
+       WHERE br.company_id = ?
+       ORDER BY br.statement_date DESC, br.created_at DESC`
+    )
+    .all(companyId) as Array<Record<string, unknown>>;
+  res.json({
+    reconciliations: rows.map((r) => ({
+      id: String(r.id),
+      accountId: String(r.account_id),
+      accountName: String(r.account_name),
+      statementDate: String(r.statement_date),
+      statementBalanceMinor: Number(r.statement_balance_minor),
+      bookBalanceMinor: Number(r.book_balance_minor),
+      differenceMinor: Number(r.difference_minor),
+      status: String(r.status),
+      notes: String(r.notes || ''),
+      reconciledCount: Number(r.reconciled_count || 0),
+      createdBy: String(r.created_by),
+      createdAt: String(r.created_at),
+    })),
+  });
+});
+
+operationsRouter.post('/finance/reconciliations/toggle-entry', requirePermission('finance', 'approve'), (req, res) => {
+  const schema = z.object({
+    sourceType: z.enum(['PAYMENT', 'SUPPLIER_PAYMENT', 'PAYROLL_PAYMENT']),
+    sourceId: z.string().min(1),
+    accountId: z.string().min(1),
+    reconciled: z.boolean(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Paramètres de pointage invalides.' });
+    return;
+  }
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const tableName =
+    parsed.data.sourceType === 'PAYMENT'
+      ? 'payments'
+      : parsed.data.sourceType === 'SUPPLIER_PAYMENT'
+      ? 'supplier_payments'
+      : 'payroll_payments';
+  const entry = db
+    .prepare(`SELECT id, account_id FROM ${tableName} WHERE id = ? AND company_id = ?`)
+    .get(parsed.data.sourceId, companyId) as { id: string; account_id: string } | undefined;
+  if (!entry) {
+    res.status(404).json({ error: 'Mouvement financier introuvable.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  if (parsed.data.reconciled) {
+    db.prepare(
+      `INSERT INTO bank_reconciled_entries (company_id, source_type, source_id, account_id, reconciliation_id, reconciled_by, reconciled_at)
+       VALUES (?, ?, ?, ?, NULL, ?, ?)
+       ON CONFLICT(company_id, source_type, source_id) DO UPDATE SET reconciled_by = excluded.reconciled_by, reconciled_at = excluded.reconciled_at`
+    ).run(companyId, parsed.data.sourceType, parsed.data.sourceId, entry.account_id, req.auth!.user.fullName, now);
+  } else {
+    db.prepare('DELETE FROM bank_reconciled_entries WHERE company_id = ? AND source_type = ? AND source_id = ?').run(
+      companyId,
+      parsed.data.sourceType,
+      parsed.data.sourceId
+    );
+  }
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    parsed.data.reconciled ? 'BANK_ENTRY_RECONCILED' : 'BANK_ENTRY_UNRECONCILED',
+    'finance',
+    parsed.data.sourceId,
+    `${parsed.data.reconciled ? 'Pointage bancaire validé' : 'Pointage bancaire retiré'} (${parsed.data.sourceType}).`,
+    { companyId, sessionId: req.auth!.sessionId }
+  );
+  res.json({ ok: true, reconciled: parsed.data.reconciled });
+});
+
+operationsRouter.post('/finance/reconciliations', requirePermission('finance', 'approve'), (req, res) => {
+  const schema = z.object({
+    accountId: z.string().min(1),
+    statementDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    statementBalanceMinor: z.number().int(),
+    notes: z.string().max(400).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Rapprochement bancaire invalide.' });
+    return;
+  }
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const account = db
+    .prepare('SELECT id, name, balance_minor FROM bank_accounts WHERE id = ? AND company_id = ?')
+    .get(parsed.data.accountId, companyId) as { id: string; name: string; balance_minor: number } | undefined;
+  if (!account) {
+    res.status(404).json({ error: 'Compte bancaire ou caisse introuvable.' });
+    return;
+  }
+  const bookBalanceMinor = Number(account.balance_minor || 0);
+  const differenceMinor = parsed.data.statementBalanceMinor - bookBalanceMinor;
+  const status = differenceMinor === 0 ? 'BALANCED' : 'DIFFERENCE';
+  const id = `rec-${crypto.randomUUID().slice(0, 8)}`;
+  const now = new Date().toISOString();
+
+  const recCountRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM bank_reconciled_entries WHERE company_id = ? AND account_id = ?')
+    .get(companyId, account.id) as { cnt: number };
+  const reconciledCount = Number(recCountRow?.cnt || 0);
+
+  db.prepare(
+    `INSERT INTO bank_reconciliations (
+       id, company_id, account_id, statement_date, statement_balance_minor, book_balance_minor,
+       difference_minor, status, notes, reconciled_count, created_by, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    companyId,
+    account.id,
+    parsed.data.statementDate,
+    parsed.data.statementBalanceMinor,
+    bookBalanceMinor,
+    differenceMinor,
+    status,
+    parsed.data.notes?.trim() || '',
+    reconciledCount,
+    req.auth!.user.fullName,
+    now
+  );
+
+  db.prepare(
+    'UPDATE bank_reconciled_entries SET reconciliation_id = ? WHERE company_id = ? AND account_id = ? AND reconciliation_id IS NULL'
+  ).run(id, companyId, account.id);
+
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'BANK_RECONCILIATION_CREATED',
+    'finance',
+    id,
+    `Rapprochement ${account.name} au ${parsed.data.statementDate} — écart ${(differenceMinor / 100).toFixed(2)} DA (${status}).`,
+    { companyId, sessionId: req.auth!.sessionId }
+  );
+
+  res.status(201).json({
+    id,
+    accountId: account.id,
+    accountName: account.name,
+    statementDate: parsed.data.statementDate,
+    statementBalanceMinor: parsed.data.statementBalanceMinor,
+    bookBalanceMinor,
+    differenceMinor,
+    status,
+    reconciledCount,
+    createdAt: now,
+  });
+});
+
 operationsRouter.post('/finance/expenses', requirePermission('finance', 'create'), (req, res) => {
   const schema = z.object({
     category: z.string().min(2).max(80),

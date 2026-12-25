@@ -61,4 +61,22 @@
   - `FinanceScreen`: added `Fournisseurs` (`SUPPLIERS`) tab showing `fetchSupplierBalances()` + **`Régler`** modal calling `recordSupplierPayment()`.
   - `HrScreen`: added **`Pointage`** action modal (`recordAttendance()`) on employee cards and **`Paie`** (`PAYROLL`) tab showing `fetchPayrollRuns()` + **`Verser`** modal calling `recordPayrollPayment()` with the `REQUIRES_PROFESSIONAL_VALIDATION` notice.
 
+### Batch 7 — Cash Ledger, Bank Reconciliation, Payroll XLSX Totals, Android PO/Transfer/PDF & 10-Scenario Test
+- **Status**: `DONE_VERIFIED` *(Web/Server verified: 126/126 tests across 19 suites, build, lint, and Playwright check green; native APK/EXE builds and Git PR require external SDK/CI/repo access)*
+- **Priority 1 — Financial Management & Reconciliation**:
+  - `server/db.ts`: strictly additive `bank_reconciliations` and `bank_reconciled_entries` tables + index.
+  - `server/routes/operations.ts`: added `GET /api/finance/cash-ledger`, `GET /api/finance/reconciliations`, `POST /api/finance/reconciliations`, and `POST /api/finance/reconciliations/toggle-entry` with company isolation, integer-centime math, and audit trail.
+  - `src/components/modules/SupplierPayablesTab.tsx`, `src/components/modules/ReconciliationTab.tsx`, `src/components/modules/FinanceModule.tsx`: exposed **`Fournisseurs`** and **`Rapprochement & Flux`** tabs with CSV export, entry matching, and reconciliation snapshot history.
+- **Priority 2 & 3 — Tax & Payroll XLSX**:
+  - Verified `server/routes/tax.ts` & `src/domain/algerianTax.ts` keep configurable versioned rules marked `REQUIRES_PROFESSIONAL_VALIDATION` without inventing legal rates.
+  - `server/routes/payroll.ts`: added repeating print headers (`printTitlesRow: '1:1'`) on all 5 sheets plus dynamic `TOTAL` formula rows (`=SUM(...)`) on `Détail des salaires` and `Paiements`.
+- **Priority 4 — Android Business Operations**:
+  - Added `createPurchaseOrder()` and `createStockTransfer()` in `ErpApi.kt` and wired native **`Commande`** and **`Transfert`** modals in `StockScreen`.
+  - Created lightweight offline `PdfDocumentExporter.kt` (`android.graphics.pdf.PdfDocument` + `FileProvider` `pdfs/`) and wired a **`PDF`** share button on invoice/quote cards in `FinanceScreen`.
+- **Priority 5 — 10-Scenario End-to-End Integration Test**:
+  - Added `server/tests/full-business-scenario.test.ts` (registered in `package.json`), updated `Paiements` sheet row-count check in `server/tests/erp-integration-payroll.test.ts`.
+  - Exact results: `npm test` -> **126 passed, 0 failed, 19 suites**; `npm run build` -> **SUCCESS**; `npm run lint` (`tsc --noEmit`) -> **SUCCESS**.
+  - Release `1.3.0` is **NOT tagged or published**.
+
+
 

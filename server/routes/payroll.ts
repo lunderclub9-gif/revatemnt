@@ -650,7 +650,14 @@ payrollRouter.get('/hr/payroll/export/xlsx', requirePermission('reports', 'expor
 
   const styleSheet = (sheet: ExcelJS.Worksheet, headerRowIdx: number, colCount: number) => {
     sheet.views = [{ state: 'frozen', ySplit: headerRowIdx }];
-    sheet.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 };
+    sheet.pageSetup = {
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0,
+      paperSize: 9,
+      printTitlesRow: `${headerRowIdx}:${headerRowIdx}`,
+    };
     const hdr = sheet.getRow(headerRowIdx);
     hdr.height = 24;
     for (let c = 1; c <= colCount; c += 1) {
@@ -781,6 +788,29 @@ payrollRouter.get('/hr/payroll/export/xlsx', requirePermission('reports', 'expor
       row.getCell(c).numFmt = dzdFmt;
     }
   });
+  if (items.length > 0) {
+    const last = items.length + 1;
+    const totalRow = wsDetails.addRow({
+      period: 'TOTAL',
+      code: '',
+      name: `${items.length} bulletin(s)`,
+      base: { formula: `SUM(D2:D${last})` },
+      otHours: { formula: `SUM(E2:E${last})` },
+      otAmt: { formula: `SUM(F2:F${last})` },
+      bonus: { formula: `SUM(G2:G${last})` },
+      gross: { formula: `SUM(H2:H${last})` },
+      deductions: { formula: `SUM(I2:I${last})` },
+      net: { formula: `SUM(J2:J${last})` },
+      paid: { formula: `SUM(K2:K${last})` },
+      rem: { formula: `SUM(L2:L${last})` },
+      status: '',
+    });
+    totalRow.font = { bold: true };
+    totalRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8EE' } };
+    for (const c of [4, 6, 7, 8, 9, 10, 11, 12]) {
+      totalRow.getCell(c).numFmt = dzdFmt;
+    }
+  }
   styleSheet(wsDetails, 1, 13);
 
   // Sheet 4: Paiements
@@ -809,6 +839,23 @@ payrollRouter.get('/hr/payroll/export/xlsx', requirePermission('reports', 'expor
       by: safeExcelText(p.created_by),
     });
     row.getCell(6).numFmt = dzdFmt;
+  }
+  if (payments.length > 0) {
+    const last = payments.length + 1;
+    const totalPayRow = wsPayments.addRow({
+      date: 'TOTAL',
+      period: '',
+      code: '',
+      name: `${payments.length} versement(s)`,
+      account: '',
+      amount: { formula: `SUM(F2:F${last})` },
+      method: '',
+      ref: '',
+      by: '',
+    });
+    totalPayRow.font = { bold: true };
+    totalPayRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF3E8EE' } };
+    totalPayRow.getCell(6).numFmt = dzdFmt;
   }
   styleSheet(wsPayments, 1, 9);
 
