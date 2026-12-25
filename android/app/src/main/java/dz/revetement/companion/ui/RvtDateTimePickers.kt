@@ -80,7 +80,24 @@ internal fun RvtDatePickerField(
                     }) { Text("Aujourd'hui", color = RvtAccentText) }
                 }
             },
-            colors = DatePickerDefaults.colors(containerColor = RvtPanel)
+            colors = DatePickerDefaults.colors(
+                containerColor = RvtPanel,
+                titleContentColor = RvtTextPrimary,
+                headlineContentColor = RvtTextPrimary,
+                weekdayContentColor = RvtTextSecondary,
+                subheadContentColor = RvtTextSecondary,
+                yearContentColor = RvtTextPrimary,
+                currentYearContentColor = RvtAccentText,
+                selectedYearContentColor = Color.White,
+                selectedYearContainerColor = RvtAccent,
+                dayContentColor = RvtTextPrimary,
+                disabledDayContentColor = RvtTextSecondary,
+                selectedDayContentColor = Color.White,
+                disabledSelectedDayContentColor = Color.White,
+                selectedDayContainerColor = RvtAccent,
+                todayContentColor = RvtAccentText,
+                todayDateBorderColor = RvtAccentText
+            )
         ) {
             DatePicker(state = state)
         }
@@ -114,7 +131,27 @@ internal fun RvtTimePickerField(
             onDismissRequest = { open = false },
             containerColor = RvtPanel,
             title = { Text(label, color = RvtTextPrimary) },
-            text = { TimePicker(state = state) },
+            text = {
+                TimePicker(
+                    state = state,
+                    colors = TimePickerDefaults.colors(
+                        clockDialColor = RvtSurface,
+                        clockDialSelectedContentColor = Color.White,
+                        clockDialUnselectedContentColor = RvtTextPrimary,
+                        selectorColor = RvtAccent,
+                        containerColor = RvtPanel,
+                        periodSelectorBorderColor = RvtBorder,
+                        periodSelectorSelectedContainerColor = RvtAccent,
+                        periodSelectorUnselectedContainerColor = RvtSurface,
+                        periodSelectorSelectedContentColor = Color.White,
+                        periodSelectorUnselectedContentColor = RvtTextPrimary,
+                        timeSelectorSelectedContainerColor = RvtAccent,
+                        timeSelectorUnselectedContainerColor = RvtSurface,
+                        timeSelectorSelectedContentColor = Color.White,
+                        timeSelectorUnselectedContentColor = RvtTextPrimary
+                    )
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     onValueChange("%02d:%02d".format(state.hour, state.minute))
