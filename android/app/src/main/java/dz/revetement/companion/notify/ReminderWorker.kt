@@ -75,11 +75,6 @@ class ReminderWorker(
                 snapshotStore.saveRawPullResponse(pullJson)
             }
 
-            // Ask the server to materialize any newly due business reminders before polling.
-            // The endpoint is idempotent on the server; it prevents a quiet client from waiting
-            // for a separate foreground screen to run the reminder rules.
-            runCatching { api.runNotificationChecks() }
-
             val prefs = runCatching { api.fetchNotificationPreferences() }.getOrNull()
             val notifications = api.fetchNotifications()
             dispatchOsNotifications(applicationContext, api, notifications, prefs)
