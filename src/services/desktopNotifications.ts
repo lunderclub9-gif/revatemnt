@@ -281,7 +281,7 @@ export async function dispatchDesktopNotifications(
       const notif = new Notification(n.title, {
         body: n.summary,
         tag: `rvt-${n.id}`,
-        requireInteraction: n.priority === 'URGENT',
+        requireInteraction: n.priority === 'URGENT' || n.priority === 'HIGH',
         silent,
       });
       notif.onclick = () => {
