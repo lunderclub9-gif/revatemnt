@@ -277,6 +277,7 @@ export interface StockMovement {
   productId: string;
   productName: string;
   kind: 'IN' | 'OUT' | 'RESERVE' | 'ADJUST';
+  warehouse?: string | null;
   quantity: number;
   projectId: string | null;
   projectName: string | null;
