@@ -623,6 +623,7 @@ export function StockModule({ role }: { role: RoleKey }) {
             <thead>
               <tr className="border-b border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]">
                 <th className="px-5 py-3 font-medium">Article</th>
+                <th className="px-4 py-3 font-medium">Entrepôt</th>
                 <th className="px-4 py-3 font-medium">Type</th>
                 <th className="px-4 py-3 font-medium text-right">Qté</th>
                 <th className="px-4 py-3 font-medium">Motif</th>
@@ -633,6 +634,7 @@ export function StockModule({ role }: { role: RoleKey }) {
               {data.movements.map((m) => (
                 <tr key={m.id} className="hover:bg-[var(--bg-panel-elevated)]/35 transition-colors">
                   <td className="px-5 py-3 text-sm">{m.productName}</td>
+                  <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{m.warehouse || '—'}</td>
                   <td className="px-4 py-3 text-xs font-mono-tabular">{m.kind}</td>
                   <td className="px-4 py-3 text-right font-mono-tabular text-xs">{m.quantity}</td>
                   <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{m.reason}</td>
