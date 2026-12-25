@@ -1248,6 +1248,7 @@ function runMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'expenses', 'paid_minor', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'stock_movements', 'company_id', "TEXT NOT NULL DEFAULT 'default'");
   ensureColumn(db, 'stock_movements', 'to_warehouse', 'TEXT');
+  ensureColumn(db, 'stock_movements', 'warehouse', 'TEXT');
   ensureColumn(db, 'stock_movements', 'supplier_id', 'TEXT');
   ensureColumn(db, 'stock_movements', 'purchase_order_id', 'TEXT');
   ensureColumn(db, 'employees', 'base_salary_minor', 'INTEGER NOT NULL DEFAULT 0');
