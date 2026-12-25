@@ -2011,7 +2011,7 @@ operationsRouter.patch('/stock/products/:id', requirePermission('stock', 'edit')
       return;
     }
   }
-  if (d.warehouse && d.warehouse.trim().toLowerCase() !== String(existing.warehouse).toLowerCase()) {
+  if (d.warehouse && d.warehouse.trim() !== String(existing.warehouse)) {
     res.status(409).json({ error: 'Pour déplacer le stock, utilisez un transfert entre entrepôts afin de conserver les quantités et leur traçabilité.' });
     return;
   }
