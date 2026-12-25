@@ -2,11 +2,12 @@
 
 > Release policy: **Do NOT tag or publish `1.3.0`** until all required server, web, Windows (`.exe`), and Android (`.apk`) verification gates pass.
 
-## Environment Reality Check (2026-12-25)
-- **Git**: No `.git` metadata directory exists in this sandbox (`fatal: not a git repository`). No fake commits or PR links are generated; all changes must be transferred and committed to a feature branch on `https://github.com/lunderclub9-gif/revatemnt` outside this container.
-- **Available tools**: `node`, `npm`, `npx`, `tsx` (verified working).
-- **Unavailable tools**: `java`/`javac`/`gradle`/Android SDK and `rustc`/`cargo`/NSIS (native `.apk` and `.exe` compilation require CI or local SDK workstations).
-- **Baseline before v1.3.0 batches**: `npm test` **110/110 passed across 16 suites**, `tsc --noEmit` green, production build green, live SQLite database clean/uninitialized.
+## Environment Reality Check (2026-12-25 — refreshed)
+- **GitHub repository**: Work is now committed through the GitHub integration on branch `fix/release-1.3.0-production-blockers`; PR **#42** is open as a draft against `main`.
+- **Local sandbox**: No local `.git` clone or native build toolchain is available in this session. CI is therefore the source of truth for TypeScript, server, Windows and Android builds.
+- **Latest fully observed verification before the final neutral-TVA follow-up commits**: Web/Server CI reported **128 tests passed, 0 failed**, TypeScript lint and production build succeeded; Windows clean-install build and Android unit/debug build also succeeded on earlier branch commits.
+- **Current branch**: Additional commits now include the neutral unconfigured TVA default and release documentation. CI for the current head is still pending; earlier green runs do not certify the latest head.
+- **Release status**: No v1.3.0 tag or public release exists yet. Do not publish until current-head checks, Windows installer verification, and signed Android release build succeed.
 
 ## Batch Log
 
@@ -80,3 +81,33 @@
 
 
 
+
+
+### Batch 8 — 1.3.0 Release Candidate Fixes (PR #42)
+- **Status**: `IN_PROGRESS — current-head CI pending`
+- **Branch**: `fix/release-1.3.0-production-blockers`
+- **PR**: https://github.com/lunderclub9-gif/revatemnt/pull/42 (draft; not merged).
+- **Version manifests**: `package.json`, Tauri, Cargo and Android set to `1.3.0`; Android `versionCode=130`. Release notes, installation guide and server update guide for 1.3.0 added.
+- **Stock multi-warehouse**:
+  - Added additive `stock_warehouse_balances` table and one-time-compatible backfill from existing `stock_products` balances.
+  - Partial transfers debit the selected source warehouse and credit the destination in one SQLite transaction; company-wide product quantity remains unchanged.
+  - Stock movements and purchase-order receipts update warehouse balances. Windows/Web and Android can select the affected warehouse; movement history records the warehouse.
+  - Legacy balances are not rewritten or deleted. Warehouse changes through product editing are blocked; use a transfer to preserve traceability.
+- **Company isolation**:
+  - Purchase-order creation validates supplier, product and optional project against the active company.
+  - Account, stock-product and purchase-order update/delete paths are scoped to the active company.
+  - Added multi-company integration tests for foreign supplier/product rejection.
+- **Bank reconciliation**:
+  - Book balance is reconstructed for the statement cutoff date using the account opening baseline and dated customer, supplier and payroll payments.
+  - Only unreconciled entries dated on or before the statement date are attached to that reconciliation.
+  - Account selection is checked against each matched entry.
+- **TVA configuration**:
+  - Removed server-side implicit 19% defaults from invoice, expense and purchase-order inputs.
+  - Web and Android forms require an explicit manually entered rate; new company profiles start without a preselected 19% rate.
+  - Existing company settings are preserved; no automatic tax-rate rewrite is performed.
+- **Android PDF**:
+  - Invoice PDF export now includes detailed line descriptions, quantities, unit, unit price, TVA rate, HT/TVA/TTC amounts and pagination.
+  - It remains an operational document and explicitly warns that legal invoice compliance must be checked separately.
+- **Tests added**: partial warehouse transfer/insufficient source stock, movement from a secondary warehouse, historical bank cutoff, and cross-company purchase-order reference checks.
+- **Observed CI evidence**: a branch run on commit `026f846` reported 128/128 Web/Server tests, lint, production build and Windows clean-install checks green; Android and Windows build checks passed on earlier branch commit `218c1ad`. The latest neutral-TVA follow-up commits have fresh CI queued and must be rechecked.
+- **Publication gate**: signed Android release APK, Windows NSIS installer and production server bundle must be generated from the final merged `main` commit. No tag or release has been created.

@@ -279,7 +279,7 @@ function initSchema(db: DatabaseSync): void {
       phone TEXT NOT NULL,
       email TEXT NOT NULL,
       currency TEXT NOT NULL DEFAULT 'DZD',
-      default_tva_bps INTEGER NOT NULL DEFAULT 1900,
+      default_tva_bps INTEGER NOT NULL DEFAULT 0,
       default_language TEXT NOT NULL DEFAULT 'fr',
       offline_note_drafts INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL
@@ -484,7 +484,7 @@ function initSchema(db: DatabaseSync): void {
       project_id TEXT,
       supplier_id TEXT,
       amount_ht_minor INTEGER NOT NULL,
-      tva_rate_bps INTEGER NOT NULL DEFAULT 1900,
+      tva_rate_bps INTEGER NOT NULL DEFAULT 0,
       amount_tva_minor INTEGER NOT NULL,
       amount_ttc_minor INTEGER NOT NULL,
       expense_date TEXT NOT NULL,
@@ -1022,7 +1022,7 @@ function runMigrations(db: DatabaseSync): void {
       nis TEXT NOT NULL DEFAULT '',
       ai_number TEXT NOT NULL DEFAULT '',
       currency TEXT NOT NULL DEFAULT 'DZD',
-      default_tva_bps INTEGER NOT NULL DEFAULT 1900,
+      default_tva_bps INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -1101,6 +1101,20 @@ function runMigrations(db: DatabaseSync): void {
       created_at TEXT NOT NULL,
       FOREIGN KEY (product_id) REFERENCES stock_products(id) ON DELETE CASCADE
     );
+
+    -- Per-warehouse balances are additive; legacy aggregate stock is copied once.
+    CREATE TABLE IF NOT EXISTS stock_warehouse_balances (
+      company_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      warehouse TEXT NOT NULL,
+      available_qty REAL NOT NULL DEFAULT 0,
+      reserved_qty REAL NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (company_id, product_id, warehouse),
+      FOREIGN KEY (product_id) REFERENCES stock_products(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_stock_warehouse_balances_product
+      ON stock_warehouse_balances(company_id, product_id, warehouse);
 
     CREATE TABLE IF NOT EXISTS employee_attendance (
       id TEXT PRIMARY KEY,
@@ -1215,6 +1229,18 @@ function runMigrations(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_bank_reconciliations_company_acc ON bank_reconciliations(company_id, account_id, statement_date DESC);
   `);
 
+  // One-time-compatible backfill: INSERT OR IGNORE preserves all existing balances.
+  db.prepare(
+    `INSERT OR IGNORE INTO stock_warehouse_balances
+       (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at)
+     SELECT COALESCE(sp.company_id, 'default'), sp.id, sp.warehouse, sp.available_qty, sp.reserved_qty, ?
+     FROM stock_products sp
+     WHERE NOT EXISTS (
+       SELECT 1 FROM stock_warehouse_balances b
+       WHERE b.company_id = COALESCE(sp.company_id, 'default') AND b.product_id = sp.id
+     )`
+  ).run(new Date().toISOString());
+
   // Strictly additive integration columns on existing tables
   ensureColumn(db, 'purchase_orders', 'company_id', "TEXT NOT NULL DEFAULT 'default'");
   ensureColumn(db, 'purchase_orders', 'paid_minor', 'INTEGER NOT NULL DEFAULT 0');
@@ -1222,6 +1248,7 @@ function runMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'expenses', 'paid_minor', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'stock_movements', 'company_id', "TEXT NOT NULL DEFAULT 'default'");
   ensureColumn(db, 'stock_movements', 'to_warehouse', 'TEXT');
+  ensureColumn(db, 'stock_movements', 'warehouse', 'TEXT');
   ensureColumn(db, 'stock_movements', 'supplier_id', 'TEXT');
   ensureColumn(db, 'stock_movements', 'purchase_order_id', 'TEXT');
   ensureColumn(db, 'employees', 'base_salary_minor', 'INTEGER NOT NULL DEFAULT 0');
@@ -1315,7 +1342,7 @@ function seedUpgradeDefaults(db: DatabaseSync): void {
     String(settings?.nis || ''),
     String(settings?.ai_number || ''),
     String(settings?.currency || 'DZD'),
-    Number(settings?.default_tva_bps ?? 1900),
+    Number(settings?.default_tva_bps ?? 0),
     now,
     now
   );
@@ -1336,7 +1363,7 @@ function seedIfEmpty(db: DatabaseSync): void {
   db.prepare(
     `INSERT INTO company_settings (id, company_name, legal_form, tax_id, address, phone, email, currency, default_tva_bps, default_language, offline_note_drafts, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run('default', '', '', '', '', '', '', 'DZD', 1900, 'fr', 1, now);
+  ).run('default', '', '', '', '', '', '', 'DZD', 0, 'fr', 1, now);
 }
 
 export function logAudit(

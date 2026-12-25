@@ -308,18 +308,20 @@ internal fun FinanceScreen(
         var category by remember { mutableStateOf("Matériaux") }
         var desc by remember { mutableStateOf("") }
         var amountDzd by remember { mutableStateOf("") }
+        var tvaText by remember { mutableStateOf("") }
         var formError by remember { mutableStateOf("") }
         FormDialogShell(
             title = "Nouvelle dépense",
             subtitle = "Soumise au flux de validation interne.",
             confirmLabel = if (busy) "Envoi…" else "Enregistrer",
-            confirmEnabled = desc.trim().length >= 2 && (amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            confirmEnabled = desc.trim().length >= 2 && (amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) in 0.0..100.0),
             busy = busy,
             onConfirm = {
                 val minor = ((amountDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                val tvaBps = (((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) * 100.0).toInt()).coerceIn(0, 10000)
                 busy = true
                 scope.launch {
-                    runCatching { api.createExpense(category, desc, minor, LocalDate.now().toString()) }
+                    runCatching { api.createExpense(category, desc, minor, LocalDate.now().toString(), tvaBps) }
                         .onSuccess { showExpenseModal = false; onMessage("Dépense enregistrée."); load() }
                         .onFailure { formError = it.message ?: "Erreur d’enregistrement." }
                     busy = false
@@ -329,6 +331,7 @@ internal fun FinanceScreen(
         ) {
             OutlinedTextField(value = category, onValueChange = { category = it }, label = { Text("Catégorie") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = desc, onValueChange = { desc = it; formError = "" }, label = { Text("Description") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
+            OutlinedTextField(value = tvaText, onValueChange = { tvaText = it }, label = { Text("TVA % (à confirmer)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(
                 value = amountDzd,
                 onValueChange = { amountDzd = it },
@@ -348,19 +351,19 @@ internal fun FinanceScreen(
         var desc by remember { mutableStateOf("") }
         var qtyText by remember { mutableStateOf("1") }
         var unitPriceDzd by remember { mutableStateOf("") }
-        var tvaText by remember { mutableStateOf("19") }
+        var tvaText by remember { mutableStateOf("") }
         var formError by remember { mutableStateOf("") }
         val today = LocalDate.now()
         FormDialogShell(
             title = if (docType == "QUOTE") "Nouveau devis" else "Nouvelle facture",
             subtitle = "Calcul HT / TVA / TTC effectué côté serveur.",
             confirmLabel = if (busy) "Création…" else "Créer",
-            confirmEnabled = selectedCustomerId.isNotBlank() && desc.trim().length >= 2 && (unitPriceDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            confirmEnabled = selectedCustomerId.isNotBlank() && desc.trim().length >= 2 && (unitPriceDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) in 0.0..100.0),
             busy = busy,
             onConfirm = {
                 val qty = (qtyText.replace(',', '.').toDoubleOrNull() ?: 1.0).coerceAtLeast(0.01)
                 val unitMinor = ((unitPriceDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
-                val tvaBps = ((tvaText.replace(',', '.').toDoubleOrNull() ?: 19.0) * 100.0).toInt().coerceIn(0, 10000)
+                val tvaBps = ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) * 100.0).toInt().coerceIn(0, 10000)
                 busy = true
                 scope.launch {
                     runCatching {
@@ -688,6 +691,13 @@ internal fun StockScreen(
                             StatusBadge(label, tone)
                         }
                         Text(p.name, color = RvtTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                        if (p.warehouseBalances.isNotEmpty()) {
+                            Text(
+                                p.warehouseBalances.joinToString(" · ") { "${it.warehouse}: ${it.availableQty} ${p.unit}" },
+                                color = RvtTextSecondary,
+                                fontSize = 10.sp
+                            )
+                        }
                         Text(
                             "Dispo : ${p.availableQty} ${p.unit} (seuil ${p.minQty}) · ${formatDzd(p.unitCostMinor)}",
                             color = RvtTextSecondary,
@@ -728,6 +738,7 @@ internal fun StockScreen(
                             Text(m.productName, color = RvtTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             StatusBadge("${moveKindFr(m.kind)} (${m.quantity})", tone)
                         }
+                        Text("Entrepôt : ${m.warehouse ?: "—"}", color = RvtTextSecondary, fontSize = 11.sp)
                         Text(m.reason, color = RvtTextSecondary, fontSize = 12.sp)
                         Text("${m.createdBy} · ${m.createdAt.take(10)}", color = RvtTextSecondary, fontSize = 11.sp)
                     }
@@ -770,19 +781,22 @@ internal fun StockScreen(
     }
 
     moveTarget?.let { prod ->
-        var kind by remember { mutableStateOf("OUT") }
-        var qty by remember { mutableStateOf("1") }
-        var reason by remember { mutableStateOf("") }
+        val movementWarehouses = prod.warehouseBalances.map { it.warehouse }.ifEmpty { listOf(prod.warehouse) }
+        var warehouse by remember(prod.id) { mutableStateOf(movementWarehouses.firstOrNull() ?: prod.warehouse) }
+        var kind by remember(prod.id) { mutableStateOf("OUT") }
+        var qty by remember(prod.id) { mutableStateOf("1") }
+        var reason by remember(prod.id) { mutableStateOf("") }
+        val selectedWarehouseQty = prod.warehouseBalances.firstOrNull { it.warehouse == warehouse }?.availableQty ?: prod.availableQty
         FormDialogShell(
             title = "Mouvement de stock",
-            subtitle = "${prod.name} (${prod.availableQty} ${prod.unit} dispo)",
+            subtitle = "${prod.name} — $warehouse ($selectedWarehouseQty ${prod.unit} dispo)",
             confirmLabel = if (busy) "Validation…" else "Valider",
-            confirmEnabled = (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && reason.trim().length >= 2,
+            confirmEnabled = (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && reason.trim().length >= 2 && (kind == "IN" || (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) <= selectedWarehouseQty),
             busy = busy,
             onConfirm = {
                 busy = true
                 scope.launch {
-                    runCatching { api.createStockMovement(prod.id, kind, qty.replace(',', '.').toDouble(), reason) }
+                    runCatching { api.createStockMovement(prod.id, warehouse, kind, qty.replace(',', '.').toDouble(), reason) }
                         .onSuccess { moveTarget = null; onMessage("Mouvement enregistré."); load() }
                         .onFailure { onError(it) }
                     busy = false
@@ -790,6 +804,8 @@ internal fun StockScreen(
             },
             onDismiss = { moveTarget = null }
         ) {
+            Text("Entrepôt concerné", color = RvtTextSecondary, fontSize = 11.sp)
+            ModuleFilterChips(movementWarehouses.map { it to it }, warehouse) { warehouse = it }
             ModuleFilterChips(listOf("IN" to "Entrée", "OUT" to "Sortie", "RESERVE" to "Réserver"), kind) { kind = it }
             OutlinedTextField(
                 value = qty,
@@ -805,20 +821,23 @@ internal fun StockScreen(
     }
 
     transferTarget?.let { prod ->
+        val sourceWarehouses = prod.warehouseBalances.filter { it.availableQty > 0.0 }.map { it.warehouse }.ifEmpty { listOf(prod.warehouse) }
+        var fromWarehouse by remember(prod.id) { mutableStateOf(sourceWarehouses.firstOrNull() ?: prod.warehouse) }
         var toWarehouse by remember(prod.id) { mutableStateOf("") }
         var qty by remember(prod.id) { mutableStateOf("1") }
         var reason by remember(prod.id) { mutableStateOf("Transfert entre dépôts") }
         var formError by remember(prod.id) { mutableStateOf("") }
+        val sourceAvailable = prod.warehouseBalances.firstOrNull { it.warehouse == fromWarehouse }?.availableQty ?: prod.availableQty
         FormDialogShell(
             title = "Transférer — ${prod.name}",
-            subtitle = "Origine : ${prod.warehouse} (${prod.availableQty} ${prod.unit})",
+            subtitle = "Origine : $fromWarehouse ($sourceAvailable ${prod.unit})",
             confirmLabel = if (busy) "Transfert…" else "Transférer",
-            confirmEnabled = toWarehouse.trim().length >= 2 && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            confirmEnabled = toWarehouse.trim().length >= 2 && toWarehouse.trim().lowercase() != fromWarehouse.lowercase() && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) <= sourceAvailable,
             busy = busy,
             onConfirm = {
                 busy = true
                 scope.launch {
-                    runCatching { api.createStockTransfer(prod.id, toWarehouse, qty.replace(',', '.').toDouble(), reason) }
+                    runCatching { api.createStockTransfer(prod.id, fromWarehouse, toWarehouse, qty.replace(',', '.').toDouble(), reason) }
                         .onSuccess { transferTarget = null; onMessage("Transfert enregistré."); load() }
                         .onFailure { formError = it.message ?: "Impossible d’effectuer le transfert." }
                     busy = false
@@ -826,6 +845,8 @@ internal fun StockScreen(
             },
             onDismiss = { transferTarget = null }
         ) {
+            Text("Entrepôt d’origine", color = RvtTextSecondary, fontSize = 11.sp)
+            ModuleFilterChips(sourceWarehouses.map { it to it }, fromWarehouse) { fromWarehouse = it; formError = "" }
             OutlinedTextField(value = toWarehouse, onValueChange = { toWarehouse = it; formError = "" }, label = { Text("Dépôt / entrepôt de destination") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Quantité (${prod.unit})") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             OutlinedTextField(value = reason, onValueChange = { reason = it }, label = { Text("Motif") }, singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
@@ -839,16 +860,18 @@ internal fun StockScreen(
         var productId by remember(products) { mutableStateOf(products.firstOrNull()?.id ?: "") }
         var qty by remember { mutableStateOf("10") }
         var unitCostDzd by remember { mutableStateOf("") }
+        var tvaText by remember { mutableStateOf("") }
         var formError by remember { mutableStateOf("") }
         val expected = LocalDate.now().plusDays(7).toString()
         FormDialogShell(
             title = "Nouveau bon de commande",
             subtitle = "La réception alimentera automatiquement le stock et les dépenses.",
             confirmLabel = if (busy) "Création…" else "Créer la commande",
-            confirmEnabled = supplierId.isNotBlank() && productId.isNotBlank() && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0,
+            confirmEnabled = supplierId.isNotBlank() && productId.isNotBlank() && (qty.replace(',', '.').toDoubleOrNull() ?: 0.0) > 0 && (unitCostDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) >= 0 && ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) in 0.0..100.0),
             busy = busy,
             onConfirm = {
                 val unitMinor = ((unitCostDzd.replace(',', '.').toDoubleOrNull() ?: 0.0) * 100.0).toLong()
+                val tvaBps = ((tvaText.replace(',', '.').toDoubleOrNull() ?: -1.0) * 100.0).toInt().coerceIn(0, 10000)
                 busy = true
                 scope.launch {
                     runCatching {
@@ -857,7 +880,8 @@ internal fun StockScreen(
                             productId = productId,
                             quantity = qty.replace(',', '.').toDouble(),
                             unitCostMinor = unitMinor,
-                            expectedDate = expected
+                            expectedDate = expected,
+                            tvaRateBps = tvaBps
                         )
                     }
                         .onSuccess { showCreatePo = false; onMessage("Bon de commande créé."); load() }
@@ -881,6 +905,7 @@ internal fun StockScreen(
                 OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Quantité") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
                 OutlinedTextField(value = unitCostDzd, onValueChange = { unitCostDzd = it }, label = { Text("PU HT (DZD)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f), colors = rvtInputColors())
             }
+            OutlinedTextField(value = tvaText, onValueChange = { tvaText = it }, label = { Text("TVA % (à confirmer)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth(), colors = rvtInputColors())
             if (formError.isNotBlank()) Text(formError, color = RvtDanger, fontSize = 11.5.sp)
         }
     }

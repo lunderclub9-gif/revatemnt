@@ -166,6 +166,65 @@ after(() => {
 });
 
 describe('Server-side multi-company isolation', () => {
+  it('rejects purchase orders that reference suppliers or products from another company', async () => {
+    const db = dbMod.getDb();
+    const now = new Date().toISOString();
+    const supplierA = 'mc-supplier-alpha';
+    const supplierB = 'mc-supplier-beta';
+    const productA = 'mc-product-alpha';
+    const productB = 'mc-product-beta';
+
+    const insertSupplier = db.prepare(
+      'INSERT INTO partners (id, kind, code, name, created_at, company_id) VALUES (?, \'SUPPLIER\', ?, ?, ?, ?)'
+    );
+    insertSupplier.run(supplierA, 'MC-SUP-A', 'Supplier Alpha', now, 'default');
+    insertSupplier.run(supplierB, 'MC-SUP-B', 'Supplier Beta', now, companyBId);
+
+    const insertProduct = db.prepare(
+      `INSERT INTO stock_products
+       (id, sku, name, category, unit, warehouse, available_qty, reserved_qty, min_qty, unit_cost_minor, consumption_per_m2, coats_default, company_id)
+       VALUES (?, ?, ?, 'Test', 'unit', 'Main', 10, 0, 0, 100, 0, 1, ?)`
+    );
+    insertProduct.run(productA, 'MC-PRD-A', 'Product Alpha', 'default');
+    insertProduct.run(productB, 'MC-PRD-B', 'Product Beta', companyBId);
+
+    const switched = await apiJson('POST', '/api/companies/switch', { companyId: companyBId }, ownerToken);
+    assert.equal(switched.status, 200);
+
+    const foreignSupplier = await apiJson('POST', '/api/stock/purchase-orders', {
+      supplierId: supplierA,
+      productId: productB,
+      quantity: 1,
+      unitCostMinor: 100,
+      tvaRateBps: 0,
+      expectedDate: '2026-12-31',
+    }, ownerToken);
+    assert.equal(foreignSupplier.status, 404);
+
+    const foreignProduct = await apiJson('POST', '/api/stock/purchase-orders', {
+      supplierId: supplierB,
+      productId: productA,
+      quantity: 1,
+      unitCostMinor: 100,
+      tvaRateBps: 0,
+      expectedDate: '2026-12-31',
+    }, ownerToken);
+    assert.equal(foreignProduct.status, 404);
+
+    const validOrder = await apiJson('POST', '/api/stock/purchase-orders', {
+      supplierId: supplierB,
+      productId: productB,
+      quantity: 1,
+      unitCostMinor: 100,
+      tvaRateBps: 0,
+      expectedDate: '2026-12-31',
+    }, ownerToken);
+    assert.equal(validOrder.status, 201);
+
+    const restored = await apiJson('POST', '/api/companies/switch', { companyId: 'default' }, ownerToken);
+    assert.equal(restored.status, 200);
+  });
+
   it('blocks non-OWNER company creation and unauthorized cross-company session switching', async () => {
     const deniedCreate = await apiJson('POST', '/api/companies', { name: 'Pirate SAS' }, accountantAToken);
     assert.equal(deniedCreate.status, 403);

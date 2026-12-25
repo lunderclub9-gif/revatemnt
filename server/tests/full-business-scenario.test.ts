@@ -201,6 +201,70 @@ describe('10-scenario real end-to-end ERP integration', () => {
     assert.ok(updatedPrj.actualCostMinor >= 23_800_00, `Expected project actual cost >= 2380000, got ${updatedPrj.actualCostMinor}`);
   });
 
+  it('3b. Moves partial stock quantities between warehouses without changing company totals', async () => {
+    const first = await apiJson('POST', '/api/stock/transfers', {
+      productId,
+      toWarehouse: 'Dépôt Oran',
+      quantity: 4,
+      reason: 'Transfert partiel de contrôle',
+    });
+    assert.equal(first.status, 201);
+
+    let stock = await apiJson('GET', '/api/stock');
+    let product = stock.data.products.find((p: { id: string }) => p.id === productId);
+    assert.equal(product.availableQty, 25, 'A transfer must preserve the company-wide available quantity');
+    const oran = product.warehouseBalances.find((b: { warehouse: string }) => b.warehouse === 'Dépôt Oran');
+    const alger = product.warehouseBalances.find((b: { warehouse: string }) => b.warehouse === 'Dépôt Alger');
+    assert.equal(alger.availableQty, 21);
+    assert.equal(oran.availableQty, 4);
+
+    const second = await apiJson('POST', '/api/stock/transfers', {
+      productId,
+      fromWarehouse: 'Dépôt Oran',
+      toWarehouse: 'Dépôt Tizi Ouzou',
+      quantity: 2,
+      reason: 'Transfert depuis dépôt secondaire',
+    });
+    assert.equal(second.status, 201);
+
+    const rejected = await apiJson('POST', '/api/stock/transfers', {
+      productId,
+      fromWarehouse: 'Dépôt Oran',
+      toWarehouse: 'Dépôt Béjaïa',
+      quantity: 3,
+      reason: 'Ne doit pas dépasser le solde',
+    });
+    assert.equal(rejected.status, 409);
+
+    stock = await apiJson('GET', '/api/stock');
+    product = stock.data.products.find((p: { id: string }) => p.id === productId);
+    assert.equal(product.availableQty, 25);
+    const balances = new Map(product.warehouseBalances.map((b: { warehouse: string; availableQty: number }) => [b.warehouse, b.availableQty]));
+    assert.equal(balances.get('Dépôt Alger'), 21);
+    assert.equal(balances.get('Dépôt Oran'), 2);
+    assert.equal(balances.get('Dépôt Tizi Ouzou'), 2);
+    assert.equal(balances.get('Dépôt Béjaïa') || 0, 0);
+  });
+
+  it('3c. Applies stock movements to the selected secondary warehouse', async () => {
+    const movement = await apiJson('POST', '/api/stock/movements', {
+      productId,
+      warehouse: 'Dépôt Tizi Ouzou',
+      kind: 'OUT',
+      quantity: 1,
+      reason: 'Sortie depuis dépôt secondaire',
+    });
+    assert.equal(movement.status, 201);
+
+    const stock = await apiJson('GET', '/api/stock');
+    const product = stock.data.products.find((p: { id: string }) => p.id === productId);
+    assert.equal(product.availableQty, 24);
+    const tizi = product.warehouseBalances.find((b: { warehouse: string }) => b.warehouse === 'Dépôt Tizi Ouzou');
+    assert.equal(tizi.availableQty, 1);
+    const lastMovement = stock.data.movements.find((m: { id: string }) => m.id === movement.data.id);
+    assert.equal(lastMovement.warehouse, 'Dépôt Tizi Ouzou');
+  });
+
   it('4. Pays supplier partially and updates outstanding balance', async () => {
     const pay = await apiJson('POST', '/api/finance/supplier-payments', {
       supplierId,
@@ -346,6 +410,19 @@ describe('10-scenario real end-to-end ERP integration', () => {
       reconciled: true,
     });
     assert.equal(t3.status, 200);
+
+    // A statement dated before all three movements must use the opening balance
+    // and must not consume later-dated reconciled entries.
+    const historical = await apiJson('POST', '/api/finance/reconciliations', {
+      accountId,
+      statementDate: `${periodKey}-12`,
+      statementBalanceMinor: OPENING_BALANCE_MINOR,
+      notes: 'Contrôle de coupure historique',
+    });
+    assert.equal(historical.status, 201);
+    assert.equal(historical.data.bookBalanceMinor, OPENING_BALANCE_MINOR);
+    assert.equal(historical.data.differenceMinor, 0);
+    assert.equal(historical.data.reconciledCount, 0);
 
     // Save balanced reconciliation snapshot
     const rec = await apiJson('POST', '/api/finance/reconciliations', {

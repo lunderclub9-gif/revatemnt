@@ -128,7 +128,7 @@ describe('Clean production installation (zero demo data)', () => {
     assert.ok(company);
     assert.equal(company.company_name, '');
     assert.equal(company.currency, 'DZD');
-    assert.equal(Number(company.default_tva_bps), 1900);
+    assert.equal(Number(company.default_tva_bps), 0, 'A clean install must not assume a statutory TVA rate');
     assert.equal(company.default_language, 'fr');
 
     const rulesCount = Number((db.prepare('SELECT COUNT(*) AS cnt FROM notification_rules').get() as { cnt: number }).cnt);

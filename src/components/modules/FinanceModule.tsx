@@ -68,7 +68,7 @@ export function FinanceModule({
     return d.toISOString().slice(0, 10);
   });
   const [lines, setLines] = useState([
-    { description: '', quantity: 1, unit: 'm²', unitPriceDzd: 0, tvaRateBps: 1900 },
+    { description: '', quantity: 1, unit: 'm²', unitPriceDzd: 0, tvaRateBps: -1 },
   ]);
 
   const [payModal, setPayModal] = useState<Invoice | null>(null);
@@ -82,7 +82,7 @@ export function FinanceModule({
   const [expDesc, setExpDesc] = useState('');
   const [expProjectId, setExpProjectId] = useState('');
   const [expAmountHtDzd, setExpAmountHtDzd] = useState('');
-  const [expTvaBps, setExpTvaBps] = useState('1900');
+  const [expTvaBps, setExpTvaBps] = useState('');
   const [expDate, setExpDate] = useState(() => new Date().toISOString().slice(0, 10));
 
   const [accModalOpen, setAccModalOpen] = useState(false);
@@ -142,13 +142,17 @@ export function FinanceModule({
       quantity: Math.max(0, Number(l.quantity) || 0),
       unit: l.unit,
       unitPriceMinor: Math.round(Math.max(0, Number(l.unitPriceDzd) || 0) * 100),
-      tvaRateBps: Number(l.tvaRateBps),
+      tvaRateBps: Math.max(0, Number(l.tvaRateBps)),
     }))
   );
 
   async function handleCreateInvoice(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (lines.some((line) => line.tvaRateBps < 0 || line.tvaRateBps > 10000)) {
+      setError('Veuillez saisir un taux TVA explicite pour chaque ligne (0 à 100 %).');
+      return;
+    }
     try {
       await apiRequest('/api/finance/invoices', {
         method: 'POST',
@@ -202,6 +206,10 @@ export function FinanceModule({
   async function handleCreateExpense(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (expTvaBps.trim() === '' || !Number.isFinite(Number(expTvaBps)) || Number(expTvaBps) < 0 || Number(expTvaBps) > 100) {
+      setError('Veuillez saisir un taux TVA explicite entre 0 et 100 %.');
+      return;
+    }
     try {
       const res = await apiRequest<{ reference: string }>('/api/finance/expenses', {
         method: 'POST',
@@ -210,7 +218,7 @@ export function FinanceModule({
           description: expDesc,
           projectId: expProjectId || null,
           amountHtMinor: Math.round(Number(expAmountHtDzd) * 100),
-          tvaRateBps: Number(expTvaBps),
+          tvaRateBps: Math.round(Number(expTvaBps) * 100),
           expenseDate: expDate,
         }),
       });
@@ -838,15 +846,17 @@ export function FinanceModule({
                 </div>
                 <div className="sm:col-span-2">
                   <Field label={idx === 0 ? 'TVA' : ''}>
-                    <select
-                      value={line.tvaRateBps}
-                      onChange={(e) => setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, tvaRateBps: Number(e.target.value) } : l)))}
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.01"
+                      required
+                      placeholder="Taux %"
+                      value={line.tvaRateBps < 0 ? '' : String(line.tvaRateBps / 100)}
+                      onChange={(e) => setLines((prev) => prev.map((l, i) => (i === idx ? { ...l, tvaRateBps: e.target.value === '' ? -1 : Math.round(Number(e.target.value) * 100) } : l)))}
                       className={inputCls}
-                    >
-                      <option value={1900}>19%</option>
-                      <option value={900}>9%</option>
-                      <option value={0}>0%</option>
-                    </select>
+                    />
                   </Field>
                 </div>
                 <div className="sm:col-span-1">
@@ -867,7 +877,7 @@ export function FinanceModule({
               size="sm"
               variant="secondary"
               onClick={() =>
-                setLines((prev) => [...prev, { description: '', quantity: 1, unit: 'u', unitPriceDzd: 0, tvaRateBps: 1900 }])
+                setLines((prev) => [...prev, { description: '', quantity: 1, unit: 'u', unitPriceDzd: 0, tvaRateBps: -1 }])
               }
             >
               <Plus className="h-3.5 w-3.5" />
@@ -988,15 +998,11 @@ export function FinanceModule({
               <input type="number" step="0.01" min="0.01" required value={expAmountHtDzd} onChange={(e) => setExpAmountHtDzd(e.target.value)} className={inputCls} />
             </Field>
             <Field label="Taux TVA">
-              <select value={expTvaBps} onChange={(e) => setExpTvaBps(e.target.value)} className={inputCls}>
-                <option value="1900">19%</option>
-                <option value="900">9%</option>
-                <option value="0">0%</option>
-              </select>
+              <input type="number" min="0" max="100" step="0.01" required placeholder="Taux en %" value={expTvaBps} onChange={(e) => setExpTvaBps(e.target.value)} className={inputCls} />
             </Field>
           </div>
           {Number(expAmountHtDzd) > 0 && (() => {
-            const c = computeLineAmounts(1, Math.round(Number(expAmountHtDzd) * 100), Number(expTvaBps));
+            const c = computeLineAmounts(1, Math.round(Number(expAmountHtDzd) * 100), Math.round(Number(expTvaBps) * 100));
             return (
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-3.5 flex flex-wrap justify-end gap-5 text-xs">
                 <span>HT : <CurrencyText minorUnits={c.lineHtMinor} className="font-semibold" /></span>

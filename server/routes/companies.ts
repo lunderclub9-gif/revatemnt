@@ -17,7 +17,7 @@ function mapCompany(r: Record<string, unknown>) {
     nis: String(r.nis || ''),
     aiNumber: String(r.ai_number || ''),
     currency: String(r.currency || 'DZD'),
-    defaultTvaBps: Number(r.default_tva_bps ?? 1900),
+    defaultTvaBps: Number(r.default_tva_bps ?? 0),
     isActive: Number(r.is_active) === 1,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
@@ -57,7 +57,7 @@ const createCompanySchema = z.object({
   nis: z.string().trim().max(64).optional().default(''),
   aiNumber: z.string().trim().max(64).optional().default(''),
   currency: z.string().trim().min(3).max(8).default('DZD'),
-  defaultTvaBps: z.number().int().min(0).max(10000).default(1900),
+  defaultTvaBps: z.number().int().min(0).max(10000).default(0),
 });
 
 companiesRouter.post('/companies', (req, res) => {

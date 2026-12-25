@@ -18,16 +18,29 @@ import {
   inputCls,
 } from '../ui/Primitives';
 
+interface StockTransfer {
+  id: string;
+  productId: string;
+  productName: string;
+  fromWarehouse: string;
+  toWarehouse: string;
+  quantity: number;
+  reason: string;
+  createdBy: string;
+  createdAt: string;
+}
+
 interface StockData {
   products: StockProduct[];
   movements: StockMovement[];
   purchaseOrders: PurchaseOrder[];
+  transfers: StockTransfer[];
 }
 
 export function StockModule({ role }: { role: RoleKey }) {
   const [data, setData] = useState<StockData | null>(null);
   const [suppliers, setSuppliers] = useState<Partner[]>([]);
-  const [tab, setTab] = useState<'products' | 'movements' | 'orders'>('products');
+  const [tab, setTab] = useState<'products' | 'movements' | 'orders' | 'transfers'>('products');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -40,6 +53,14 @@ export function StockModule({ role }: { role: RoleKey }) {
   const [moveKind, setMoveKind] = useState<'IN' | 'OUT' | 'RESERVE'>('OUT');
   const [moveQty, setMoveQty] = useState('5');
   const [moveReason, setMoveReason] = useState('');
+  const [moveWarehouse, setMoveWarehouse] = useState('');
+
+  const [transferOpen, setTransferOpen] = useState(false);
+  const [transferProductId, setTransferProductId] = useState('');
+  const [transferFromWarehouse, setTransferFromWarehouse] = useState('');
+  const [transferToWarehouse, setTransferToWarehouse] = useState('');
+  const [transferQty, setTransferQty] = useState('1');
+  const [transferReason, setTransferReason] = useState('Transfert entre dépôts');
 
   // Add / Edit Product modal
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -62,7 +83,7 @@ export function StockModule({ role }: { role: RoleKey }) {
   const [poProductId, setPoProductId] = useState('');
   const [poQty, setPoQty] = useState('20');
   const [poUnitCostDzd, setPoUnitCostDzd] = useState('0');
-  const [poTvaBps, setPoTvaBps] = useState('1900');
+  const [poTvaBps, setPoTvaBps] = useState('');
   const [poExpectedDate, setPoExpectedDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 14);
@@ -182,6 +203,10 @@ export function StockModule({ role }: { role: RoleKey }) {
   async function handleCreatePO(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (poTvaBps.trim() === '' || !Number.isFinite(Number(poTvaBps)) || Number(poTvaBps) < 0 || Number(poTvaBps) > 100) {
+      setError('Veuillez saisir un taux TVA explicite entre 0 et 100 %.');
+      return;
+    }
     try {
       const res = await apiRequest<{ number: string }>('/api/stock/purchase-orders', {
         method: 'POST',
@@ -190,7 +215,7 @@ export function StockModule({ role }: { role: RoleKey }) {
           productId: poProductId,
           quantity: Number(poQty),
           unitCostMinor: Math.round((Number(poUnitCostDzd) || 0) * 100),
-          tvaRateBps: Number(poTvaBps),
+          tvaRateBps: Math.round(Number(poTvaBps) * 100),
           expectedDate: poExpectedDate,
         }),
       });
@@ -203,6 +228,46 @@ export function StockModule({ role }: { role: RoleKey }) {
     }
   }
 
+  async function handleTransfer(e: React.FormEvent) {
+    e.preventDefault();
+    const product = data?.products.find((p) => p.id === transferProductId);
+    if (!product) {
+      setError('Article introuvable.');
+      return;
+    }
+    const quantity = Number(transferQty);
+    const sourceBalance = product.warehouseBalances?.find((b) => b.warehouse === transferFromWarehouse);
+    const sourceAvailable = sourceBalance?.availableQty ?? (transferFromWarehouse === product.warehouse ? product.availableQty : 0);
+    if (transferToWarehouse.trim().length < 2 || transferToWarehouse.trim().toLowerCase() === transferFromWarehouse.trim().toLowerCase()) {
+      setError('Choisissez un entrepôt de destination différent de l’origine.');
+      return;
+    }
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > sourceAvailable) {
+      setError('La quantité dépasse le stock disponible dans l’entrepôt source.');
+      return;
+    }
+    setError(null);
+    try {
+      await apiRequest('/api/stock/transfers', {
+        method: 'POST',
+        body: JSON.stringify({
+          productId: product.id,
+          fromWarehouse: transferFromWarehouse,
+          toWarehouse: transferToWarehouse.trim(),
+          quantity,
+          reason: transferReason.trim(),
+        }),
+      });
+      setTransferOpen(false);
+      setTransferToWarehouse('');
+      setTransferQty('1');
+      setNotice(`Transfert de ${quantity} ${product.unit} enregistré vers ${transferToWarehouse.trim()}.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erreur lors du transfert.');
+    }
+  }
+
   async function handleMovement(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
@@ -211,6 +276,7 @@ export function StockModule({ role }: { role: RoleKey }) {
         method: 'POST',
         body: JSON.stringify({
           productId: moveProductId,
+          warehouse: moveWarehouse,
           kind: moveKind,
           quantity: Number(moveQty),
           reason: moveReason,
@@ -279,6 +345,8 @@ export function StockModule({ role }: { role: RoleKey }) {
   if (loading || !data) return <LoadingRows count={5} />;
 
   const calcProd = data.products.find((p) => p.id === calcProductId);
+  const moveProduct = data.products.find((p) => p.id === moveProductId);
+  const moveWarehouses = moveProduct?.warehouseBalances?.length ? moveProduct.warehouseBalances.map((b) => b.warehouse) : (moveProduct ? [moveProduct.warehouse] : []);
   const estimatedQty = calcProd
     ? estimateMaterialQuantity(Number(calcSurface || 0), calcProd.consumptionPerM2, Number(calcCoats || 1))
     : 0;
@@ -286,7 +354,7 @@ export function StockModule({ role }: { role: RoleKey }) {
   const poPreview = computeLineAmounts(
     Math.max(0, Number(poQty) || 0),
     Math.round(Math.max(0, Number(poUnitCostDzd) || 0) * 100),
-    Number(poTvaBps)
+    poTvaBps.trim() === '' ? 0 : Math.round(Number(poTvaBps) * 100)
   );
 
   return (
@@ -297,7 +365,12 @@ export function StockModule({ role }: { role: RoleKey }) {
         action={
           hasPermission(role, 'stock', 'create') && (
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" size="sm" onClick={() => setMoveOpen(true)} disabled={data.products.length === 0}>
+              <Button variant="secondary" size="sm" onClick={() => {
+                const first = data.products[0];
+                setMoveProductId(first?.id || '');
+                setMoveWarehouse(first?.warehouseBalances?.find((b) => b.availableQty > 0)?.warehouse || first?.warehouse || '');
+                setMoveOpen(true);
+              }} disabled={data.products.length === 0}>
                 <ArrowLeftRight className="h-3.5 w-3.5" />
                 <span>Mouvement</span>
               </Button>
@@ -378,6 +451,7 @@ export function StockModule({ role }: { role: RoleKey }) {
         {[
           { k: 'products', l: `Articles (${data.products.length})` },
           { k: 'movements', l: 'Mouvements' },
+          { k: 'transfers', l: `Transferts (${data.transfers.length})` },
           { k: 'orders', l: `Bons de commande (${data.purchaseOrders.length})` },
         ].map((t) => (
           <button
@@ -439,7 +513,7 @@ export function StockModule({ role }: { role: RoleKey }) {
                 <th className="px-4 py-3 font-medium text-right">Dispo / Réservé</th>
                 <th className="px-4 py-3 font-medium">Seuil</th>
                 <th className="px-5 py-3 font-medium text-right">Coût unitaire</th>
-                {(hasPermission(role, 'stock', 'edit') || hasPermission(role, 'stock', 'delete')) && (
+                {(hasPermission(role, 'stock', 'edit') || hasPermission(role, 'stock', 'delete') || hasPermission(role, 'stock', 'create')) && (
                   <th className="px-4 py-3 font-medium text-right">Actions</th>
                 )}
               </tr>
@@ -456,7 +530,16 @@ export function StockModule({ role }: { role: RoleKey }) {
                         {p.consumptionPerM2 > 0 && ` · ${p.consumptionPerM2} ${p.unit}/m²`}
                       </p>
                     </td>
-                    <td className="px-4 py-3.5 text-xs text-[var(--text-secondary)]">{p.warehouse}</td>
+                    <td className="px-4 py-3.5 text-xs text-[var(--text-secondary)]">
+                      <div>{p.warehouse}</div>
+                      {p.warehouseBalances && p.warehouseBalances.length > 1 && (
+                        <div className="mt-1 space-y-0.5 text-[10px] text-[var(--text-muted)]">
+                          {p.warehouseBalances.map((balance) => (
+                            <div key={balance.warehouse}>{balance.warehouse}: {balance.availableQty} {p.unit}</div>
+                          ))}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-4 py-3.5 text-right font-mono-tabular text-xs">
                       <span className={low ? 'text-[var(--danger)] font-semibold' : 'text-[var(--text-primary)]'}>
                         {p.availableQty}
@@ -469,9 +552,24 @@ export function StockModule({ role }: { role: RoleKey }) {
                     <td className="px-5 py-3.5 text-right text-xs">
                       <CurrencyText minorUnits={p.unitCostMinor} />
                     </td>
-                    {(hasPermission(role, 'stock', 'edit') || hasPermission(role, 'stock', 'delete')) && (
+                    {(hasPermission(role, 'stock', 'edit') || hasPermission(role, 'stock', 'delete') || hasPermission(role, 'stock', 'create')) && (
                       <td className="px-4 py-3.5 text-right">
                         <div className="inline-flex items-center gap-1">
+                          {hasPermission(role, 'stock', 'create') && (
+                            <Button size="sm" variant="ghost" aria-label={`Transférer ${p.name}`} onClick={() => {
+                              setTransferProductId(p.id);
+                              const source = p.warehouseBalances?.find((b) => b.availableQty > 0)?.warehouse || p.warehouse;
+                              setTransferFromWarehouse(source);
+                              setTransferToWarehouse('');
+                              setTransferQty('1');
+                              setTransferReason('Transfert entre dépôts');
+                              setError(null);
+                              setTransferOpen(true);
+                            }}>
+                              <ArrowLeftRight className="h-3.5 w-3.5" />
+                              <span>Transférer</span>
+                            </Button>
+                          )}
                           {hasPermission(role, 'stock', 'edit') && (
                             <Button
                               size="sm"
@@ -525,6 +623,7 @@ export function StockModule({ role }: { role: RoleKey }) {
             <thead>
               <tr className="border-b border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]">
                 <th className="px-5 py-3 font-medium">Article</th>
+                <th className="px-4 py-3 font-medium">Entrepôt</th>
                 <th className="px-4 py-3 font-medium">Type</th>
                 <th className="px-4 py-3 font-medium text-right">Qté</th>
                 <th className="px-4 py-3 font-medium">Motif</th>
@@ -535,6 +634,7 @@ export function StockModule({ role }: { role: RoleKey }) {
               {data.movements.map((m) => (
                 <tr key={m.id} className="hover:bg-[var(--bg-panel-elevated)]/35 transition-colors">
                   <td className="px-5 py-3 text-sm">{m.productName}</td>
+                  <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{m.warehouse || '—'}</td>
                   <td className="px-4 py-3 text-xs font-mono-tabular">{m.kind}</td>
                   <td className="px-4 py-3 text-right font-mono-tabular text-xs">{m.quantity}</td>
                   <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{m.reason}</td>
@@ -547,6 +647,38 @@ export function StockModule({ role }: { role: RoleKey }) {
                     Aucun mouvement enregistré.
                   </td>
                 </tr>
+              )}
+            </tbody>
+          </table>
+        </Panel>
+      )}
+
+      {tab === 'transfers' && (
+        <Panel className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b border-[var(--border-subtle)] text-xs text-[var(--text-secondary)]">
+                <th className="px-5 py-3 font-medium">Article</th>
+                <th className="px-4 py-3 font-medium">Origine</th>
+                <th className="px-4 py-3 font-medium">Destination</th>
+                <th className="px-4 py-3 font-medium text-right">Quantité</th>
+                <th className="px-4 py-3 font-medium">Motif</th>
+                <th className="px-5 py-3 font-medium">Date / Auteur</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--border-subtle)]">
+              {data.transfers.map((transfer) => (
+                <tr key={transfer.id} className="hover:bg-[var(--bg-panel-elevated)]/35 transition-colors">
+                  <td className="px-5 py-3 font-medium">{transfer.productName}</td>
+                  <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{transfer.fromWarehouse}</td>
+                  <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{transfer.toWarehouse}</td>
+                  <td className="px-4 py-3 text-right font-mono-tabular">{transfer.quantity}</td>
+                  <td className="px-4 py-3 text-xs text-[var(--text-secondary)]">{transfer.reason || '—'}</td>
+                  <td className="px-5 py-3 text-xs text-[var(--text-secondary)]">{new Date(transfer.createdAt).toLocaleString('fr-FR')} · {transfer.createdBy}</td>
+                </tr>
+              ))}
+              {data.transfers.length === 0 && (
+                <tr><td colSpan={6} className="px-5 py-10 text-center text-sm text-[var(--text-secondary)]">Aucun transfert enregistré.</td></tr>
               )}
             </tbody>
           </table>
@@ -710,11 +842,7 @@ export function StockModule({ role }: { role: RoleKey }) {
               <input type="number" step="0.01" min="0" required value={poUnitCostDzd} onChange={(e) => setPoUnitCostDzd(e.target.value)} className={inputCls} />
             </Field>
             <Field label="TVA">
-              <select value={poTvaBps} onChange={(e) => setPoTvaBps(e.target.value)} className={inputCls}>
-                <option value="1900">19%</option>
-                <option value="900">9%</option>
-                <option value="0">0%</option>
-              </select>
+              <input type="number" min="0" max="100" step="0.01" required placeholder="Taux en %" value={poTvaBps} onChange={(e) => setPoTvaBps(e.target.value)} className={inputCls} />
             </Field>
           </div>
           <Field label="Livraison prévue le">
@@ -732,11 +860,69 @@ export function StockModule({ role }: { role: RoleKey }) {
         </form>
       </Modal>
 
+      <Modal open={transferOpen} title="Transfert entre entrepôts" onClose={() => setTransferOpen(false)}>
+        <form onSubmit={handleTransfer} className="space-y-4">
+          <Field label="Article">
+            <select required value={transferProductId} onChange={(e) => {
+              const next = data.products.find((p) => p.id === e.target.value);
+              setTransferProductId(e.target.value);
+              setTransferFromWarehouse(next?.warehouseBalances?.find((b) => b.availableQty > 0)?.warehouse || next?.warehouse || '');
+            }} className={inputCls}>
+              {data.products.map((p) => <option key={p.id} value={p.id}>{p.name} — {p.availableQty} {p.unit}</option>)}
+            </select>
+          </Field>
+          {(() => {
+            const product = data.products.find((p) => p.id === transferProductId);
+            const sources = product?.warehouseBalances?.filter((b) => b.availableQty > 0) ?? [];
+            const fallback = product ? [{ warehouse: product.warehouse, availableQty: product.availableQty }] : [];
+            const options = sources.length ? sources : fallback;
+            const sourceAvailable = options.find((b) => b.warehouse === transferFromWarehouse)?.availableQty ?? 0;
+            return (
+              <>
+                <Field label="Entrepôt d’origine">
+                  <select required value={transferFromWarehouse} onChange={(e) => setTransferFromWarehouse(e.target.value)} className={inputCls}>
+                    {options.map((b) => <option key={b.warehouse} value={b.warehouse}>{b.warehouse} — {b.availableQty} {product?.unit}</option>)}
+                  </select>
+                </Field>
+                <p className="text-xs text-[var(--text-secondary)]">Disponible à l’origine : {sourceAvailable} {product?.unit}</p>
+              </>
+            );
+          })()}
+          <Field label="Entrepôt de destination">
+            <input required value={transferToWarehouse} onChange={(e) => setTransferToWarehouse(e.target.value)} className={inputCls} placeholder="Ex. Dépôt Oran" />
+          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Quantité">
+              <input type="number" step="0.1" min="0.1" required value={transferQty} onChange={(e) => setTransferQty(e.target.value)} className={inputCls} />
+            </Field>
+            <Field label="Motif">
+              <input value={transferReason} onChange={(e) => setTransferReason(e.target.value)} className={inputCls} />
+            </Field>
+          </div>
+          <div className="flex justify-end gap-3 pt-2">
+            <Button variant="ghost" onClick={() => setTransferOpen(false)}>Annuler</Button>
+            <Button type="submit" variant="primary">Valider le transfert</Button>
+          </div>
+        </form>
+      </Modal>
+
       <Modal open={moveOpen} title="Enregistrer un mouvement de stock" onClose={() => setMoveOpen(false)}>
         <form onSubmit={handleMovement} className="space-y-4">
           <Field label="Article">
-            <select value={moveProductId} onChange={(e) => setMoveProductId(e.target.value)} className={inputCls}>
+            <select value={moveProductId} onChange={(e) => {
+              const next = data.products.find((p) => p.id === e.target.value);
+              setMoveProductId(e.target.value);
+              setMoveWarehouse(next?.warehouseBalances?.find((b) => b.availableQty > 0)?.warehouse || next?.warehouse || '');
+            }} className={inputCls}>
               {data.products.map((p) => <option key={p.id} value={p.id}>{p.name} (dispo: {p.availableQty})</option>)}
+            </select>
+          </Field>
+          <Field label="Entrepôt concerné">
+            <select required value={moveWarehouse} onChange={(e) => setMoveWarehouse(e.target.value)} className={inputCls}>
+              {moveWarehouses.map((warehouse) => {
+                const balance = moveProduct?.warehouseBalances?.find((b) => b.warehouse === warehouse);
+                return <option key={warehouse} value={warehouse}>{warehouse} — {balance?.availableQty ?? moveProduct?.availableQty ?? 0} {moveProduct?.unit}</option>;
+              })}
             </select>
           </Field>
           <div className="grid gap-4 sm:grid-cols-2">

@@ -306,7 +306,7 @@ export function AdminModule({
     address: '',
     phone: '',
     email: '',
-    defaultTvaPct: '19',
+    defaultTvaPct: '',
     autoBackupEnabled: true,
     autoBackupIntervalHours: '24',
   };
@@ -385,7 +385,7 @@ export function AdminModule({
           address: ov.company.address,
           phone: ov.company.phone,
           email: ov.company.email,
-          defaultTvaPct: String((ov.company.defaultTvaBps || 1900) / 100),
+          defaultTvaPct: ov.company.defaultTvaBps > 0 ? String(ov.company.defaultTvaBps / 100) : '',
           autoBackupEnabled: ov.company.autoBackupEnabled !== false,
           autoBackupIntervalHours: String(ov.company.autoBackupIntervalHours || 24),
         };
@@ -1119,7 +1119,7 @@ export function AdminModule({
                       onChange={(e) => setCompanyForm({ ...companyForm, taxId: e.target.value })}
                     />
                   </Field>
-                  <Field label="TVA par défaut (%)">
+                  <Field label="TVA par défaut (facultatif, %)">
                     <input
                       type="number"
                       min="0"
@@ -1127,6 +1127,7 @@ export function AdminModule({
                       step="0.5"
                       disabled={!canManage}
                       className={`${inputCls} font-mono-tabular`}
+                      placeholder="Non configuré"
                       value={companyForm.defaultTvaPct}
                       onChange={(e) => setCompanyForm({ ...companyForm, defaultTvaPct: e.target.value })}
                     />
