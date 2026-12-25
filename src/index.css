@@ -368,8 +368,20 @@ textarea {
 
 select option,
 select optgroup {
-  color: #F5EFF1;
-  background-color: #1B131E;
+  color: #F5EFF1 !important;
+  background-color: #1B131E !important;
+}
+
+select option:checked,
+select option:hover,
+select option:focus {
+  color: #FFFFFF !important;
+  background-color: #7A1B46 !important;
+}
+
+select {
+  accent-color: #C43B7D;
+  color-scheme: dark;
 }
 
 select option:checked {
