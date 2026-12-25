@@ -1102,6 +1102,20 @@ function runMigrations(db: DatabaseSync): void {
       FOREIGN KEY (product_id) REFERENCES stock_products(id) ON DELETE CASCADE
     );
 
+    -- Per-warehouse balances are additive; legacy aggregate stock is copied once.
+    CREATE TABLE IF NOT EXISTS stock_warehouse_balances (
+      company_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      warehouse TEXT NOT NULL,
+      available_qty REAL NOT NULL DEFAULT 0 CHECK (available_qty >= 0),
+      reserved_qty REAL NOT NULL DEFAULT 0 CHECK (reserved_qty >= 0),
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (company_id, product_id, warehouse),
+      FOREIGN KEY (product_id) REFERENCES stock_products(id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS idx_stock_warehouse_balances_product
+      ON stock_warehouse_balances(company_id, product_id, warehouse);
+
     CREATE TABLE IF NOT EXISTS employee_attendance (
       id TEXT PRIMARY KEY,
       company_id TEXT NOT NULL DEFAULT 'default',
@@ -1214,6 +1228,14 @@ function runMigrations(db: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_bank_reconciliations_company_acc ON bank_reconciliations(company_id, account_id, statement_date DESC);
   `);
+
+  // One-time-compatible backfill: INSERT OR IGNORE preserves all existing balances.
+  db.prepare(
+    `INSERT OR IGNORE INTO stock_warehouse_balances
+       (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at)
+     SELECT COALESCE(company_id, 'default'), id, warehouse, available_qty, reserved_qty, ?
+     FROM stock_products`
+  ).run(new Date().toISOString());
 
   // Strictly additive integration columns on existing tables
   ensureColumn(db, 'purchase_orders', 'company_id', "TEXT NOT NULL DEFAULT 'default'");
