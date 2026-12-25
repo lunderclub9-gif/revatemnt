@@ -849,7 +849,7 @@ internal fun AdminScreen(
         var cAddr by remember(data.company) { mutableStateOf(data.company.address) }
         var cPhone by remember(data.company) { mutableStateOf(data.company.phone) }
         var cEmail by remember(data.company) { mutableStateOf(data.company.email) }
-        var cTva by remember(data.company) { mutableStateOf((data.company.defaultTvaBps / 100.0).toString()) }
+        var cTva by remember(data.company) { mutableStateOf(if (data.company.defaultTvaBps > 0) (data.company.defaultTvaBps / 100.0).toString() else "") }
         var cAuto by remember(data.company) { mutableStateOf(data.company.autoBackupEnabled) }
         var cHours by remember(data.company) { mutableStateOf(data.company.autoBackupIntervalHours.toString()) }
         var dialogError by remember { mutableStateOf("") }
