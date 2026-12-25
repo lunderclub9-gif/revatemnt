@@ -2,12 +2,14 @@
 
 > Release policy: **Do NOT tag or publish `1.3.0`** until all required server, web, Windows (`.exe`), and Android (`.apk`) verification gates pass.
 
-## Environment Reality Check (2026-12-25 — refreshed)
-- **GitHub repository**: Work is now committed through the GitHub integration on branch `fix/release-1.3.0-production-blockers`; PR **#42** is open as a draft against `main`.
-- **Local sandbox**: No local `.git` clone or native build toolchain is available in this session. CI is therefore the source of truth for TypeScript, server, Windows and Android builds.
-- **Latest fully observed verification before the final neutral-TVA follow-up commits**: Web/Server CI reported **128 tests passed, 0 failed**, TypeScript lint and production build succeeded; Windows clean-install build and Android unit/debug build also succeeded on earlier branch commits.
-- **Current branch**: Additional commits now include the neutral unconfigured TVA default and release documentation. CI for the current head is still pending; earlier green runs do not certify the latest head.
-- **Release status**: No v1.3.0 tag or public release exists yet. Do not publish until current-head checks, Windows installer verification, and signed Android release build succeed.
+## Environment Reality Check (2026-12-25 — final v1.3.0 verification)
+- **GitHub repository**: PR #42 was merged into `main` as commit `7c661a999cb0fabdb85fddc453ffb55cfad0531d`.
+- **Release**: `v1.3.0` is published and non-draft: https://github.com/lunderclub9-gif/revatemnt/releases/tag/v1.3.0
+- **Web/Server**: **129 tests passed, 0 failed**; lint, TypeScript, production build, and Supabase migration dry-run succeeded.
+- **Windows**: clean-install build, Tauri NSIS installer build, installer verification, and SHA-256 generation succeeded.
+- **Android**: unit tests and debug build succeeded; release signing secrets, keystore password, alias, and certificate were validated; signed release APK build and upload succeeded.
+- **Server**: production server update ZIP built and uploaded to the release.
+- **Local sandbox**: No local `.git` clone or native build toolchain was available; GitHub Actions provided the build and release evidence.
 
 ## Batch Log
 
@@ -84,9 +86,9 @@
 
 
 ### Batch 8 — 1.3.0 Release Candidate Fixes (PR #42)
-- **Status**: `IN_PROGRESS — current-head CI pending`
+- **Status**: `COMPLETED — v1.3.0 published`
 - **Branch**: `fix/release-1.3.0-production-blockers`
-- **PR**: https://github.com/lunderclub9-gif/revatemnt/pull/42 (draft; not merged).
+- **PR**: https://github.com/lunderclub9-gif/revatemnt/pull/42 (merged).
 - **Version manifests**: `package.json`, Tauri, Cargo and Android set to `1.3.0`; Android `versionCode=130`. Release notes, installation guide and server update guide for 1.3.0 added.
 - **Stock multi-warehouse**:
   - Added additive `stock_warehouse_balances` table and one-time-compatible backfill from existing `stock_products` balances.
@@ -109,5 +111,5 @@
   - Invoice PDF export now includes detailed line descriptions, quantities, unit, unit price, TVA rate, HT/TVA/TTC amounts and pagination.
   - It remains an operational document and explicitly warns that legal invoice compliance must be checked separately.
 - **Tests added**: partial warehouse transfer/insufficient source stock, movement from a secondary warehouse, historical bank cutoff, and cross-company purchase-order reference checks.
-- **Observed CI evidence**: a branch run on commit `026f846` reported 128/128 Web/Server tests, lint, production build and Windows clean-install checks green; Android and Windows build checks passed on earlier branch commit `218c1ad`. The latest neutral-TVA follow-up commits have fresh CI queued and must be rechecked.
-- **Publication gate**: signed Android release APK, Windows NSIS installer and production server bundle must be generated from the final merged `main` commit. No tag or release has been created.
+- **Final CI evidence**: merged release commit passed 129/129 Web/Server tests, Windows clean-install build, Android unit tests/debug build, and Windows NSIS installer verification. The official release workflow also passed version validation, built and verified the signed Android APK, built and verified the Windows installer, and uploaded the server update bundle.
+- **Publication result**: GitHub Release `v1.3.0` published with Windows EXE, signed Android APK, server ZIP, installation/update guides, and SHA-256 manifest.
