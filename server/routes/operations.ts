@@ -1661,28 +1661,42 @@ operationsRouter.post('/stock/movements', requirePermission('stock', 'create'), 
       res.status(404).json({ error: 'Article introuvable.' });
       return;
     }
-    let avail = Number(prod.available_qty);
-    let reserved = Number(prod.reserved_qty);
-    if (parsed.data.kind === 'IN') avail += parsed.data.quantity;
-    if (parsed.data.kind === 'OUT') {
-      if (avail < parsed.data.quantity) {
+    const warehouse = String(prod.warehouse);
+    db.prepare(
+      'INSERT OR IGNORE INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(companyId, parsed.data.productId, warehouse, Number(prod.available_qty), Number(prod.reserved_qty), now);
+    const balance = db.prepare(
+      'SELECT available_qty, reserved_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ? AND warehouse = ?'
+    ).get(companyId, parsed.data.productId, warehouse) as { available_qty: number; reserved_qty: number };
+    let warehouseAvailable = Number(balance.available_qty);
+    let warehouseReserved = Number(balance.reserved_qty);
+    if (parsed.data.kind === 'IN') warehouseAvailable += parsed.data.quantity;
+    if (parsed.data.kind === 'OUT' || parsed.data.kind === 'RESERVE') {
+      if (warehouseAvailable < parsed.data.quantity) {
         db.exec('ROLLBACK;');
-        res.status(409).json({ error: 'Stock disponible insuffisant pour cette sortie.' });
+        res.status(409).json({ error: 'Stock disponible insuffisant dans l’entrepôt principal de l’article.' });
         return;
       }
-      avail -= parsed.data.quantity;
+      warehouseAvailable -= parsed.data.quantity;
+      if (parsed.data.kind === 'RESERVE') warehouseReserved += parsed.data.quantity;
     }
-    if (parsed.data.kind === 'RESERVE') {
-      if (avail < parsed.data.quantity) {
+    if (parsed.data.kind === 'ADJUST') warehouseAvailable = parsed.data.quantity;
+    db.prepare(
+      'UPDATE stock_warehouse_balances SET available_qty = ?, reserved_qty = ?, updated_at = ? WHERE company_id = ? AND product_id = ? AND warehouse = ?'
+    ).run(warehouseAvailable, warehouseReserved, now, companyId, parsed.data.productId, warehouse);
+    const totals = db.prepare(
+      'SELECT COALESCE(SUM(available_qty), 0) AS available_qty, COALESCE(SUM(reserved_qty), 0) AS reserved_qty FROM stock_warehouse_balances WHERE company_id = ? AND product_id = ?'
+    ).get(companyId, parsed.data.productId) as { available_qty: number; reserved_qty: number };
+    const avail = Number(totals.available_qty);
+    const reserved = Number(totals.reserved_qty);
+    if (parsed.data.projectId) {
+      const project = db.prepare('SELECT id FROM projects WHERE id = ? AND company_id = ?').get(parsed.data.projectId, companyId);
+      if (!project) {
         db.exec('ROLLBACK;');
-        res.status(409).json({ error: 'Quantité disponible insuffisante pour réservation.' });
+        res.status(404).json({ error: 'Chantier introuvable dans l’entreprise active.' });
         return;
       }
-      avail -= parsed.data.quantity;
-      reserved += parsed.data.quantity;
     }
-    if (parsed.data.kind === 'ADJUST') avail = parsed.data.quantity;
-
     const unitCostSnapshotMinor = Math.max(0, Math.trunc(Number(prod.unit_cost_minor) || 0));
     db.prepare('UPDATE stock_products SET available_qty = ?, reserved_qty = ? WHERE id = ? AND company_id = ?').run(avail, reserved, parsed.data.productId, companyId);
     db.prepare(
@@ -1807,6 +1821,12 @@ operationsRouter.post('/stock/purchase-orders/:id/receive', requirePermission('s
     for (const [productId, quantity] of merged) {
       const unitCostMinor = productCosts.get(productId) || 0;
       db.prepare('UPDATE stock_products SET available_qty = available_qty + ? WHERE id = ? AND company_id = ?').run(quantity, productId, companyId);
+      const destination = db.prepare('SELECT warehouse FROM stock_products WHERE id = ? AND company_id = ?').get(productId, companyId) as { warehouse: string };
+      db.prepare(
+        `INSERT INTO stock_warehouse_balances (company_id, product_id, warehouse, available_qty, reserved_qty, updated_at)
+         VALUES (?, ?, ?, ?, 0, ?)
+         ON CONFLICT(company_id, product_id, warehouse) DO UPDATE SET available_qty = available_qty + excluded.available_qty, updated_at = excluded.updated_at`
+      ).run(companyId, productId, destination.warehouse, quantity, now);
       db.prepare(
         `INSERT INTO stock_movements (id, product_id, kind, quantity, project_id, reason, unit_cost_minor, company_id, supplier_id, purchase_order_id, created_by, created_at)
          VALUES (?, ?, 'IN', ?, ?, ?, ?, ?, ?, ?, ?, ?)`
