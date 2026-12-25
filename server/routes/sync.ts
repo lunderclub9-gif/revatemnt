@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { createNotification, getDb, logAudit } from '../db';
-import { requireAuth } from '../auth';
+import { getActiveCompanyId, requireAuth } from '../auth';
 import { canAccessDocumentLevel, canSeeCompanyFinancials, hasPermission } from '../../src/domain/rbac';
 import { getOfflineBoundary, planSafeMerge, type SyncEntityAction } from '../../src/domain/sync';
 import { canTransitionTask } from '../../src/domain/workflow';
@@ -20,6 +20,7 @@ const SERVER_ONLY_ACTIONS = new Set<string>([
 ]);
 
 function recordConflict(params: {
+  companyId: string;
   entityType: string;
   entityId: string;
   recordLabel: string;
@@ -35,11 +36,12 @@ function recordConflict(params: {
   const id = `cnf-${crypto.randomUUID().slice(0, 8)}`;
   db.prepare(
     `INSERT INTO sync_conflicts (
-       id, entity_type, entity_id, record_label, user_id, device_id, idempotency_key,
+       id, company_id, entity_type, entity_id, record_label, user_id, device_id, idempotency_key,
        base_json, local_json, server_json, conflicting_fields_json, status, created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)`
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN', ?)`
   ).run(
     id,
+    params.companyId,
     params.entityType,
     params.entityId,
     params.recordLabel.slice(0, 160),
@@ -130,12 +132,13 @@ function nextEmployeeCode(db: ReturnType<typeof getDb>): string {
 syncRouter.get('/sync/status', (req, res) => {
   const db = getDb();
   const role = req.auth!.user.role;
+  const companyId = getActiveCompanyId(req);
   const isAdmin = role === 'OWNER' || role === 'ADMIN';
   const openConflictsCount = Number(
     (
       isAdmin
-        ? db.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN'").get()
-        : db.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN' AND user_id = ?").get(req.auth!.user.id)
+        ? db.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN' AND company_id = ?").get(companyId)
+        : db.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN' AND company_id = ? AND user_id = ?").get(companyId, req.auth!.user.id)
     )?.cnt ?? 0
   );
   const actions: SyncEntityAction[] = [
@@ -169,6 +172,7 @@ syncRouter.get('/sync/pull', (req, res) => {
   const db = getDb();
   const role = req.auth!.user.role;
   const userId = req.auth!.user.id;
+  const companyId = getActiveCompanyId(req);
   const rawSince = typeof req.query.since === 'string' ? req.query.since.trim() : '';
   const since = rawSince && !Number.isNaN(Date.parse(rawSince)) ? rawSince : null;
   const serverTime = new Date().toISOString();
@@ -177,16 +181,16 @@ syncRouter.get('/sync/pull', (req, res) => {
   const employees = hasPermission(role, 'hr', 'view')
     ? (since
         ? db
-            .prepare('SELECT * FROM employees WHERE COALESCE(updated_at, hire_date) > ? ORDER BY employee_code ASC')
-            .all(since)
-        : db.prepare('SELECT * FROM employees ORDER BY employee_code ASC').all()
+            .prepare('SELECT * FROM employees WHERE company_id = ? AND COALESCE(updated_at, hire_date) > ? ORDER BY employee_code ASC')
+            .all(companyId, since)
+        : db.prepare('SELECT * FROM employees WHERE company_id = ? ORDER BY employee_code ASC').all(companyId)
       ).map((r) => mapEmployeeRow(r as Record<string, unknown>))
     : [];
 
   const projects = hasPermission(role, 'projects', 'view')
     ? (since
-        ? db.prepare('SELECT * FROM projects WHERE updated_at > ? ORDER BY updated_at DESC').all(since)
-        : db.prepare('SELECT * FROM projects ORDER BY updated_at DESC').all()
+        ? db.prepare('SELECT * FROM projects WHERE company_id = ? AND updated_at > ? ORDER BY updated_at DESC').all(companyId, since)
+        : db.prepare('SELECT * FROM projects WHERE company_id = ? ORDER BY updated_at DESC').all(companyId)
       ).map((r) => ({
         id: String(r.id),
         reference: String(r.reference),
@@ -210,8 +214,8 @@ syncRouter.get('/sync/pull', (req, res) => {
 
   const tasks = hasPermission(role, 'planning', 'view')
     ? (since
-        ? db.prepare('SELECT * FROM tasks WHERE updated_at > ? ORDER BY due_date ASC').all(since)
-        : db.prepare('SELECT * FROM tasks ORDER BY due_date ASC').all()
+        ? db.prepare('SELECT * FROM tasks WHERE company_id = ? AND updated_at > ? ORDER BY due_date ASC').all(companyId, since)
+        : db.prepare('SELECT * FROM tasks WHERE company_id = ? ORDER BY due_date ASC').all(companyId)
       ).map((t) => ({
         id: String(t.id),
         title: String(t.title),
@@ -231,9 +235,9 @@ syncRouter.get('/sync/pull', (req, res) => {
   const calendarEvents = hasPermission(role, 'calendar', 'view')
     ? (since
         ? db
-            .prepare('SELECT * FROM calendar_events WHERE COALESCE(updated_at, start_at) > ? ORDER BY start_at ASC')
-            .all(since)
-        : db.prepare('SELECT * FROM calendar_events ORDER BY start_at ASC').all()
+            .prepare('SELECT * FROM calendar_events WHERE company_id = ? AND COALESCE(updated_at, start_at) > ? ORDER BY start_at ASC')
+            .all(companyId, since)
+        : db.prepare('SELECT * FROM calendar_events WHERE company_id = ? ORDER BY start_at ASC').all(companyId)
       ).map((ev) => ({
         id: String(ev.id),
         title: String(ev.title),
@@ -254,11 +258,11 @@ syncRouter.get('/sync/pull', (req, res) => {
   const notes = hasPermission(role, 'notes', 'view')
     ? (since
         ? db
-            .prepare("SELECT * FROM notes WHERE (visibility = 'SHARED' OR author_id = ?) AND updated_at > ? ORDER BY updated_at DESC")
-            .all(userId, since)
+            .prepare("SELECT * FROM notes WHERE company_id = ? AND (visibility = 'SHARED' OR author_id = ?) AND updated_at > ? ORDER BY updated_at DESC")
+            .all(companyId, userId, since)
         : db
-            .prepare("SELECT * FROM notes WHERE visibility = 'SHARED' OR author_id = ? ORDER BY updated_at DESC")
-            .all(userId)
+            .prepare("SELECT * FROM notes WHERE company_id = ? AND (visibility = 'SHARED' OR author_id = ?) ORDER BY updated_at DESC")
+            .all(companyId, userId)
       ).map((n) => ({
         id: String(n.id),
         title: String(n.title),
@@ -280,19 +284,19 @@ syncRouter.get('/sync/pull', (req, res) => {
         ? db
             .prepare(
               `SELECT * FROM notifications
-               WHERE created_at > ? AND is_archived = 0
+               WHERE company_id = ? AND created_at > ? AND is_archived = 0
                  AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))
                ORDER BY created_at DESC LIMIT 200`
             )
-            .all(since, role, role)
+            .all(companyId, since, role, role)
         : db
             .prepare(
               `SELECT * FROM notifications
-               WHERE is_archived = 0
+               WHERE company_id = ? AND is_archived = 0
                  AND (recipient_role = 'ALL' OR recipient_role = ? OR ? IN ('OWNER','ADMIN'))
                ORDER BY created_at DESC LIMIT 200`
             )
-            .all(role, role)
+            .all(companyId, role, role)
       ).map((n) => ({
         id: String(n.id),
         dedupeKey: String(n.dedupe_key),
@@ -316,7 +320,7 @@ syncRouter.get('/sync/pull', (req, res) => {
   // Read-only offline reference snapshots for local reminders (contracts, assets, stock, docs)
   const stockProducts =
     !since && hasPermission(role, 'stock', 'view')
-      ? db.prepare('SELECT id, sku, name, category, unit, warehouse, available_qty, min_qty FROM stock_products').all().map((p) => ({
+      ? db.prepare('SELECT id, sku, name, category, unit, warehouse, available_qty, min_qty FROM stock_products WHERE company_id = ?').all(companyId).map((p) => ({
           id: String(p.id),
           sku: String(p.sku),
           name: String(p.name),
@@ -329,7 +333,7 @@ syncRouter.get('/sync/pull', (req, res) => {
       : [];
 
   const assets =
-    !since && hasPermission(role, 'assets', 'view')
+    !since && hasPermission(role, 'assets', 'view') && companyId === 'default'
       ? db.prepare('SELECT id, code, name, kind, next_maintenance_date, technical_inspection_date, insurance_expiry FROM assets').all().map((a) => ({
           id: String(a.id),
           code: String(a.code),
@@ -343,7 +347,7 @@ syncRouter.get('/sync/pull', (req, res) => {
 
   const contracts =
     !since && hasPermission(role, 'contracts', 'view')
-      ? db.prepare('SELECT id, reference, title, status, end_date, renewal_notice_days FROM contracts').all().map((c) => ({
+      ? db.prepare('SELECT id, reference, title, status, end_date, renewal_notice_days FROM contracts WHERE company_id = ?').all(companyId).map((c) => ({
           id: String(c.id),
           reference: String(c.reference),
           title: String(c.title),
@@ -356,8 +360,8 @@ syncRouter.get('/sync/pull', (req, res) => {
   const documents =
     !since && hasPermission(role, 'documents', 'view')
       ? db
-          .prepare('SELECT id, title, linked_label, expires_at, is_trashed, access_level, category, file_name FROM documents WHERE is_trashed = 0')
-          .all()
+          .prepare('SELECT id, title, linked_label, expires_at, is_trashed, access_level, category, file_name FROM documents WHERE company_id = ? AND is_trashed = 0')
+          .all(companyId)
           .filter((d) => canAccessDocumentLevel(role, String(d.access_level)))
           .map((d) => ({
             id: String(d.id),
@@ -375,8 +379,8 @@ syncRouter.get('/sync/pull', (req, res) => {
   const openConflictsCount = Number(
     (
       isAdmin
-        ? db.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN'").get()
-        : db.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN' AND user_id = ?").get(userId)
+        ? db.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN' AND company_id = ?").get(companyId)
+        : db.prepare("SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status = 'OPEN' AND company_id = ? AND user_id = ?").get(companyId, userId)
     )?.cnt ?? 0
   );
 
@@ -427,6 +431,7 @@ syncRouter.post('/sync/push', (req, res) => {
 
   const db = getDb();
   const user = req.auth!.user;
+  const companyId = getActiveCompanyId(req);
   const now = new Date().toISOString();
   const results: Array<{
     idempotencyKey: string;
@@ -501,8 +506,8 @@ syncRouter.post('/sync/push', (req, res) => {
         }
         const clientRecId = op.clientRecordId || op.idempotencyKey;
         const existingByClient = db
-          .prepare('SELECT * FROM employees WHERE client_record_id = ?')
-          .get(clientRecId) as Record<string, unknown> | undefined;
+          .prepare('SELECT * FROM employees WHERE client_record_id = ? AND company_id = ?')
+          .get(clientRecId, companyId) as Record<string, unknown> | undefined;
         if (existingByClient) {
           resultEntry = {
             idempotencyKey: op.idempotencyKey,
@@ -515,10 +520,11 @@ syncRouter.post('/sync/push', (req, res) => {
           const id = `emp-${crypto.randomUUID().slice(0, 8)}`;
           const code = nextEmployeeCode(db);
           db.prepare(
-            `INSERT INTO employees (id, employee_code, full_name, role_title, department, contract_type, phone, email, hire_date, contract_end_date, status, skills, assigned_project, attendance_rate, version, updated_at, client_record_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 100, 1, ?, ?)`
+            `INSERT INTO employees (id, company_id, employee_code, full_name, role_title, department, contract_type, phone, email, hire_date, contract_end_date, status, skills, assigned_project, attendance_rate, version, updated_at, client_record_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, 100, 1, ?, ?)`
           ).run(
             id,
+            companyId,
             code,
             ep.data.fullName.trim(),
             ep.data.roleTitle.trim(),
@@ -533,7 +539,7 @@ syncRouter.post('/sync/push', (req, res) => {
             now,
             clientRecId
           );
-          logAudit(user.fullName, user.role, 'EMPLOYEE_SYNC_CREATED', 'hr', id, `Synchronisation offline : ajout de ${ep.data.fullName.trim()} (${code}).`);
+          logAudit(user.fullName, user.role, 'EMPLOYEE_SYNC_CREATED', 'hr', id, `Synchronisation offline : ajout de ${ep.data.fullName.trim()} (${code}).`, { companyId, sessionId: req.auth?.sessionId });
           runMonitoringChecks();
           responseStatus = 201;
           responseBody = { id, code, version: 1, updatedAt: now };
@@ -545,7 +551,7 @@ syncRouter.post('/sync/push', (req, res) => {
           continue;
         }
         const empId = String(op.payload.id || op.endpoint?.split('/').pop() || '');
-        const existing = db.prepare('SELECT * FROM employees WHERE id = ?').get(empId) as Record<string, unknown> | undefined;
+        const existing = db.prepare('SELECT * FROM employees WHERE id = ? AND company_id = ?').get(empId, companyId) as Record<string, unknown> | undefined;
         if (!existing) {
           results.push({ idempotencyKey: op.idempotencyKey, status: 'ERROR', error: 'Collaborateur introuvable sur le serveur.' });
           continue;
@@ -560,7 +566,7 @@ syncRouter.post('/sync/push', (req, res) => {
             db.prepare(
               `UPDATE employees
                SET full_name = ?, role_title = ?, department = ?, contract_type = ?, contract_end_date = ?, status = ?, phone = ?, email = ?, skills = ?, assigned_project = ?, version = ?, updated_at = ?
-               WHERE id = ?`
+               WHERE id = ? AND company_id = ?`
             ).run(
               String(m.fullName ?? existing.full_name),
               String(m.roleTitle ?? existing.role_title),
@@ -574,13 +580,15 @@ syncRouter.post('/sync/push', (req, res) => {
               m.assignedProject === null ? null : String(m.assignedProject ?? existing.assigned_project ?? '') || null,
               nextVer,
               now,
-              empId
+              empId,
+              companyId
             );
-            logAudit(user.fullName, user.role, 'EMPLOYEE_SYNC_MERGED', 'hr', empId, `Fusion automatique sans conflit (${mergePlan.autoMergedFields.join(', ') || 'aucun champ'}) sur ${String(existing.employee_code)}.`);
+            logAudit(user.fullName, user.role, 'EMPLOYEE_SYNC_MERGED', 'hr', empId, `Fusion automatique sans conflit (${mergePlan.autoMergedFields.join(', ') || 'aucun champ'}) sur ${String(existing.employee_code)}.`, { companyId, sessionId: req.auth?.sessionId });
             responseBody = { id: empId, version: nextVer, mergedFields: mergePlan.autoMergedFields };
             resultEntry = { idempotencyKey: op.idempotencyKey, status: 'SYNCED', entityId: empId, version: nextVer };
           } else {
             const conflictId = recordConflict({
+              companyId,
               entityType: 'employee',
               entityId: empId,
               recordLabel: `${serverMapped.employeeCode} · ${serverMapped.fullName}`,
@@ -609,7 +617,7 @@ syncRouter.post('/sync/push', (req, res) => {
           db.prepare(
             `UPDATE employees
              SET full_name = ?, role_title = ?, department = ?, contract_type = ?, contract_end_date = ?, status = ?, phone = ?, email = ?, skills = ?, assigned_project = ?, version = ?, updated_at = ?
-             WHERE id = ?`
+             WHERE id = ? AND company_id = ?`
           ).run(
             String(op.payload.fullName ?? existing.full_name).trim(),
             String(op.payload.roleTitle ?? existing.role_title).trim(),
@@ -627,9 +635,10 @@ syncRouter.post('/sync/push', (req, res) => {
               : (op.payload.assignedProject ? String(op.payload.assignedProject) : null),
             nextVer,
             now,
-            empId
+            empId,
+            companyId
           );
-          logAudit(user.fullName, user.role, 'EMPLOYEE_SYNC_UPDATED', 'hr', empId, `Synchronisation offline : mise à jour de ${String(existing.employee_code)}.`);
+          logAudit(user.fullName, user.role, 'EMPLOYEE_SYNC_UPDATED', 'hr', empId, `Synchronisation offline : mise à jour de ${String(existing.employee_code)}.`, { companyId, sessionId: req.auth?.sessionId });
           responseBody = { id: empId, version: nextVer, updatedAt: now };
           resultEntry = { idempotencyKey: op.idempotencyKey, status: 'SYNCED', entityId: empId, version: nextVer };
         }
@@ -654,9 +663,9 @@ syncRouter.post('/sync/push', (req, res) => {
         const id = `tsk-${crypto.randomUUID().slice(0, 8)}`;
         const assigneeId = tp.data.assigneeId || user.id;
         db.prepare(
-          `INSERT INTO tasks (id, title, description, project_id, assignee_id, priority, status, due_date, version, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'TODO', ?, 1, ?)`
-        ).run(id, tp.data.title.trim(), tp.data.description?.trim() || '', tp.data.projectId || null, assigneeId, tp.data.priority, tp.data.dueDate, now);
+          `INSERT INTO tasks (id, title, description, project_id, assignee_id, priority, status, due_date, version, company_id, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'TODO', ?, 1, ?, ?)`
+        ).run(id, tp.data.title.trim(), tp.data.description?.trim() || '', tp.data.projectId || null, assigneeId, tp.data.priority, tp.data.dueDate, companyId, now);
         createNotification({
           dedupeKey: `TASK_ASSIGNED:${id}:${assigneeId}`,
           title: `Tâche assignée : ${tp.data.title.trim()}`,
@@ -665,7 +674,7 @@ syncRouter.post('/sync/push', (req, res) => {
           linkedModule: 'planning',
           linkedId: id,
         });
-        logAudit(user.fullName, user.role, 'TASK_SYNC_CREATED', 'task', id, `Synchronisation offline : création tâche « ${tp.data.title.trim()} ».`);
+        logAudit(user.fullName, user.role, 'TASK_SYNC_CREATED', 'task', id, `Synchronisation offline : création tâche « ${tp.data.title.trim()} ».`, { companyId, sessionId: req.auth?.sessionId });
         responseStatus = 201;
         responseBody = { id, version: 1 };
         resultEntry = { idempotencyKey: op.idempotencyKey, status: 'SYNCED', entityId: id, version: 1 };
@@ -675,7 +684,7 @@ syncRouter.post('/sync/push', (req, res) => {
           continue;
         }
         const taskId = String(op.payload.id || op.endpoint?.split('/').pop() || '');
-        const existing = db.prepare('SELECT * FROM tasks WHERE id = ?').get(taskId) as Record<string, unknown> | undefined;
+        const existing = db.prepare('SELECT * FROM tasks WHERE id = ? AND company_id = ?').get(taskId, companyId) as Record<string, unknown> | undefined;
         if (!existing) {
           results.push({ idempotencyKey: op.idempotencyKey, status: 'ERROR', error: 'Tâche introuvable.' });
           continue;
@@ -691,6 +700,7 @@ syncRouter.post('/sync/push', (req, res) => {
             version: currentVersion,
           };
           const conflictId = recordConflict({
+            companyId,
             entityType: 'task',
             entityId: taskId,
             recordLabel: String(existing.title),
@@ -743,9 +753,9 @@ syncRouter.post('/sync/push', (req, res) => {
         }
         const id = `note-${crypto.randomUUID().slice(0, 8)}`;
         db.prepare(
-          `INSERT INTO notes (id, title, body, visibility, linked_type, linked_id, linked_label, author_id, author_name, version, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-        ).run(id, np.data.title.trim(), np.data.body.trim(), np.data.visibility, np.data.linkedType, np.data.linkedId || null, np.data.linkedLabel || null, user.id, user.fullName, now);
+          `INSERT INTO notes (id, title, body, visibility, linked_type, linked_id, linked_label, author_id, author_name, version, company_id, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+        ).run(id, np.data.title.trim(), np.data.body.trim(), np.data.visibility, np.data.linkedType, np.data.linkedId || null, np.data.linkedLabel || null, user.id, user.fullName, companyId, now);
         responseStatus = 201;
         responseBody = { id, version: 1 };
         resultEntry = { idempotencyKey: op.idempotencyKey, status: 'SYNCED', entityId: id, version: 1 };
@@ -771,9 +781,9 @@ syncRouter.post('/sync/push', (req, res) => {
         }
         const id = `ev-${crypto.randomUUID().slice(0, 8)}`;
         db.prepare(
-          `INSERT INTO calendar_events (id, title, description, start_at, end_at, location, project_id, participants, reminder_minutes, created_by, version, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
-        ).run(id, cp.data.title.trim(), cp.data.description?.trim() || '', cp.data.startAt, cp.data.endAt || cp.data.startAt, cp.data.location?.trim() || '', cp.data.projectId || null, cp.data.participants?.trim() || user.fullName, cp.data.reminderMinutes, user.fullName, now);
+          `INSERT INTO calendar_events (id, title, description, start_at, end_at, location, project_id, participants, reminder_minutes, created_by, version, company_id, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+        ).run(id, cp.data.title.trim(), cp.data.description?.trim() || '', cp.data.startAt, cp.data.endAt || cp.data.startAt, cp.data.location?.trim() || '', cp.data.projectId || null, cp.data.participants?.trim() || user.fullName, cp.data.reminderMinutes, user.fullName, companyId, now);
         responseStatus = 201;
         responseBody = { id, version: 1 };
         resultEntry = { idempotencyKey: op.idempotencyKey, status: 'SYNCED', entityId: id, version: 1 };
@@ -819,17 +829,18 @@ syncRouter.post('/sync/push', (req, res) => {
 syncRouter.get('/sync/conflicts', (req, res) => {
   const db = getDb();
   const role = req.auth!.user.role;
+  const companyId = getActiveCompanyId(req);
   const includeResolved = req.query.includeResolved === 'true';
   const isAdmin = role === 'OWNER' || role === 'ADMIN';
 
   const rows = (
     isAdmin
       ? db
-          .prepare(`SELECT * FROM sync_conflicts ${includeResolved ? '' : "WHERE status = 'OPEN'"} ORDER BY created_at DESC LIMIT 100`)
-          .all()
+          .prepare(`SELECT * FROM sync_conflicts WHERE company_id = ? ${includeResolved ? '' : "AND status = 'OPEN'"} ORDER BY created_at DESC LIMIT 100`)
+          .all(companyId)
       : db
-          .prepare(`SELECT * FROM sync_conflicts WHERE user_id = ? ${includeResolved ? '' : "AND status = 'OPEN'"} ORDER BY created_at DESC LIMIT 100`)
-          .all(req.auth!.user.id)
+          .prepare(`SELECT * FROM sync_conflicts WHERE company_id = ? AND user_id = ? ${includeResolved ? '' : "AND status = 'OPEN'"} ORDER BY created_at DESC LIMIT 100`)
+          .all(companyId, req.auth!.user.id)
   ) as Array<Record<string, unknown>>;
 
   res.json(rows.map(mapConflictRow));
@@ -837,6 +848,7 @@ syncRouter.get('/sync/conflicts', (req, res) => {
 
 syncRouter.post('/sync/conflicts/:id/resolve', (req, res) => {
   const conflictId = String(req.params.id);
+  const companyId = getActiveCompanyId(req);
   const schema = z.object({
     resolution: z.enum(['KEEP_LOCAL', 'KEEP_SERVER', 'MERGE_SAFE']),
     mergedPayload: z.record(z.string(), z.unknown()).optional(),
@@ -849,7 +861,7 @@ syncRouter.post('/sync/conflicts/:id/resolve', (req, res) => {
   }
 
   const db = getDb();
-  const row = db.prepare('SELECT * FROM sync_conflicts WHERE id = ?').get(conflictId) as Record<string, unknown> | undefined;
+  const row = db.prepare('SELECT * FROM sync_conflicts WHERE id = ? AND company_id = ?').get(conflictId, companyId) as Record<string, unknown> | undefined;
   if (!row) {
     res.status(404).json({ error: 'Conflit introuvable.' });
     return;
@@ -938,7 +950,8 @@ syncRouter.post('/sync/conflicts/:id/resolve', (req, res) => {
     'SYNC_CONFLICT_RESOLVED',
     conflict.entityType,
     conflict.entityId,
-    `Conflit ${conflict.recordLabel} résolu (${nextStatus}).`
+    `Conflit ${conflict.recordLabel} résolu (${nextStatus}).`,
+    { companyId, sessionId: req.auth?.sessionId }
   );
 
   res.json({ ok: true, id: conflictId, status: nextStatus, resolvedAt: now });

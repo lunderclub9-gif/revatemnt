@@ -1,0 +1,328 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import { after, before, describe, it } from 'node:test';
+import express from 'express';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'revetement-multicompany-'));
+process.env.REVETEMENT_DATA_DIR = tmpDir;
+process.env.REVETEMENT_BACKUP_DIR = path.join(tmpDir, 'backups');
+process.env.REVETEMENT_UPLOAD_DIR = path.join(tmpDir, 'uploads');
+delete process.env.REVETEMENT_OWNER_PASSCODE;
+
+const dbMod = await import('../db');
+const authMod = await import('../auth');
+const { authRouter } = await import('../routes/auth');
+const { companiesRouter } = await import('../routes/companies');
+const { coreRouter } = await import('../routes/core');
+const { operationsRouter } = await import('../routes/operations');
+const { adminRouter } = await import('../routes/admin');
+const { accountingRouter } = await import('../routes/accounting');
+const { taxRouter } = await import('../routes/tax');
+const { syncRouter } = await import('../routes/sync');
+
+let server: http.Server;
+let baseUrl = '';
+let ownerToken = '';
+let accountantAToken = '';
+let accountantBToken = '';
+let userAId = '';
+let userBId = '';
+let companyBId = '';
+let customerId = '';
+
+async function apiJson(method: string, urlPath: string, body?: unknown, token = ownerToken) {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const text = await res.text();
+  return { status: res.status, data: text ? JSON.parse(text) : null };
+}
+
+before(async () => {
+  dbMod.getDb();
+
+  const app = express();
+  app.use(express.json({ limit: '4mb' }));
+  app.use(authMod.attachAuth);
+  app.use('/api/auth', authRouter);
+  app.use('/api', companiesRouter);
+  app.use('/api', coreRouter);
+  app.use('/api', operationsRouter);
+  app.use('/api', adminRouter);
+  app.use('/api', accountingRouter);
+  app.use('/api', taxRouter);
+  app.use('/api', syncRouter);
+
+  server = await new Promise<http.Server>((resolve) => {
+    const s = app.listen(0, '127.0.0.1', () => resolve(s));
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('Invalid test address');
+  baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  const setup = await apiJson(
+    'POST',
+    '/api/auth/setup',
+    {
+      fullName: 'Direction Groupe',
+      email: 'owner-group@revetement.local',
+      password: 'OwnerPassword!2026',
+      companyName: 'Société Alpha DZ',
+    },
+    ''
+  );
+  assert.ok(setup.status === 200 || setup.status === 201);
+  ownerToken = String(setup.data.token || '');
+
+  // Create Company B as OWNER
+  const cmpB = await apiJson('POST', '/api/companies', {
+    name: 'Société Beta Coatings',
+    taxRegime: 'REEL_TVA',
+    nif: '002699000999999',
+  });
+  assert.equal(cmpB.status, 201);
+  companyBId = String(cmpB.data.id);
+
+  // Create User A (default company only) and User B (Company B only)
+  const uA = await apiJson('POST', '/api/admin/users', {
+    fullName: 'Comptable Alpha',
+    email: 'alpha@revetement.local',
+    role: 'ACCOUNTANT',
+    title: 'Chef Comptable',
+    phone: '0550111111',
+    password: 'AlphaPassword!2026',
+  });
+  assert.equal(uA.status, 201);
+  userAId = String(uA.data.id);
+
+  const uB = await apiJson('POST', '/api/admin/users', {
+    fullName: 'Comptable Beta',
+    email: 'beta@revetement.local',
+    role: 'ACCOUNTANT',
+    title: 'Chef Comptable',
+    phone: '0550222222',
+    password: 'BetaPassword!2026',
+  });
+  assert.equal(uB.status, 201);
+  userBId = String(uB.data.id);
+
+  // Assign User A strictly to default, User B strictly to Company B
+  const db = dbMod.getDb();
+  db.prepare('DELETE FROM company_memberships WHERE user_id = ?').run(userBId);
+  const assignA = await apiJson('POST', '/api/companies/default/members', {
+    userId: userAId,
+    role: 'ACCOUNTANT',
+  });
+  assert.equal(assignA.status, 201);
+  const assignB = await apiJson('POST', `/api/companies/${companyBId}/members`, {
+    userId: userBId,
+    role: 'ACCOUNTANT',
+  });
+  assert.equal(assignB.status, 201);
+
+  const loginA = await apiJson('POST', '/api/auth/login', {
+    email: 'alpha@revetement.local',
+    password: 'AlphaPassword!2026',
+  }, '');
+  assert.equal(loginA.status, 200);
+  accountantAToken = String(loginA.data.token);
+
+  const loginB = await apiJson('POST', '/api/auth/login', {
+    email: 'beta@revetement.local',
+    password: 'BetaPassword!2026',
+  }, '');
+  assert.equal(loginB.status, 200);
+  accountantBToken = String(loginB.data.token);
+
+  // Switch User B's session into Company B (allowed!)
+  const switchB = await apiJson('POST', '/api/companies/switch', { companyId: companyBId }, accountantBToken);
+  assert.equal(switchB.status, 200);
+  assert.equal(switchB.data.activeCompanyId, companyBId);
+
+  // Create customer in default company
+  const partner = await apiJson('POST', '/api/partners', {
+    kind: 'CUSTOMER',
+    name: 'Client Alpha Exclusive',
+    contactName: 'Yacine A.',
+    phone: '0550333333',
+  });
+  assert.equal(partner.status, 201);
+  customerId = String(partner.data.id);
+});
+
+after(() => {
+  server?.close();
+  dbMod.closeAndResetDbForRestore();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+describe('Server-side multi-company isolation', () => {
+  it('blocks non-OWNER company creation and unauthorized cross-company session switching', async () => {
+    const deniedCreate = await apiJson('POST', '/api/companies', { name: 'Pirate SAS' }, accountantAToken);
+    assert.equal(deniedCreate.status, 403);
+
+    const deniedMember = await apiJson('POST', `/api/companies/${companyBId}/members`, { userId: userAId }, accountantAToken);
+    assert.equal(deniedMember.status, 403);
+
+    const listA = await apiJson('GET', '/api/companies', undefined, accountantAToken);
+    assert.equal(listA.status, 200);
+    assert.deepEqual(listA.data.companies.map((c: { id: string }) => c.id), ['default']);
+
+    const listB = await apiJson('GET', '/api/companies', undefined, accountantBToken);
+    assert.equal(listB.status, 200);
+    assert.deepEqual(listB.data.companies.map((c: { id: string }) => c.id), [companyBId]);
+
+    // Cross-company switch attempts MUST return 403
+    const switchAToB = await apiJson('POST', '/api/companies/switch', { companyId: companyBId }, accountantAToken);
+    assert.equal(switchAToB.status, 403);
+
+    const switchBToA = await apiJson('POST', '/api/companies/switch', { companyId: 'default' }, accountantBToken);
+    assert.equal(switchBToA.status, 403);
+  });
+
+  it('isolates accounting entries, invoices, tax declarations, G50 previews, and sync pull across companies', async () => {
+    // 1. Company A posts an SCF journal entry, an invoice, and a G50 declaration
+    const entryA = await apiJson('POST', '/api/accounting/entries', {
+      entryDate: '2026-06-10',
+      journalCode: 'VE',
+      description: 'Vente confidentielle Alpha',
+      lines: [
+        { accountCode: '411', label: 'Client Alpha', debitMinor: 1190000, creditMinor: 0 },
+        { accountCode: '704', label: 'Travaux HT', debitMinor: 0, creditMinor: 1000000 },
+        { accountCode: '4457', label: 'TVA', debitMinor: 0, creditMinor: 190000 },
+      ],
+    }, accountantAToken);
+    assert.equal(entryA.status, 201);
+
+    const invA = await apiJson('POST', '/api/finance/invoices', {
+      type: 'INVOICE',
+      customerId,
+      issueDate: '2026-06-12',
+      dueDate: '2026-07-12',
+      lines: [{ description: 'Prestation Alpha', quantity: 1, unit: 'lot', unitPriceMinor: 5000000, tvaRateBps: 1900 }],
+    }, accountantAToken);
+    assert.equal(invA.status, 201);
+
+    const declA = await apiJson('POST', '/api/tax/declarations', {
+      periodKey: '2026-06',
+      declarationType: 'G50',
+    }, accountantAToken);
+    assert.equal(declA.status, 201);
+
+    // Company A pushes a note as ACCOUNTANT and a task as OWNER via sync
+    // (also confirms ACCOUNTANT cannot create planning tasks via sync)
+    const syncPushA = await apiJson('POST', '/api/sync/push', {
+      deviceId: 'dev-alpha',
+      operations: [
+        {
+          idempotencyKey: 'mc-note-alpha-001',
+          entityType: 'NOTE_CREATE',
+          method: 'POST',
+          payload: { title: 'Note Alpha secrète', body: 'Confidentiel Alpha', visibility: 'SHARED' },
+        },
+        {
+          idempotencyKey: 'mc-task-alpha-denied',
+          entityType: 'TASK_CREATE',
+          method: 'POST',
+          payload: { title: 'Tâche interdite', priority: 'HIGH', dueDate: '2026-06-20' },
+        },
+      ],
+    }, accountantAToken);
+    assert.equal(syncPushA.status, 200);
+    assert.equal(syncPushA.data.results[0].status, 'SYNCED');
+    assert.equal(syncPushA.data.results[1].status, 'FORBIDDEN');
+
+    const syncPushOwnerA = await apiJson('POST', '/api/sync/push', {
+      deviceId: 'dev-alpha-owner',
+      operations: [
+        {
+          idempotencyKey: 'mc-task-alpha-001',
+          entityType: 'TASK_CREATE',
+          method: 'POST',
+          payload: { title: 'Tâche Alpha', priority: 'HIGH', dueDate: '2026-06-20' },
+        },
+      ],
+    }, ownerToken);
+    assert.equal(syncPushOwnerA.status, 200);
+    assert.equal(syncPushOwnerA.data.results[0].status, 'SYNCED');
+
+    // 2. Company B MUST see zero of Company A's records
+    const entriesB = await apiJson('GET', '/api/accounting/entries', undefined, accountantBToken);
+    assert.equal(entriesB.status, 200);
+    assert.equal(entriesB.data.length, 0);
+
+    const tbB = await apiJson('GET', '/api/accounting/trial-balance?period=2026-06', undefined, accountantBToken);
+    assert.equal(tbB.status, 200);
+    assert.equal(tbB.data.totalDebitBalanceMinor, 0);
+    assert.equal(tbB.data.totalCreditBalanceMinor, 0);
+
+    const finB = await apiJson('GET', '/api/finance/summary', undefined, accountantBToken);
+    assert.equal(finB.status, 200);
+    assert.equal(finB.data.invoices.length, 0);
+
+    const g50B = await apiJson('GET', '/api/tax/g50-preview?month=2026-06', undefined, accountantBToken);
+    assert.equal(g50B.status, 200);
+    assert.equal(g50B.data.tvaCollectedMinor, 0);
+
+    const declsB = await apiJson('GET', '/api/tax/declarations', undefined, accountantBToken);
+    assert.equal(declsB.status, 200);
+    assert.equal(declsB.data.length, 0);
+
+    const pullB = await apiJson('GET', '/api/sync/pull', undefined, accountantBToken);
+    assert.equal(pullB.status, 200);
+    assert.equal(pullB.data.changes.notes.length, 0);
+    assert.equal(pullB.data.changes.tasks.length, 0);
+
+    // 3. Company B MUST get 404 when targeting Company A's entity IDs directly
+    assert.equal(
+      (await apiJson('POST', `/api/accounting/entries/${entryA.data.id}/reverse`, { reason: 'Tentative cross-tenant' }, accountantBToken)).status,
+      404
+    );
+    assert.equal(
+      (await apiJson('POST', `/api/finance/invoices/${invA.data.id}/cancel`, { reason: 'Tentative cross-tenant' }, accountantBToken)).status,
+      404
+    );
+    assert.equal(
+      (await apiJson('DELETE', `/api/finance/invoices/${invA.data.id}`, undefined, accountantBToken)).status,
+      403
+    );
+    // Even OWNER switched to Company B MUST get 404 when trying to delete Company A's invoice
+    assert.equal(
+      (await apiJson('POST', '/api/companies/switch', { companyId: companyBId }, ownerToken)).status,
+      200
+    );
+    assert.equal(
+      (await apiJson('DELETE', `/api/finance/invoices/${invA.data.id}`, undefined, ownerToken)).status,
+      404
+    );
+    assert.equal(
+      (await apiJson('POST', '/api/companies/switch', { companyId: 'default' }, ownerToken)).status,
+      200
+    );
+    assert.equal(
+      (await apiJson('PATCH', `/api/tax/declarations/${declA.data.id}/status`, { status: 'REVIEWED' }, accountantBToken)).status,
+      404
+    );
+
+    // 4. Verify audit_events records the correct company_id for both companies
+    const db = dbMod.getDb();
+    const auditAlpha = db
+      .prepare("SELECT company_id FROM audit_events WHERE entity_id = ?")
+      .get(entryA.data.id) as { company_id: string } | undefined;
+    assert.equal(auditAlpha?.company_id, 'default');
+
+    const auditSwitchB = db
+      .prepare("SELECT company_id FROM audit_events WHERE action = 'COMPANY_SWITCHED' AND company_id = ?")
+      .get(companyBId) as { company_id: string } | undefined;
+    assert.equal(auditSwitchB?.company_id, companyBId);
+  });
+});

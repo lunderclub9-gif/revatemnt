@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ENTERPRISE_NAV_GROUPS,
   ERP_DIRECTORY_MODULES,
   ERP_MODULE_GROUPS,
   canViewDirectoryModule,
@@ -91,3 +92,48 @@ test('canViewDirectoryModule enforces RBAC expectations for employees vs owners'
   assert.equal(canViewDirectoryModule('EMPLOYEE', projects), true);
   assert.equal(canViewDirectoryModule('EMPLOYEE', notes), true);
 });
+
+test('ENTERPRISE_NAV_GROUPS defines the exact 8 requested groups with valid targets', () => {
+  assert.deepEqual(
+    ENTERPRISE_NAV_GROUPS.map((g) => g.label),
+    [
+      'Tableau de bord',
+      'Finance & Comptabilité',
+      'Gestion commerciale',
+      'Opérations',
+      'Ressources humaines',
+      'Pilotage & Analyse',
+      'Documents & Administration',
+      'Administration & Sécurité',
+    ]
+  );
+
+  const validTargets = new Set([
+    'dashboard',
+    'notifications',
+    'projects',
+    'planning',
+    'crm',
+    'contracts',
+    'finance',
+    'stock',
+    'hr',
+    'assets',
+    'documents',
+    'reports',
+    'admin',
+  ]);
+  const ids = new Set<string>();
+  for (const group of ENTERPRISE_NAV_GROUPS) {
+    assert.ok(group.items.length >= 1);
+    for (const item of group.items) {
+      assert.ok(validTargets.has(item.target), `Invalid target: ${item.target}`);
+      assert.ok(!ids.has(item.id), `Duplicate nav id: ${item.id}`);
+      ids.add(item.id);
+    }
+  }
+  assert.ok(ids.has('accounting'));
+  assert.ok(ids.has('tax'));
+  assert.ok(ids.has('approvals'));
+});
+

@@ -2,6 +2,8 @@ import { DatabaseSync, backup as sqliteBackup } from 'node:sqlite';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DEFAULT_SCF_ACCOUNTS } from '../src/domain/accounting';
+import { DEFAULT_ALGERIAN_TAX_RULES } from '../src/domain/algerianTax';
 
 export const DATA_DIR = path.resolve(process.env.REVETEMENT_DATA_DIR || './data');
 export const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
@@ -157,22 +159,37 @@ export function verifyBackupIntegrity(fileName: string): {
     }
   }
 
-  const testDb = new DatabaseSync(targetPath, { readOnly: true });
+  let checkOk = false;
+  let tableCount = 0;
+  let projectCount = 0;
+  let testDb: DatabaseSync | null = null;
   try {
+    testDb = new DatabaseSync(targetPath, { readOnly: true });
     const check = testDb.prepare('PRAGMA integrity_check;').get() as { integrity_check: string } | undefined;
     const tableRow = testDb.prepare("SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type='table'").get() as { cnt: number };
     const projRow = testDb.prepare('SELECT COUNT(*) AS cnt FROM projects').get() as { cnt: number };
-    return {
-      valid: check?.integrity_check === 'ok' && manifestValid && missingOrCorruptFiles.length === 0,
-      tableCount: Number(tableRow?.cnt ?? 0),
-      projectCount: Number(projRow?.cnt ?? 0),
-      sha256,
-      uploadedFilesChecked,
-      missingOrCorruptFiles,
-    };
+    checkOk = check?.integrity_check === 'ok';
+    tableCount = Number(tableRow?.cnt ?? 0);
+    projectCount = Number(projRow?.cnt ?? 0);
+  } catch {
+    checkOk = false;
   } finally {
-    testDb.close();
+    if (testDb) {
+      try {
+        testDb.close();
+      } catch {
+        // ignore close errors on corrupt archive
+      }
+    }
   }
+  return {
+    valid: checkOk && manifestValid && missingOrCorruptFiles.length === 0,
+    tableCount,
+    projectCount,
+    sha256,
+    uploadedFilesChecked,
+    missingOrCorruptFiles,
+  };
 }
 
 export async function restoreFromBackup(
@@ -881,6 +898,178 @@ function runMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'notification_rules', 'category', "TEXT NOT NULL DEFAULT 'DEADLINE'");
   ensureColumn(db, 'user_notification_preferences', 'sound_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn(db, 'user_notification_preferences', 'repeat_overdue_enabled', 'INTEGER NOT NULL DEFAULT 1');
+
+  // --- Phase 1: Audit trail enrichment & Algerian fiscal profile (strictly additive) ---
+  ensureColumn(db, 'audit_events', 'company_id', "TEXT NOT NULL DEFAULT 'default'");
+  ensureColumn(db, 'audit_events', 'session_id', 'TEXT');
+  ensureColumn(db, 'audit_events', 'prev_value_json', 'TEXT');
+  ensureColumn(db, 'audit_events', 'new_value_json', 'TEXT');
+  ensureColumn(db, 'company_settings', 'tax_regime', "TEXT NOT NULL DEFAULT 'REEL_TVA'");
+  ensureColumn(db, 'company_settings', 'rc_number', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'company_settings', 'nif', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'company_settings', 'nis', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(db, 'company_settings', 'ai_number', "TEXT NOT NULL DEFAULT ''");
+
+  // --- Phase 3: Double-entry general accounting foundation (Algerian SCF) ---
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS accounting_accounts (
+      code TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      account_class INTEGER NOT NULL CHECK (account_class BETWEEN 1 AND 7),
+      type TEXT NOT NULL CHECK (type IN ('ASSET','LIABILITY','EQUITY','REVENUE','EXPENSE')),
+      company_id TEXT NOT NULL DEFAULT 'default',
+      is_system INTEGER NOT NULL DEFAULT 0,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS accounting_periods (
+      code TEXT PRIMARY KEY,
+      start_date TEXT NOT NULL,
+      end_date TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('OPEN','CLOSED')) DEFAULT 'OPEN',
+      company_id TEXT NOT NULL DEFAULT 'default',
+      closed_at TEXT,
+      closed_by TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS journal_entries (
+      id TEXT PRIMARY KEY,
+      entry_number TEXT UNIQUE NOT NULL,
+      entry_date TEXT NOT NULL,
+      period_code TEXT NOT NULL,
+      journal_code TEXT NOT NULL CHECK (journal_code IN ('VE','AC','BQ','CA','OD')),
+      reference TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('DRAFT','POSTED','REVERSED')) DEFAULT 'POSTED',
+      source_type TEXT,
+      source_id TEXT,
+      reversed_by_entry_id TEXT,
+      reverses_entry_id TEXT,
+      total_debit_minor INTEGER NOT NULL CHECK (total_debit_minor >= 0),
+      total_credit_minor INTEGER NOT NULL CHECK (total_credit_minor >= 0),
+      company_id TEXT NOT NULL DEFAULT 'default',
+      created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS journal_lines (
+      id TEXT PRIMARY KEY,
+      entry_id TEXT NOT NULL,
+      account_code TEXT NOT NULL,
+      label TEXT NOT NULL,
+      debit_minor INTEGER NOT NULL DEFAULT 0 CHECK (debit_minor >= 0),
+      credit_minor INTEGER NOT NULL DEFAULT 0 CHECK (credit_minor >= 0),
+      cost_center TEXT,
+      project_id TEXT,
+      partner_id TEXT,
+      FOREIGN KEY (entry_id) REFERENCES journal_entries(id) ON DELETE CASCADE,
+      FOREIGN KEY (account_code) REFERENCES accounting_accounts(code)
+    );
+
+    -- Phase 4: Centralized, versioned Algerian tax & fiscal engine
+    CREATE TABLE IF NOT EXISTS tax_rules (
+      id TEXT PRIMARY KEY,
+      rule_key TEXT NOT NULL,
+      name TEXT NOT NULL,
+      tax_type TEXT NOT NULL,
+      rate_bps INTEGER NOT NULL DEFAULT 0 CHECK (rate_bps BETWEEN 0 AND 10000),
+      calculation_method TEXT NOT NULL,
+      eligible_regime TEXT NOT NULL DEFAULT 'ALL',
+      effective_from TEXT NOT NULL,
+      effective_to TEXT,
+      legal_reference TEXT NOT NULL DEFAULT '',
+      validation_status TEXT NOT NULL CHECK (validation_status IN ('REQUIRES_PROFESSIONAL_VALIDATION','VALIDATED','DEPRECATED')) DEFAULT 'REQUIRES_PROFESSIONAL_VALIDATION',
+      notes TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      company_id TEXT NOT NULL DEFAULT 'default',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS tax_declarations (
+      id TEXT PRIMARY KEY,
+      period_key TEXT NOT NULL,
+      declaration_type TEXT NOT NULL CHECK (declaration_type IN ('G50','IBS','IRG','IFU','CNAS','OTHER')),
+      status TEXT NOT NULL CHECK (status IN ('ESTIMATED','PREPARED','REVIEWED','SUBMITTED','PAID')) DEFAULT 'PREPARED',
+      taxable_base_minor INTEGER NOT NULL DEFAULT 0,
+      collected_minor INTEGER NOT NULL DEFAULT 0,
+      deductible_minor INTEGER NOT NULL DEFAULT 0,
+      prior_credit_minor INTEGER NOT NULL DEFAULT 0,
+      net_due_minor INTEGER NOT NULL DEFAULT 0,
+      credit_carry_forward_minor INTEGER NOT NULL DEFAULT 0,
+      due_date TEXT,
+      reference TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      company_id TEXT NOT NULL DEFAULT 'default',
+      prepared_by TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_journal_entries_period_date ON journal_entries(period_code, entry_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_journal_entries_source ON journal_entries(source_type, source_id);
+    CREATE INDEX IF NOT EXISTS idx_journal_lines_entry ON journal_lines(entry_id);
+    CREATE INDEX IF NOT EXISTS idx_journal_lines_account ON journal_lines(account_code);
+    CREATE INDEX IF NOT EXISTS idx_tax_rules_key_effective ON tax_rules(rule_key, effective_from DESC);
+    CREATE INDEX IF NOT EXISTS idx_tax_declarations_period ON tax_declarations(declaration_type, period_key DESC);
+
+    -- Phase 10: Multi-company isolation foundation (strictly additive)
+    CREATE TABLE IF NOT EXISTS companies (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL DEFAULT '',
+      tax_regime TEXT NOT NULL DEFAULT 'REEL_TVA',
+      rc_number TEXT NOT NULL DEFAULT '',
+      nif TEXT NOT NULL DEFAULT '',
+      nis TEXT NOT NULL DEFAULT '',
+      ai_number TEXT NOT NULL DEFAULT '',
+      currency TEXT NOT NULL DEFAULT 'DZD',
+      default_tva_bps INTEGER NOT NULL DEFAULT 1900,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS company_memberships (
+      user_id TEXT NOT NULL,
+      company_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY (user_id, company_id),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_company_memberships_company ON company_memberships(company_id);
+  `);
+
+  const multiCompanyTables = [
+    'sessions',
+    'projects',
+    'partners',
+    'invoices',
+    'expenses',
+    'payments',
+    'bank_accounts',
+    'stock_products',
+    'employees',
+    'documents',
+    'contracts',
+    'tasks',
+    'notes',
+    'notifications',
+    'calendar_events',
+    'sync_conflicts',
+  ];
+  for (const tbl of multiCompanyTables) {
+    ensureColumn(db, tbl, 'company_id', "TEXT NOT NULL DEFAULT 'default'");
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_invoices_company ON invoices(company_id, issue_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_expenses_company ON expenses(company_id, expense_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_journal_entries_company ON journal_entries(company_id, period_code, entry_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_tax_declarations_company ON tax_declarations(company_id, period_key DESC);
+    CREATE INDEX IF NOT EXISTS idx_projects_company ON projects(company_id);
+    CREATE INDEX IF NOT EXISTS idx_audit_events_company ON audit_events(company_id, created_at DESC);
+  `);
 }
 
 function seedUpgradeDefaults(db: DatabaseSync): void {
@@ -915,6 +1104,71 @@ function seedUpgradeDefaults(db: DatabaseSync): void {
     insRule.run(key, label, desc, daysAhead, priority, repeatHours, category, intervalsJson);
     backfillIntervals.run(category, intervalsJson, key);
   }
+
+  // Neutral Algerian SCF chart of accounts (structural reference only; zero transactions)
+  const now = new Date().toISOString();
+  const insAccount = db.prepare(
+    `INSERT OR IGNORE INTO accounting_accounts (code, name, account_class, type, company_id, is_system, is_active, created_at)
+     VALUES (?, ?, ?, ?, 'default', ?, 1, ?)`
+  );
+  for (const acc of DEFAULT_SCF_ACCOUNTS) {
+    insAccount.run(acc.code, acc.name, acc.accountClass, acc.type, acc.isSystem ? 1 : 0, now);
+  }
+
+  // Neutral versioned Algerian tax rules (all marked REQUIRES_PROFESSIONAL_VALIDATION)
+  const existingTaxRules = Number((db.prepare('SELECT COUNT(*) AS cnt FROM tax_rules').get() as { cnt: number }).cnt);
+  if (existingTaxRules === 0) {
+    const insTaxRule = db.prepare(
+      `INSERT INTO tax_rules (
+         id, rule_key, name, tax_type, rate_bps, calculation_method, eligible_regime,
+         effective_from, effective_to, legal_reference, validation_status, notes, is_active, company_id, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'default', ?)`
+    );
+    for (const rule of DEFAULT_ALGERIAN_TAX_RULES) {
+      insTaxRule.run(
+        `txr-${rule.ruleKey.toLowerCase()}`,
+        rule.ruleKey,
+        rule.name,
+        rule.taxType,
+        rule.rateBps,
+        rule.calculationMethod,
+        rule.eligibleRegime,
+        rule.effectiveFrom,
+        rule.effectiveTo,
+        rule.legalReference,
+        rule.validationStatus,
+        rule.notes,
+        rule.isActive ? 1 : 0,
+        now
+      );
+    }
+  }
+
+  // Ensure the default company row exists (mirrored from company_settings without wiping user data)
+  const settings = db
+    .prepare("SELECT company_name, tax_regime, rc_number, nif, nis, ai_number, currency, default_tva_bps FROM company_settings WHERE id = 'default'")
+    .get() as Record<string, unknown> | undefined;
+  db.prepare(
+    `INSERT OR IGNORE INTO companies (id, name, tax_regime, rc_number, nif, nis, ai_number, currency, default_tva_bps, is_active, created_at, updated_at)
+     VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+  ).run(
+    String(settings?.company_name || ''),
+    String(settings?.tax_regime || 'REEL_TVA'),
+    String(settings?.rc_number || ''),
+    String(settings?.nif || ''),
+    String(settings?.nis || ''),
+    String(settings?.ai_number || ''),
+    String(settings?.currency || 'DZD'),
+    Number(settings?.default_tva_bps ?? 1900),
+    now,
+    now
+  );
+
+  // Backfill default company memberships for existing users (idempotent)
+  db.prepare(
+    `INSERT OR IGNORE INTO company_memberships (user_id, company_id, role, created_at)
+     SELECT id, 'default', role, ? FROM users`
+  ).run(now);
 }
 
 function seedIfEmpty(db: DatabaseSync): void {
@@ -935,13 +1189,32 @@ export function logAudit(
   action: string,
   entityType: string,
   entityId: string,
-  summary: string
+  summary: string,
+  details?: {
+    companyId?: string;
+    sessionId?: string | null;
+    prevValue?: unknown;
+    newValue?: unknown;
+  }
 ): void {
   const db = getDb();
   db.prepare(
-    `INSERT INTO audit_events (id, actor_name, actor_role, action, entity_type, entity_id, summary, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(`aud-${crypto.randomUUID().slice(0, 8)}`, actorName, actorRole, action, entityType, entityId, summary, new Date().toISOString());
+    `INSERT INTO audit_events (id, actor_name, actor_role, action, entity_type, entity_id, summary, company_id, session_id, prev_value_json, new_value_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    `aud-${crypto.randomUUID().slice(0, 8)}`,
+    actorName,
+    actorRole,
+    action,
+    entityType,
+    entityId,
+    summary,
+    details?.companyId || 'default',
+    details?.sessionId ?? null,
+    details?.prevValue !== undefined ? JSON.stringify(details.prevValue) : null,
+    details?.newValue !== undefined ? JSON.stringify(details.newValue) : null,
+    new Date().toISOString()
+  );
 }
 
 export function createNotification(params: {

@@ -7,6 +7,8 @@ import { INVOICE_STATUS_LABELS } from '../../i18n/strings';
 import { hasPermission } from '../../domain/rbac';
 import type { BankAccount, Expense, Invoice, LanguageCode, Partner, Payment, Project, RoleKey } from '../../types/domain';
 import { EntityDocumentsDrawer } from '../EntityDocumentsDrawer';
+import { AccountingTab } from './AccountingTab';
+import { TaxG50Tab } from './TaxG50Tab';
 import {
   Button,
   ConfirmDeleteModal,
@@ -28,21 +30,25 @@ interface FinanceSummary {
   accounts: BankAccount[];
 }
 
+export type FinanceTabKey = 'invoices' | 'payments' | 'expenses' | 'accounts' | 'accounting' | 'tax';
+
 export function FinanceModule({
   role,
   lang,
+  initialTab,
   openCreateTrigger,
   onClearTrigger,
 }: {
   role: RoleKey;
   lang: LanguageCode;
+  initialTab?: FinanceTabKey;
   openCreateTrigger?: boolean;
   onClearTrigger?: () => void;
 }) {
   const [data, setData] = useState<FinanceSummary | null>(null);
   const [customers, setCustomers] = useState<Partner[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
-  const [tab, setTab] = useState<'invoices' | 'payments' | 'expenses' | 'accounts'>('invoices');
+  const [tab, setTab] = useState<FinanceTabKey>(initialTab || 'invoices');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [invoiceQuery, setInvoiceQuery] = useState('');
@@ -116,6 +122,10 @@ export function FinanceModule({
   useEffect(() => {
     load();
   }, []);
+
+  useEffect(() => {
+    if (initialTab) setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
     if (openCreateTrigger && hasPermission(role, 'finance', 'create')) {
@@ -401,12 +411,14 @@ export function FinanceModule({
         <MetricTile label="Trésorerie globale" value={formatMoney(totalCash)} meta={`Dépenses : ${formatMoney(totalExpenses)}`} tone="accent" />
       </div>
 
-      <div className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-nav)] p-1 w-fit">
+      <div className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-nav)] p-1 w-fit max-w-full">
         {[
           { k: 'invoices', l: 'Devis & Factures' },
           { k: 'payments', l: 'Paiements' },
           { k: 'expenses', l: 'Dépenses' },
           { k: 'accounts', l: 'Banques & Caisses' },
+          { k: 'accounting', l: 'Comptabilité SCF' },
+          { k: 'tax', l: 'Fiscalité DZ / G50' },
         ].map((t) => (
           <button
             key={t.k}
@@ -580,7 +592,12 @@ export function FinanceModule({
                             <span>Encaisser</span>
                           </Button>
                         )}
-                        {hasPermission(role, 'finance', 'delete') && inv.paidMinor === 0 && inv.status !== 'PAID' && inv.status !== 'CONVERTED' && (
+                        {hasPermission(role, 'finance', 'delete') &&
+                          inv.paidMinor === 0 &&
+                          inv.status !== 'PAID' &&
+                          inv.status !== 'PARTIAL' &&
+                          inv.status !== 'CANCELLED' &&
+                          inv.status !== 'CONVERTED' && (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -669,19 +686,23 @@ export function FinanceModule({
                   <td className="px-5 py-3 text-right text-xs font-semibold"><CurrencyText minorUnits={e.amountTtcMinor} /></td>
                   {hasPermission(role, 'finance', 'delete') && (
                     <td className="px-4 py-3 text-right">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
-                        aria-label={`Supprimer ${e.reference}`}
-                        onClick={() => {
-                          setDeleteError('');
-                          setDeleteTarget({ kind: 'expense', id: e.id, label: `${e.reference} — ${e.description}` });
-                        }}
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        <span>Supprimer</span>
-                      </Button>
+                      {e.status !== 'APPROVED' && e.status !== 'PAID' ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          className="text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                          aria-label={`Supprimer ${e.reference}`}
+                          onClick={() => {
+                            setDeleteError('');
+                            setDeleteTarget({ kind: 'expense', id: e.id, label: `${e.reference} — ${e.description}` });
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Supprimer</span>
+                        </Button>
+                      ) : (
+                        <span className="text-[11px] text-[var(--text-muted)]">Verrouillée ({e.status})</span>
+                      )}
                     </td>
                   )}
                 </tr>
@@ -740,6 +761,9 @@ export function FinanceModule({
           )}
         </div>
       )}
+
+      {tab === 'accounting' && <AccountingTab role={role} />}
+      {tab === 'tax' && <TaxG50Tab role={role} />}
 
       {/* New Invoice / Quote Modal */}
       <Modal open={invModalOpen} title="Nouvelle pièce (calcul HT / TVA / TTC serveur)" onClose={() => setInvModalOpen(false)} wide>

@@ -262,6 +262,15 @@ authRouter.get('/me', requireAuth, (req, res) => {
   });
 });
 
+authRouter.get('/permissions', requireAuth, async (req, res) => {
+  const { ROLE_PERMISSIONS } = await import('../../src/domain/rbac');
+  const role = req.auth!.user.role;
+  res.json({
+    role,
+    permissions: ROLE_PERMISSIONS[role] || {},
+  });
+});
+
 authRouter.get('/sessions', requireAuth, (req, res) => {
   const db = getDb();
   const isPrivileged = req.auth!.user.role === 'OWNER' || req.auth!.user.role === 'ADMIN';

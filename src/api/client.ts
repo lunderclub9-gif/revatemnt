@@ -121,9 +121,21 @@ export async function flushOutboxOperation(op: OutboxOperation): Promise<unknown
   });
 }
 
+/**
+ * Neutralizes spreadsheet formula injection (CSV cells starting with =, +, -, @, tab, or CR)
+ * by prefixing a single quote so spreadsheet tools treat the value as literal text.
+ */
+export function neutralizeCsvCell(value: string | number): string {
+  const s = String(value ?? '');
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return `'${s}`;
+  }
+  return s;
+}
+
 export function downloadCsv(fileName: string, headers: string[], rows: Array<Array<string | number>>): void {
   const escapeCell = (cell: string | number) => {
-    const s = String(cell ?? '');
+    const s = neutralizeCsvCell(cell);
     if (s.includes(';') || s.includes('"') || s.includes('\n')) {
       return `"${s.replace(/"/g, '""')}"`;
     }

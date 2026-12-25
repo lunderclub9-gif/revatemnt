@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { createNotification, getDb, logAudit } from '../db';
-import { requireAuth, requirePermission } from '../auth';
+import { getActiveCompanyId, requireAuth, requirePermission } from '../auth';
 import { runMonitoringChecks } from '../monitor';
 import { computeInvoiceTotals, computeLineAmounts, resolvePaymentStatus } from '../../src/domain/finance';
 import { hasPermission } from '../../src/domain/rbac';
@@ -13,17 +13,19 @@ export const operationsRouter = Router();
 operationsRouter.use(requireAuth);
 
 // --- FINANCE (Strict server-side integer HT/TVA/TTC math) ---
-operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (_req, res) => {
+operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (req, res) => {
   const db = getDb();
+  const companyId = getActiveCompanyId(req);
   const invRows = db
     .prepare(
       `SELECT i.*, c.name AS customer_name, p.name AS project_name
        FROM invoices i
        JOIN partners c ON c.id = i.customer_id
        LEFT JOIN projects p ON p.id = i.project_id
+       WHERE i.company_id = ?
        ORDER BY i.issue_date DESC`
     )
-    .all();
+    .all(companyId);
 
   const lineStmt = db.prepare('SELECT * FROM invoice_lines WHERE invoice_id = ?');
   const invoices = invRows.map((i) => ({
@@ -59,9 +61,9 @@ operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (
 
   const payments = db
     .prepare(
-      `SELECT py.*, i.number AS invoice_number FROM payments py JOIN invoices i ON i.id = py.invoice_id ORDER BY py.payment_date DESC`
+      `SELECT py.*, i.number AS invoice_number FROM payments py JOIN invoices i ON i.id = py.invoice_id WHERE py.company_id = ? ORDER BY py.payment_date DESC`
     )
-    .all()
+    .all(companyId)
     .map((p) => ({
       id: String(p.id),
       invoiceId: String(p.invoice_id),
@@ -78,9 +80,9 @@ operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (
 
   const expenses = db
     .prepare(
-      `SELECT e.*, p.name AS project_name FROM expenses e LEFT JOIN projects p ON p.id = e.project_id ORDER BY e.expense_date DESC`
+      `SELECT e.*, p.name AS project_name FROM expenses e LEFT JOIN projects p ON p.id = e.project_id WHERE e.company_id = ? ORDER BY e.expense_date DESC`
     )
-    .all()
+    .all(companyId)
     .map((e) => ({
       id: String(e.id),
       reference: String(e.reference),
@@ -98,7 +100,7 @@ operationsRouter.get('/finance/summary', requirePermission('finance', 'view'), (
       createdBy: String(e.created_by),
     }));
 
-  const accounts = db.prepare('SELECT * FROM bank_accounts ORDER BY kind ASC, name ASC').all().map((a) => ({
+  const accounts = db.prepare('SELECT * FROM bank_accounts WHERE company_id = ? ORDER BY kind ASC, name ASC').all(companyId).map((a) => ({
     id: String(a.id),
     name: String(a.name),
     kind: String(a.kind),
@@ -190,6 +192,7 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
   const now = new Date().toISOString();
   let number = '';
 
+  const companyId = getActiveCompanyId(req);
   db.exec('BEGIN IMMEDIATE;');
   try {
     let seq = Number((db.prepare('SELECT COUNT(*) AS cnt FROM invoices WHERE type = ?').get(parsed.data.type) as { cnt: number }).cnt) + 1;
@@ -199,9 +202,9 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
     } while (db.prepare('SELECT 1 FROM invoices WHERE number = ?').get(number));
 
     db.prepare(
-      `INSERT INTO invoices (id, type, number, customer_id, project_id, status, issue_date, due_date, currency, total_ht_minor, total_tva_minor, total_ttc_minor, paid_minor, notes, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?, 'DZD', ?, ?, ?, 0, ?, ?)`
-    ).run(id, parsed.data.type, number, parsed.data.customerId, parsed.data.projectId || null, parsed.data.issueDate, parsed.data.dueDate, computed.totalHtMinor, computed.totalTvaMinor, computed.totalTtcMinor, parsed.data.notes?.trim() || '', now);
+      `INSERT INTO invoices (id, type, number, customer_id, project_id, status, issue_date, due_date, currency, total_ht_minor, total_tva_minor, total_ttc_minor, paid_minor, notes, company_id, updated_at)
+       VALUES (?, ?, ?, ?, ?, 'SENT', ?, ?, 'DZD', ?, ?, ?, 0, ?, ?, ?)`
+    ).run(id, parsed.data.type, number, parsed.data.customerId, parsed.data.projectId || null, parsed.data.issueDate, parsed.data.dueDate, computed.totalHtMinor, computed.totalTvaMinor, computed.totalTtcMinor, parsed.data.notes?.trim() || '', companyId, now);
 
     const insLine = db.prepare(
       `INSERT INTO invoice_lines (id, invoice_id, description, quantity, unit, unit_price_minor, tva_rate_bps, line_ht_minor, line_tva_minor, line_ttc_minor)
@@ -218,7 +221,15 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
     return;
   }
 
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'INVOICE_CREATED', 'finance', id, `Création ${number} — TTC ${(computed.totalTtcMinor / 100).toFixed(2)} DA.`);
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'INVOICE_CREATED',
+    'finance',
+    id,
+    `Création ${number} — TTC ${(computed.totalTtcMinor / 100).toFixed(2)} DA.`,
+    { companyId, sessionId: req.auth!.sessionId }
+  );
   if (parsed.data.type === 'INVOICE') runMonitoringChecks();
   res.status(201).json({ id, number, ...computed });
 });
@@ -550,10 +561,11 @@ operationsRouter.post('/finance/expenses', requirePermission('finance', 'create'
     ref = `DEP-${year}-${String(seq).padStart(3, '0')}`;
     seq += 1;
   } while (db.prepare('SELECT 1 FROM expenses WHERE reference = ?').get(ref));
+  const companyId = getActiveCompanyId(req);
   db.prepare(
-    `INSERT INTO expenses (id, reference, category, description, project_id, amount_ht_minor, tva_rate_bps, amount_tva_minor, amount_ttc_minor, expense_date, status, created_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)`
-  ).run(id, ref, parsed.data.category, parsed.data.description, parsed.data.projectId || null, calc.lineHtMinor, parsed.data.tvaRateBps, calc.lineTvaMinor, calc.lineTtcMinor, parsed.data.expenseDate, req.auth!.user.fullName);
+    `INSERT INTO expenses (id, reference, category, description, project_id, amount_ht_minor, tva_rate_bps, amount_tva_minor, amount_ttc_minor, expense_date, status, company_id, created_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)`
+  ).run(id, ref, parsed.data.category, parsed.data.description, parsed.data.projectId || null, calc.lineHtMinor, parsed.data.tvaRateBps, calc.lineTvaMinor, calc.lineTtcMinor, parsed.data.expenseDate, companyId, req.auth!.user.fullName);
 
   // Automatically create an approval request (Spec cross-module workflow)
   const aprId = `apr-${crypto.randomUUID().slice(0, 8)}`;
@@ -565,11 +577,67 @@ operationsRouter.post('/finance/expenses', requirePermission('finance', 'create'
   res.status(201).json({ id, reference: ref, amountTtcMinor: calc.lineTtcMinor });
 });
 
+operationsRouter.post('/finance/invoices/:id/cancel', requirePermission('finance', 'edit'), (req, res) => {
+  const id = String(req.params.id);
+  const schema = z.object({
+    reason: z.string().trim().min(3, 'Veuillez indiquer le motif d’annulation (3 caractères minimum).').max(300),
+  });
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || 'Motif d’annulation requis.' });
+    return;
+  }
+  const db = getDb();
+  const companyId = getActiveCompanyId(req);
+  const existing = db
+    .prepare('SELECT id, number, type, status, paid_minor, notes FROM invoices WHERE id = ? AND company_id = ?')
+    .get(id, companyId) as
+    | { id: string; number: string; type: string; status: string; paid_minor: number; notes: string }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Devis ou facture introuvable.' });
+    return;
+  }
+  if (existing.status === 'CANCELLED') {
+    res.status(409).json({ error: `${existing.number} est déjà annulé(e).` });
+    return;
+  }
+  if (Number(existing.paid_minor) > 0 || existing.status === 'PAID') {
+    res.status(409).json({
+      error: `Impossible d’annuler ${existing.number} : des paiements ont déjà été encaissés. Émettez un avoir ou une écriture d’extourne comptable.`,
+    });
+    return;
+  }
+  if (existing.type === 'QUOTE' && existing.status === 'CONVERTED') {
+    res.status(409).json({
+      error: `Impossible d’annuler le devis ${existing.number} : il a déjà été converti.`,
+    });
+    return;
+  }
+  const now = new Date().toISOString();
+  const prevStatus = existing.status;
+  const appendedNote = [existing.notes?.trim(), `Annulée le ${now.slice(0, 10)} par ${req.auth!.user.fullName} — Motif : ${parsed.data.reason}`]
+    .filter(Boolean)
+    .join('\n');
+  db.prepare("UPDATE invoices SET status = 'CANCELLED', notes = ?, updated_at = ? WHERE id = ? AND company_id = ?").run(appendedNote, now, id, companyId);
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'INVOICE_CANCELLED',
+    'finance',
+    id,
+    `Annulation contrôlée de ${existing.number} (motif : ${parsed.data.reason}).`,
+    { companyId, sessionId: req.auth!.sessionId, prevValue: { status: prevStatus }, newValue: { status: 'CANCELLED', reason: parsed.data.reason } }
+  );
+  res.json({ ok: true, id, status: 'CANCELLED' });
+});
+
 operationsRouter.delete('/finance/invoices/:id', requirePermission('finance', 'delete'), (req, res) => {
   const id = String(req.params.id);
   const db = getDb();
-  const existing = db.prepare('SELECT id, number, type, status, paid_minor FROM invoices WHERE id = ?').get(id) as
-    | { id: string; number: string; type: string; status: string; paid_minor: number }
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT id, number, type, status, paid_minor, total_ttc_minor FROM invoices WHERE id = ? AND company_id = ?').get(id, companyId) as
+    | { id: string; number: string; type: string; status: string; paid_minor: number; total_ttc_minor: number }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Devis ou facture introuvable.' });
@@ -581,29 +649,58 @@ operationsRouter.delete('/finance/invoices/:id', requirePermission('finance', 'd
     });
     return;
   }
-  if (Number(existing.paid_minor) > 0 || existing.status === 'PAID') {
+  if (Number(existing.paid_minor) > 0 || existing.status === 'PAID' || existing.status === 'PARTIAL') {
     res.status(409).json({
       error: `Impossible de supprimer ${existing.number} : des paiements ont déjà été encaissés.`,
     });
     return;
   }
-  db.prepare('DELETE FROM invoices WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'INVOICE_DELETED', 'finance', id, `Suppression ${existing.type === 'QUOTE' ? 'du devis' : 'de la facture'} ${existing.number}.`);
+  if (existing.status === 'CANCELLED') {
+    res.status(409).json({
+      error: `Traçabilité comptable : la pièce annulée ${existing.number} doit être conservée dans l’historique.`,
+    });
+    return;
+  }
+  db.prepare('DELETE FROM invoices WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'INVOICE_DELETED',
+    'finance',
+    id,
+    `Suppression ${existing.type === 'QUOTE' ? 'du devis' : 'de la facture'} ${existing.number}.`,
+    { companyId, sessionId: req.auth!.sessionId, prevValue: { number: existing.number, status: existing.status, totalTtcMinor: existing.total_ttc_minor } }
+  );
   res.json({ deleted: true, id });
 });
 
 operationsRouter.delete('/finance/expenses/:id', requirePermission('finance', 'delete'), (req, res) => {
   const id = String(req.params.id);
   const db = getDb();
-  const existing = db.prepare('SELECT id, reference, description FROM expenses WHERE id = ?').get(id) as
-    | { id: string; reference: string; description: string }
+  const companyId = getActiveCompanyId(req);
+  const existing = db.prepare('SELECT id, reference, description, status, amount_ttc_minor FROM expenses WHERE id = ? AND company_id = ?').get(id, companyId) as
+    | { id: string; reference: string; description: string; status: string; amount_ttc_minor: number }
     | undefined;
   if (!existing) {
     res.status(404).json({ error: 'Dépense introuvable.' });
     return;
   }
-  db.prepare('DELETE FROM expenses WHERE id = ?').run(id);
-  logAudit(req.auth!.user.fullName, req.auth!.user.role, 'EXPENSE_DELETED', 'finance', id, `Suppression de la dépense ${existing.reference} — ${existing.description}.`);
+  if (existing.status === 'APPROVED' || existing.status === 'PAID') {
+    res.status(409).json({
+      error: `Traçabilité financière : impossible de supprimer la dépense ${existing.reference} (${existing.status === 'PAID' ? 'payée' : 'approuvée'}). Utilisez une écriture d’extourne comptable.`,
+    });
+    return;
+  }
+  db.prepare('DELETE FROM expenses WHERE id = ? AND company_id = ?').run(id, companyId);
+  logAudit(
+    req.auth!.user.fullName,
+    req.auth!.user.role,
+    'EXPENSE_DELETED',
+    'finance',
+    id,
+    `Suppression de la dépense ${existing.reference} — ${existing.description}.`,
+    { companyId, sessionId: req.auth!.sessionId, prevValue: { reference: existing.reference, status: existing.status, amountTtcMinor: existing.amount_ttc_minor } }
+  );
   res.json({ deleted: true, id });
 });
 

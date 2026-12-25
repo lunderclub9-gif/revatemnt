@@ -52,6 +52,99 @@ export const ERP_MODULE_GROUPS: ReadonlyArray<ErpModuleGroup> = [
   { id: 'system', label: 'PILOTAGE & SYSTÈME' },
 ];
 
+export type EnterpriseGroupId =
+  | 'dashboard'
+  | 'finance'
+  | 'commercial'
+  | 'operations'
+  | 'hr'
+  | 'analytics'
+  | 'documents'
+  | 'security';
+
+export interface EnterpriseNavGroup {
+  id: EnterpriseGroupId;
+  label: string;
+  items: Array<{
+    id: string;
+    label: string;
+    target: AppNavModule;
+    adminTab?: AdminDeepLinkTab;
+    financeTab?: 'invoices' | 'payments' | 'expenses' | 'accounts' | 'accounting' | 'tax';
+    permissionResource: ModuleResource;
+  }>;
+}
+
+/**
+ * Eight-group enterprise navigation architecture (aligned with role-based visibility).
+ */
+export const ENTERPRISE_NAV_GROUPS: ReadonlyArray<EnterpriseNavGroup> = [
+  {
+    id: 'dashboard',
+    label: 'Tableau de bord',
+    items: [
+      { id: 'dashboard', label: 'Tableau de bord', target: 'dashboard', permissionResource: 'dashboard' },
+    ],
+  },
+  {
+    id: 'finance',
+    label: 'Finance & Comptabilité',
+    items: [
+      { id: 'finance', label: 'Facturation & Trésorerie', target: 'finance', financeTab: 'invoices', permissionResource: 'finance' },
+      { id: 'accounting', label: 'Comptabilité SCF', target: 'finance', financeTab: 'accounting', permissionResource: 'finance' },
+      { id: 'tax', label: 'Fiscalité DZ / G50', target: 'finance', financeTab: 'tax', permissionResource: 'finance' },
+    ],
+  },
+  {
+    id: 'commercial',
+    label: 'Gestion commerciale',
+    items: [
+      { id: 'crm', label: 'Clients & Fournisseurs', target: 'crm', permissionResource: 'crm' },
+      { id: 'contracts', label: 'Contrats & Accords', target: 'contracts', permissionResource: 'contracts' },
+    ],
+  },
+  {
+    id: 'operations',
+    label: 'Opérations',
+    items: [
+      { id: 'projects', label: 'Projets & Chantiers', target: 'projects', permissionResource: 'projects' },
+      { id: 'planning', label: 'Planning & Notes', target: 'planning', permissionResource: 'planning' },
+      { id: 'stock', label: 'Stock & Achats', target: 'stock', permissionResource: 'stock' },
+      { id: 'assets', label: 'Parc & Matériel', target: 'assets', permissionResource: 'assets' },
+    ],
+  },
+  {
+    id: 'hr',
+    label: 'Ressources humaines',
+    items: [
+      { id: 'hr', label: 'RH & Congés', target: 'hr', permissionResource: 'hr' },
+    ],
+  },
+  {
+    id: 'analytics',
+    label: 'Pilotage & Analyse',
+    items: [
+      { id: 'reports', label: 'Rapports & Exports', target: 'reports', permissionResource: 'reports' },
+      { id: 'notifications', label: 'Alertes & Rappels', target: 'notifications', permissionResource: 'notifications' },
+    ],
+  },
+  {
+    id: 'documents',
+    label: 'Documents & Administration',
+    items: [
+      { id: 'documents', label: 'Documents & Archives', target: 'documents', permissionResource: 'documents' },
+      { id: 'approvals', label: 'Approbations', target: 'admin', adminTab: 'approvals', permissionResource: 'approvals' },
+    ],
+  },
+  {
+    id: 'security',
+    label: 'Administration & Sécurité',
+    items: [
+      { id: 'admin', label: 'Administration', target: 'admin', adminTab: 'company', permissionResource: 'activities' },
+    ],
+  },
+];
+
 /**
  * Canonical 12-module ERP directory aligned between Windows/Web and Android.
  */

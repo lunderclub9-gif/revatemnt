@@ -28,6 +28,9 @@ import {
   AlertTriangle,
   ChevronDown,
   ClipboardCheck,
+  Scale,
+  Receipt,
+  Building2,
 } from 'lucide-react';
 import {
   ApiError,
@@ -42,8 +45,10 @@ import { computeRetryDelayMs, isOperationDueForRetry } from './domain/sync';
 import {
   type AdminDeepLinkTab,
   type AppNavModule,
+  ENTERPRISE_NAV_GROUPS,
   parseModuleDeepLink,
 } from './domain/navigation';
+import type { FinanceTabKey } from './components/modules/FinanceModule';
 import { ROLE_LABELS, UI_LABELS } from './i18n/strings';
 import type {
   LanguageCode,
@@ -121,6 +126,10 @@ export default function App() {
   const [activeModule, setActiveModule] = useState<NavModule>(deepLink.module || 'dashboard');
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(deepLink.recordId);
   const [adminInitialTab, setAdminInitialTab] = useState<AdminDeepLinkTab | undefined>(deepLink.adminTab);
+  const [financeInitialTab, setFinanceInitialTab] = useState<FinanceTabKey>('invoices');
+  const [companies, setCompanies] = useState<Array<{ id: string; name: string; isActive: boolean }>>([]);
+  const [activeCompanyId, setActiveCompanyId] = useState<string>('default');
+  const [companySwitchKey, setCompanySwitchKey] = useState<number>(0);
   const [quickTrigger, setQuickTrigger] = useState<string | null>(null);
   const [contextSel, setContextSel] = useState<ContextSelection | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -439,6 +448,15 @@ export default function App() {
       return;
     }
     void runFullSync();
+    void apiRequest<{
+      activeCompanyId: string;
+      companies: Array<{ id: string; name: string; isActive: boolean }>;
+    }>('/api/companies')
+      .then((res) => {
+        setActiveCompanyId(res.activeCompanyId || 'default');
+        setCompanies(Array.isArray(res.companies) ? res.companies : []);
+      })
+      .catch(() => {});
     const timer = window.setInterval(() => {
       void runFullSync();
     }, 60_000);
@@ -446,6 +464,22 @@ export default function App() {
       window.clearInterval(timer);
     };
   }, [user, isOffline]);
+
+  async function handleSwitchCompany(nextCompanyId: string) {
+    if (!nextCompanyId || nextCompanyId === activeCompanyId || isOffline) return;
+    try {
+      const res = await apiRequest<{ activeCompanyId: string }>('/api/companies/switch', {
+        method: 'POST',
+        body: JSON.stringify({ companyId: nextCompanyId }),
+      });
+      setActiveCompanyId(res.activeCompanyId);
+      setContextSel(null);
+      setCompanySwitchKey((k) => k + 1);
+      await runFullSync({ manual: true });
+    } catch {
+      // keep current active company on authorization or network failure
+    }
+  }
 
   async function handleLogout() {
     setProfileOpen(false);
@@ -598,54 +632,44 @@ export default function App() {
 
   const SyncIcon = syncStatus.Icon;
 
-  const navGroups: Array<{
-    label: string;
-    items: Array<{
-      id: string;
-      key: NavModule;
-      label: string;
-      Icon: React.FC<{ className?: string }>;
-      adminTab?: AdminDeepLinkTab;
-      visible: boolean;
-    }>;
-  }> = [
-    {
-      label: 'OPÉRATIONS & TERRAIN',
-      items: [
-        { id: 'dashboard', key: 'dashboard', label: t.nav.dashboard, Icon: LayoutDashboard, visible: hasPermission(user.role, 'dashboard', 'view') },
-        { id: 'projects', key: 'projects', label: t.nav.projects, Icon: Briefcase, visible: hasPermission(user.role, 'projects', 'view') },
-        { id: 'planning', key: 'planning', label: t.nav.planning, Icon: CalendarRange, visible: hasPermission(user.role, 'planning', 'view') },
-        { id: 'contracts', key: 'contracts', label: t.nav.contracts, Icon: FileSignature, visible: hasPermission(user.role, 'contracts', 'view') },
-        { id: 'crm', key: 'crm', label: t.nav.crm, Icon: Users, visible: hasPermission(user.role, 'crm', 'view') },
-        { id: 'approvals', key: 'admin', adminTab: 'approvals', label: 'Approbations', Icon: ClipboardCheck, visible: hasPermission(user.role, 'approvals', 'view') },
-      ],
-    },
-    {
-      label: 'GESTION & RESSOURCES',
-      items: [
-        { id: 'finance', key: 'finance', label: t.nav.finance, Icon: Wallet, visible: hasPermission(user.role, 'finance', 'view') },
-        { id: 'stock', key: 'stock', label: t.nav.stock, Icon: Boxes, visible: hasPermission(user.role, 'stock', 'view') },
-        { id: 'hr', key: 'hr', label: t.nav.hr, Icon: UserCheck, visible: hasPermission(user.role, 'hr', 'view') },
-        { id: 'assets', key: 'assets', label: t.nav.assets, Icon: Truck, visible: hasPermission(user.role, 'assets', 'view') },
-        { id: 'documents', key: 'documents', label: t.nav.documents, Icon: FolderArchive, visible: hasPermission(user.role, 'documents', 'view') },
-      ],
-    },
-    {
-      label: 'PILOTAGE & SYSTÈME',
-      items: [
-        { id: 'notifications', key: 'notifications', label: t.nav.notifications, Icon: Bell, visible: hasPermission(user.role, 'notifications', 'view') },
-        { id: 'reports', key: 'reports', label: t.nav.reports, Icon: BarChart3, visible: hasPermission(user.role, 'reports', 'view') },
-        {
-          id: 'admin',
-          key: 'admin',
-          adminTab: hasPermission(user.role, 'admin', 'view') ? 'company' : 'activities',
-          label: hasPermission(user.role, 'admin', 'view') ? t.nav.admin : 'Activités',
-          Icon: Settings,
-          visible: hasPermission(user.role, 'admin', 'view') || hasPermission(user.role, 'activities', 'view'),
-        },
-      ],
-    },
-  ];
+  const navIconMap: Record<string, React.FC<{ className?: string }>> = {
+    dashboard: LayoutDashboard,
+    finance: Wallet,
+    accounting: Scale,
+    tax: Receipt,
+    crm: Users,
+    contracts: FileSignature,
+    projects: Briefcase,
+    planning: CalendarRange,
+    stock: Boxes,
+    assets: Truck,
+    hr: UserCheck,
+    reports: BarChart3,
+    notifications: Bell,
+    documents: FolderArchive,
+    approvals: ClipboardCheck,
+    admin: Settings,
+  };
+
+  const navGroups = ENTERPRISE_NAV_GROUPS.map((group) => ({
+    id: group.id,
+    label: group.label,
+    items: group.items.map((item) => {
+      const isAdminItem = item.id === 'admin';
+      const canAdmin = hasPermission(user.role, 'admin', 'view');
+      return {
+        id: item.id,
+        key: item.target as NavModule,
+        label: isAdminItem ? (canAdmin ? t.nav.admin : 'Activités') : item.label,
+        Icon: navIconMap[item.id] || LayoutDashboard,
+        adminTab: isAdminItem ? (canAdmin ? 'company' : 'activities') : item.adminTab,
+        financeTab: item.financeTab,
+        visible: isAdminItem
+          ? canAdmin || hasPermission(user.role, 'activities', 'view')
+          : hasPermission(user.role, item.permissionResource, 'view'),
+      };
+    }),
+  }));
 
   const renderModule = () => {
     const canView =
@@ -698,6 +722,7 @@ export default function App() {
           <FinanceModule
             role={user.role}
             lang={lang}
+            initialTab={financeInitialTab}
             openCreateTrigger={quickTrigger === 'finance:new-invoice'}
             onClearTrigger={() => setQuickTrigger(null)}
           />
@@ -953,31 +978,55 @@ export default function App() {
             } shrink-0 flex-col border-r border-[var(--border-subtle)] dark:border-white/[0.065] bg-[var(--bg-nav)] dark:bg-gradient-to-b dark:from-[#120d15]/95 dark:via-[#0e0b11]/95 dark:to-[#09080c]/95 dark:shadow-[18px_0_60px_-42px_rgba(148,27,75,.65)] overflow-y-auto px-3.5 py-5 transition-[width] duration-300 no-print`}
           >
             {!sidebarCollapsed && (
-              <div className="mb-5 rounded-2xl border border-[var(--border-subtle)] dark:border-white/[0.07] bg-[var(--bg-panel-elevated)] dark:bg-gradient-to-br dark:from-[#341326]/70 dark:via-[#1a111b]/70 dark:to-[#100d14]/70 px-4 py-3.5 dark:shadow-[inset_0_1px_0_rgba(255,255,255,.045),0_14px_30px_-24px_rgba(148,27,75,.7)]">
-                <p className="mb-1.5 text-[10px] font-bold tracking-[0.18em] text-[var(--accent-text)] dark:text-[#d98bad]">REVÊTEMENT</p>
-                <p className="text-[10px] font-medium leading-relaxed tracking-[0.11em] text-[var(--text-secondary)] dark:text-[var(--text-muted)]">
-                  PEINTURE • DÉCORATION • PROTECTION
-                </p>
+              <div className="mb-5 space-y-2.5">
+                <div className="rounded-2xl border border-[var(--border-subtle)] dark:border-white/[0.07] bg-[var(--bg-panel-elevated)] dark:bg-gradient-to-br dark:from-[#341326]/70 dark:via-[#1a111b]/70 dark:to-[#100d14]/70 px-4 py-3.5 dark:shadow-[inset_0_1px_0_rgba(255,255,255,.045),0_14px_30px_-24px_rgba(148,27,75,.7)]">
+                  <p className="mb-1.5 text-[10px] font-bold tracking-[0.18em] text-[var(--accent-text)] dark:text-[#d98bad]">REVÊTEMENT</p>
+                  <p className="text-[10px] font-medium leading-relaxed tracking-[0.11em] text-[var(--text-secondary)] dark:text-[var(--text-muted)]">
+                    PEINTURE • DÉCORATION • PROTECTION
+                  </p>
+                </div>
+                {companies.length > 1 && (
+                  <label className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-2 text-[11px] text-[var(--text-secondary)]">
+                    <Building2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-text)]" />
+                    <select
+                      aria-label="Société active"
+                      value={activeCompanyId}
+                      onChange={(e) => void handleSwitchCompany(e.target.value)}
+                      disabled={isOffline}
+                      className="w-full bg-transparent text-xs font-medium text-[var(--text-primary)] outline-none cursor-pointer disabled:opacity-60"
+                    >
+                      {companies.map((c) => (
+                        <option key={c.id} value={c.id} className="bg-[var(--bg-nav)] text-[var(--text-primary)]">
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                )}
               </div>
             )}
 
-            <div className="flex-1 space-y-5">
+            <div className="flex-1 space-y-4">
               {navGroups.map((group) => {
                 const visibleItems = group.items.filter((it) => it.visible);
                 if (visibleItems.length === 0) return null;
                 return (
-                  <div key={group.label} className="space-y-1">
+                  <div key={group.id} className="space-y-1">
                     {!sidebarCollapsed && (
                       <p className="px-3 pb-1 text-[9px] font-bold uppercase tracking-[0.18em] text-[var(--text-muted)] dark:text-[#8f7d8a]">
                         {group.label}
                       </p>
                     )}
-                    {visibleItems.map(({ id, key, adminTab, label, Icon }) => {
+                    {visibleItems.map(({ id, key, adminTab, financeTab, label, Icon }) => {
                       const active =
                         id === 'approvals'
                           ? activeModule === 'admin' && adminInitialTab === 'approvals'
                           : id === 'admin'
                           ? activeModule === 'admin' && adminInitialTab !== 'approvals'
+                          : id === 'accounting' || id === 'tax'
+                          ? activeModule === 'finance' && financeInitialTab === financeTab
+                          : id === 'finance'
+                          ? activeModule === 'finance' && financeInitialTab !== 'accounting' && financeInitialTab !== 'tax'
                           : activeModule === key;
                       return (
                         <button
@@ -985,6 +1034,9 @@ export default function App() {
                           type="button"
                           title={sidebarCollapsed ? label : undefined}
                           onClick={() => {
+                            if (financeTab) {
+                              setFinanceInitialTab(financeTab);
+                            }
                             setAdminInitialTab(adminTab);
                             setActiveModule(key);
                             setSelectedRecordId(null);
@@ -1054,7 +1106,7 @@ export default function App() {
               </button>
             </div>
           )}
-          <Suspense fallback={<LoadingRows count={5} />}>{renderModule()}</Suspense>
+          <Suspense key={`${companySwitchKey}:${activeCompanyId}`} fallback={<LoadingRows count={5} />}>{renderModule()}</Suspense>
         </main>
 
         {/* Right Contextual Detail Panel */}

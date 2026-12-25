@@ -71,7 +71,12 @@ export function isSetupCompleted(): boolean {
 
 export interface AuthSession {
   sessionId: string;
+  companyId: string;
   user: UserProfile;
+}
+
+export function getActiveCompanyId(req: Request): string {
+  return req.auth?.companyId || 'default';
 }
 
 declare global {
@@ -89,7 +94,8 @@ export function createSession(
   userId: string,
   deviceName: string,
   platform: 'WINDOWS_ERP' | 'ANDROID_COMPANION' | 'WEB',
-  ipAddress: string
+  ipAddress: string,
+  companyId = 'default'
 ): { rawToken: string; sessionId: string; expiresAt: string } {
   const db = getDb();
   const rawToken = crypto.randomBytes(32).toString('base64url');
@@ -99,9 +105,9 @@ export function createSession(
   const expiresAt = new Date(now.getTime() + SESSION_TTL_MS).toISOString();
 
   db.prepare(
-    `INSERT INTO sessions (id, token_hash, user_id, device_name, platform, ip_address, created_at, last_active_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(sessionId, tokenHash, userId, deviceName.slice(0, 80), platform, ipAddress.slice(0, 64), now.toISOString(), now.toISOString(), expiresAt);
+    `INSERT INTO sessions (id, token_hash, user_id, company_id, device_name, platform, ip_address, created_at, last_active_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(sessionId, tokenHash, userId, companyId || 'default', deviceName.slice(0, 80), platform, ipAddress.slice(0, 64), now.toISOString(), now.toISOString(), expiresAt);
 
   db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').run(now.toISOString(), userId);
   return { rawToken, sessionId, expiresAt };
@@ -205,7 +211,7 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
   const tokenHash = hashToken(rawToken);
   const row = db
     .prepare(
-      `SELECT s.id AS session_id, s.expires_at, s.revoked_at, s.last_active_at, u.*
+      `SELECT s.id AS session_id, s.company_id AS session_company_id, s.expires_at, s.revoked_at, s.last_active_at, u.*
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token_hash = ?`
@@ -228,8 +234,10 @@ export function attachAuth(req: Request, _res: Response, next: NextFunction): vo
     db.prepare('UPDATE sessions SET last_active_at = ? WHERE id = ?').run(nowIso, String(row.session_id));
   }
 
+  const activeCompanyId = row.session_company_id ? String(row.session_company_id) : 'default';
   req.auth = {
     sessionId: String(row.session_id),
+    companyId: activeCompanyId,
     user: mapUserRow(row),
   };
   req.authViaCookie = viaCookie;
