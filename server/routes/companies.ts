@@ -17,7 +17,7 @@ function mapCompany(r: Record<string, unknown>) {
     nis: String(r.nis || ''),
     aiNumber: String(r.ai_number || ''),
     currency: String(r.currency || 'DZD'),
-    defaultTvaBps: Number(r.default_tva_bps ?? 1900),
+    defaultTvaBps: Number(r.default_tva_bps ?? 0),
     isActive: Number(r.is_active) === 1,
     createdAt: String(r.created_at),
     updatedAt: String(r.updated_at),
