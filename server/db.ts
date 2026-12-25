@@ -1107,8 +1107,8 @@ function runMigrations(db: DatabaseSync): void {
       company_id TEXT NOT NULL,
       product_id TEXT NOT NULL,
       warehouse TEXT NOT NULL,
-      available_qty REAL NOT NULL DEFAULT 0 CHECK (available_qty >= 0),
-      reserved_qty REAL NOT NULL DEFAULT 0 CHECK (reserved_qty >= 0),
+      available_qty REAL NOT NULL DEFAULT 0,
+      reserved_qty REAL NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL,
       PRIMARY KEY (company_id, product_id, warehouse),
       FOREIGN KEY (product_id) REFERENCES stock_products(id) ON DELETE CASCADE
