@@ -62,7 +62,7 @@ export function StockModule({ role }: { role: RoleKey }) {
   const [poProductId, setPoProductId] = useState('');
   const [poQty, setPoQty] = useState('20');
   const [poUnitCostDzd, setPoUnitCostDzd] = useState('0');
-  const [poTvaBps, setPoTvaBps] = useState('1900');
+  const [poTvaBps, setPoTvaBps] = useState('');
   const [poExpectedDate, setPoExpectedDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() + 14);
@@ -182,6 +182,10 @@ export function StockModule({ role }: { role: RoleKey }) {
   async function handleCreatePO(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    if (poTvaBps.trim() === '' || !Number.isFinite(Number(poTvaBps)) || Number(poTvaBps) < 0 || Number(poTvaBps) > 100) {
+      setError('Veuillez saisir un taux TVA explicite entre 0 et 100 %.');
+      return;
+    }
     try {
       const res = await apiRequest<{ number: string }>('/api/stock/purchase-orders', {
         method: 'POST',
@@ -190,7 +194,7 @@ export function StockModule({ role }: { role: RoleKey }) {
           productId: poProductId,
           quantity: Number(poQty),
           unitCostMinor: Math.round((Number(poUnitCostDzd) || 0) * 100),
-          tvaRateBps: Number(poTvaBps),
+          tvaRateBps: Math.round(Number(poTvaBps) * 100),
           expectedDate: poExpectedDate,
         }),
       });
@@ -286,7 +290,7 @@ export function StockModule({ role }: { role: RoleKey }) {
   const poPreview = computeLineAmounts(
     Math.max(0, Number(poQty) || 0),
     Math.round(Math.max(0, Number(poUnitCostDzd) || 0) * 100),
-    Number(poTvaBps)
+    Math.round(Number(poTvaBps) * 100)
   );
 
   return (
@@ -710,11 +714,7 @@ export function StockModule({ role }: { role: RoleKey }) {
               <input type="number" step="0.01" min="0" required value={poUnitCostDzd} onChange={(e) => setPoUnitCostDzd(e.target.value)} className={inputCls} />
             </Field>
             <Field label="TVA">
-              <select value={poTvaBps} onChange={(e) => setPoTvaBps(e.target.value)} className={inputCls}>
-                <option value="1900">19%</option>
-                <option value="900">9%</option>
-                <option value="0">0%</option>
-              </select>
+              <input type="number" min="0" max="100" step="0.01" required placeholder="Taux en %" value={poTvaBps} onChange={(e) => setPoTvaBps(e.target.value)} className={inputCls} />
             </Field>
           </div>
           <Field label="Livraison prévue le">
