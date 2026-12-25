@@ -1358,7 +1358,7 @@ function seedIfEmpty(db: DatabaseSync): void {
   db.prepare(
     `INSERT INTO company_settings (id, company_name, legal_form, tax_id, address, phone, email, currency, default_tva_bps, default_language, offline_note_drafts, updated_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run('default', '', '', '', '', '', '', 'DZD', 1900, 'fr', 1, now);
+  ).run('default', '', '', '', '', '', '', 'DZD', 0, 'fr', 1, now);
 }
 
 export function logAudit(
