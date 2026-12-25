@@ -101,6 +101,20 @@ object NotificationScheduler {
         }
     }
 
+    fun enqueueCatchUp(context: Context) {
+        val onlineConstraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED)
+            .build()
+        val request = OneTimeWorkRequestBuilder<ReminderWorker>()
+            .setConstraints(onlineConstraints)
+            .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            CATCH_UP_WORK_NAME,
+            ExistingWorkPolicy.KEEP,
+            request
+        )
+    }
+
     fun ensureScheduled(context: Context) {
         ensureChannels(context)
         val onlineConstraints = Constraints.Builder()
@@ -129,14 +143,7 @@ object NotificationScheduler {
         )
 
         // Run a network catch-up as soon as the app opens or is restored after reboot.
-        val catchUpRequest = OneTimeWorkRequestBuilder<ReminderWorker>()
-            .setConstraints(onlineConstraints)
-            .build()
-        wm.enqueueUniqueWork(
-            CATCH_UP_WORK_NAME,
-            ExistingWorkPolicy.KEEP,
-            catchUpRequest
-        )
+        enqueueCatchUp(context)
     }
 }
 
