@@ -212,7 +212,7 @@ operationsRouter.post('/finance/invoices', requirePermission('finance', 'create'
           quantity: z.number().positive(),
           unit: z.string().max(20).default('m²'),
           unitPriceMinor: z.number().int().min(0),
-          tvaRateBps: z.number().int().min(0).max(10000).default(1900),
+          tvaRateBps: z.number().int().min(0).max(10000),
         })
       )
       .min(1, 'Ajoutez au moins une ligne.'),
@@ -1289,7 +1289,7 @@ operationsRouter.post('/finance/expenses', requirePermission('finance', 'create'
     description: z.string().min(2).max(200),
     projectId: z.string().nullable().optional(),
     amountHtMinor: z.number().int().positive(),
-    tvaRateBps: z.number().int().min(0).max(10000).default(1900),
+    tvaRateBps: z.number().int().min(0).max(10000),
     expenseDate: z.string().min(8),
   });
   const parsed = schema.safeParse(req.body);
@@ -1992,7 +1992,7 @@ operationsRouter.post('/stock/purchase-orders', requirePermission('stock', 'crea
     productId: z.string().min(1),
     quantity: z.number().positive(),
     unitCostMinor: z.number().int().min(0),
-    tvaRateBps: z.number().int().min(0).max(10000).default(1900),
+    tvaRateBps: z.number().int().min(0).max(10000),
     expectedDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   });
   const parsed = schema.safeParse(req.body);
